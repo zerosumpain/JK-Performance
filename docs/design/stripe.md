@@ -105,7 +105,7 @@ going if Stripe is unreachable (logged).
    server's done page sends `jkperformance://billing?status=success|cancelled`; the app closes the browser, refreshes `/api/me`, and
    while the plan has not changed yet polls `/api/me` every 2 s for up to 30 s showing "Confirming your payment…".
 4. **Subscribed**: current plan, "Renews 28 Dec" (or "Ends 28 Dec" when cancelling), credits; picking another plan → confirm sheet
-   "Switch to Elite — £149 / month, the difference is charged pro rata" → `POST /api/me/subscription`. "Cancel membership" → confirm →
+   "Switch to Elite — £149 / month, you pay or are credited the difference for the rest of the billing period" → `POST /api/me/subscription`. "Cancel membership" → confirm →
    `{plan:'none'}`; "Keep membership" resumes. "Manage billing" → `POST /api/me/billing-portal` → in-app browser.
 5. **`past_due`**: banner "Your last payment failed" + "Update card" (portal).
 6. **iOS with `canPurchase:false`**: no Subscribe or switch; current plan + "Manage billing" only, and for a client with no plan the

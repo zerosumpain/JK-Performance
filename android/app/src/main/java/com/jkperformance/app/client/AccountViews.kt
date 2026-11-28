@@ -1185,7 +1185,7 @@ fun MembershipView(preselect: String? = null) {
     if (confirmSwitch && subscription != null && switchTo != null) {
         ConfirmationDialog(
             title = "Switch to ${switchTo.name} — ${priceLine(switchTo, billing)}",
-            message = "The difference is charged pro rata.",
+            message = "You pay or are credited the difference for the rest of this billing period.",
             destructive = "Switch",
             onConfirm = {
                 confirmSwitch = false

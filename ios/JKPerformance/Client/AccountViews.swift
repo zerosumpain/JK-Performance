@@ -806,7 +806,7 @@ struct MembershipView: View {
             Button("Switch plan") { Task { await switchPlan() } }
             Button("Not now", role: .cancel) {}
         } message: {
-            Text("The difference is charged pro rata.")
+            Text("You pay or are credited the difference for the rest of this billing period.")
         }
         .confirmationDialog("Cancel your membership?", isPresented: $confirmCancel, titleVisibility: .visible) {
             Button("Cancel membership", role: .destructive) { Task { await cancel() } }
