@@ -10,6 +10,7 @@ import { erasePhotos } from './progress.mjs';
 import { eraseMedia, mediaForExport } from './media.mjs';
 import { coachSettings, featuresOf, preferencesOf, replyLineFor } from './settings.mjs';
 import { createDraftGoal, hash, nowIso, tx } from './store.mjs';
+import { cancelForDeletion, currentSubscription, renewsOnOf, subscriptionOut } from './stripe.mjs';
 import { londonDay, monthBounds } from './time.mjs';
 
 /** The client's coach as the apps show them: portrait and signature (media ids, with fetch paths) and the reply lines. */
@@ -27,10 +28,16 @@ function coachOut(db, client, coach) {
 export function meOut(db, user) {
   const coach = user.coach_id ? db.prepare('SELECT id, name FROM users WHERE id=?').get(user.coach_id) : null;
   const plan = user.role === 'client' ? planOf(db, user) : null;
+  // Subscribed through Stripe: renewsOn is the end of the paid period (docs/design/stripe.md).
+  const sub = user.role === 'client' ? currentSubscription(db, user.id) : null;
   return {
     id: user.id, name: user.name, email: user.email, role: user.role, isDemo: !!user.is_demo, createdAt: user.created_at,
     membership: user.role === 'client'
-      ? { plan: plan.id, planName: plan.name, since: user.plan_since, renewsOn: plan.id === 'none' ? null : monthBounds(londonDay()).next, ...credits(db, user) }
+      ? {
+        plan: plan.id, planName: plan.name, since: user.plan_since,
+        renewsOn: plan.id === 'none' ? null : renewsOnOf(sub) ?? monthBounds(londonDay()).next,
+        ...credits(db, user), subscription: subscriptionOut(sub),
+      }
       : null,
     coach: coach ? coachOut(db, user, coach) : null,
     // What the app may show: plan features, the coach's toggles, and whether macro targets are set (see settings.mjs).
@@ -186,6 +193,8 @@ async function deleteMe(_req, ctx) {
   if (u.role === 'coach' && ctx.db.prepare('SELECT 1 FROM users WHERE coach_id=? LIMIT 1').get(u.id)) {
     fail(409, 'A coach with clients cannot delete their account here; contact support');
   }
+  // A live card subscription is cancelled first, so nothing is charged after the account goes (best effort, like Apple below).
+  const subscriptionCancelled = await cancelForDeletion(ctx.db, ctx.config, u);
   erasePhotos(ctx.db, ctx.config, u.id);
   eraseMedia(ctx.db, ctx.config, u.id);
   tx(ctx.db, () => {
@@ -194,7 +203,7 @@ async function deleteMe(_req, ctx) {
   });
   // The account is gone either way; Apple is told so the app no longer shows as signed in with Apple.
   const appleRevoked = await revokeApple(ctx.config, u.apple_refresh, u.apple_refresh_client || undefined);
-  return { ok: true, appleRevoked };
+  return { ok: true, appleRevoked, subscriptionCancelled };
 }
 
 /** Everything stored about the caller, as one JSON file (UK GDPR subject access / portability). */
@@ -223,6 +232,10 @@ function exportMe(_req, ctx) {
     classes: all('SELECT b.title, b.start, b.end FROM class_attendees a JOIN bookings b ON b.id=a.booking_id WHERE a.user_id=?', user.id),
     measurements: all('SELECT date, kind, value FROM measurements WHERE user_id=? ORDER BY date', user.id),
     photos: all('SELECT id, date, bytes FROM photos WHERE user_id=?', user.id).map(p => ({ ...p, note: 'Download each from /api/photos/<id> while signed in' })),
+    payments: {
+      stripeCustomer: !!user.stripe_customer_id,
+      subscriptions: all('SELECT plan, interval, status, current_period_end, cancel_at_period_end, created_at, updated_at FROM stripe_subscriptions WHERE user_id=? ORDER BY created_at', user.id),
+    },
     healthSharing: { sharedWithCoach: !!user.health_share, since: user.health_share_at },
     healthSamples: all('SELECT kind, date, start, end, value FROM health_samples WHERE user_id=? ORDER BY start', user.id),
     healthActivities: all('SELECT type, date, start, end, minutes, kcal, distance_km, avg_hr, source FROM health_activities WHERE user_id=? ORDER BY start', user.id),
@@ -256,9 +269,9 @@ function featureExports(db, user) {
   return out;
 }
 
-/** Testing only: pick a plan with no payment. Refused once real payments are on. */
+/** Testing only: pick a plan with no payment. Refused once real payments are on (then it is Stripe, payments.mjs). */
 function setMembership(_req, ctx) {
-  if (ctx.config.payments) fail(403, 'Choose a plan through the App Store');
+  if (ctx.config.payments) fail(403, 'Plans are paid for by card: subscribe in Membership');
   if (ctx.user.role !== 'client') fail(403, 'Clients only');
   const plan = oneOf(ctx.body.plan, 'plan', PLAN_IDS);
   if (plan !== ctx.user.plan) {
