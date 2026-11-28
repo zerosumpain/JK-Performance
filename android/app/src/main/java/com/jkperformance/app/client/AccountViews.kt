@@ -1167,11 +1167,9 @@ fun MembershipView(preselect: String? = null) {
                                 SecondaryButton(
                                     "Keep current plan",
                                     onClick = {
-                                        // The current plan again (with its interval and schedule) calls the switch off.
-                                        val sp = m.sessionPlan
-                                        act {
-                                            Payments.change(current, subscription.interval, sp?.let { Payments.Schedule(it.perWeek, it.days) })
-                                        }
+                                        // The current plan again calls the switch off. No schedule: the server leaves the
+                                        // Per session schedule (and any pending change) alone.
+                                        act { Payments.change(current, subscription.interval) }
                                     },
                                     enabled = !saving,
                                     small = true,
