@@ -58,6 +58,7 @@ export const FOUNDATION_EVENTS = {
 export const PLAN_OPTIONS = [
   { value: 'none', label: 'No plan' }, { value: 'foundation', label: 'Foundation' },
   { value: 'performance', label: 'Performance' }, { value: 'elite', label: 'Elite' },
+  { value: 'session', label: 'Per session' },
 ];
 
 /** Built-in facts (3.4); facts.mjs computes them. */

@@ -6,7 +6,8 @@ import { hasFeature } from './settings.mjs';
 import { checkinDraft, checkinOut, habitWeekOf } from './daily.mjs';
 import { goalOut } from './goals.mjs';
 import { clientSettingsOut } from './settings.mjs';
-import { monthlyPricesAt, plansFor } from './plans.mjs';
+import { monthlyPricesAt, plansFor, sessionPenceAt } from './plans.mjs';
+import { sessionMonthPence } from './sessionplan.mjs';
 import { dueWeek } from './daily.mjs';
 import { flaggedAnswers } from './forms.mjs';
 import { healthDay, healthVisible } from './health.mjs';
@@ -205,7 +206,9 @@ function mrrOn(db, coachId, dayString) {
   for (const r of rows) current.set(r.user_id, r.plan);
   let pence = 0;
   const prices = monthlyPricesAt(db, coachId, end);
-  for (const plan of current.values()) pence += prices.get(plan) ?? 0;
+  // Per session: what the client's schedule costs that month (sessions × their price).
+  const perSession = sessionPenceAt(db, coachId, end);
+  for (const [userId, plan] of current) pence += plan === 'session' ? sessionMonthPence(db, userId, dayString, perSession) : prices.get(plan) ?? 0;
   return { pence, members: [...current.values()].filter(p => p !== 'none').length, plans: current };
 }
 
@@ -232,7 +235,7 @@ function business(_req, ctx) {
     active: now.members, new: joined, churned,
     adherence: rates.length ? Math.round(rates.reduce((a, b) => a + b, 0) / rates.length) : null,
     attention: attention.slice(0, 10),
-    plans: plansFor(ctx.db, ctx.user.id).map(p => ({ id: p.id, name: p.name, monthlyPence: p.monthlyPence, members: [...now.plans.values()].filter(v => v === p.id).length })),
+    plans: plansFor(ctx.db, ctx.user.id).map(p => ({ id: p.id, name: p.name, monthlyPence: p.monthlyPence, pricing: p.pricing, ...(p.sessionPence ? { sessionPence: p.sessionPence } : {}), members: [...now.plans.values()].filter(v => v === p.id).length })),
   };
 }
 

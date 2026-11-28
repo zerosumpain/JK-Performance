@@ -37,7 +37,8 @@ The contract between `server/` and the iPhone app. Change both sides together.
 | PATCH | `/api/me` | `{name?}` | `Me` |
 | DELETE | `/api/me` | – | `{ok:true, appleRevoked, subscriptionCancelled}` (cancels a live Stripe subscription at once, erases the account and all its data, photos included, then revokes Sign in with Apple; Stripe being down is logged and the deletion goes on) |
 | GET | `/api/me/export` | – | JSON download of everything stored about the caller |
-| POST | `/api/me/membership` | `{plan}` (testing only, while `PAYMENTS=off`; 403 "Plans are paid for by card: subscribe in Membership" once on) | `Me` |
+| POST | `/api/me/membership` | `{plan, perWeek?, days?}` (testing only, while `PAYMENTS=off`; 403 "Plans are paid for by card: subscribe in Membership" once on). `plan:'session'` needs `perWeek` and `days`; already on it, the new schedule is pending from the 1st of next month | `Me` |
+| GET | `/api/plans/session-quote` | `?perWeek=2&days=tue,thu[&start=YYYY-MM-DD]` (public; a client gets their coach's price, or the one they joined on) | `{perWeek, days, sessionPence, first:{from, to, sessions, pence}, months:[{month, sessions, pence}] (3)}`; 400 for repeats, unknown codes, a count other than `perWeek`, or `perWeek` outside 1–`maxPerWeek` |
 | PUT | `/api/me/onboarding` | `{goals?:[Goal], experience?, daysPerWeek?, preferredTime?, injuries?, done?}` (clients) | `Me` |
 | GET | `/api/plans` | – | `{plans:[Plan], features:[Feature]}` (public; signed in: your coach's prices, or a coach's own) |
 
@@ -60,13 +61,15 @@ The contract between `server/` and the iPhone app. Change both sides together.
 {"id":"elite","name":"Elite","detail":"Weekly 1:1 sessions, nutrition, priority messaging",
  "pitch":"The full service: …","monthlyPence":14900,"annualPence":152000,"credits":4,
  "featured":false,                               // the one "most popular" plan
+ "pricing":"monthly",                            // or "perSession" (the `session` plan, which adds "sessionPence":4500,"maxPerWeek":3)
  "features":["programme","messaging",…],          // Feature ids, catalogue order
  "updatedAt":"…"}                                 // only once the coach has changed it
 // Feature (fixed catalogue; the apps draw each with its own icon and preview)
 {"id":"sessions","title":"1:1 sessions","detail":"Book sessions with your coach…","points":["Session credits every month",…]}
 // ids: programme, messaging, habits, progress, checkin, sessions, nutrition, priority, guides
 ```
-Plans: `none` (free, info only), `foundation`, `performance`, `elite`. The ids are fixed; each coach sets the name,
+Plans: `none` (free, info only), `foundation`, `performance`, `elite`, `session` (Per session: priced per session, billed monthly
+by the client's weekdays; monthly/annual/credits 0, see Payments below). The ids are fixed; each coach sets the name,
 prices, credits, features and wording for their own clients (`PUT /api/coach/plans/:id`). PUT `/api/me/onboarding`
 with `done:false` saves answers without finishing.
 
@@ -243,7 +246,7 @@ Health-filled habit values, the Health line in a client's detail) only while `sh
 | GET | `/api/coach/clients/:id` | – | `{client:ClientSummary, profile:Profile?, health, nextWorkout:Workout?}` |
 | GET | `/api/coach/business?period=week|month` | – | `Business` |
 | GET | `/api/guides` | – | `{featured:Guide, tips:[Guide]}` — `Guide`: `{id, title, minutes, tags, body}` |
-| PUT | `/api/coach/plans/:id` | any of `{name, detail, pitch, monthlyPence, annualPence, credits, featured, features}` | `{plans, features}` |
+| PUT | `/api/coach/plans/:id` | any of `{name, detail, pitch, monthlyPence, annualPence, credits, featured, features}`; `session` takes `sessionPence` (100–50,000) and `maxPerWeek` (1–5) instead of prices and credits, and must include `sessions` | `{plans, features}` |
 | POST | `/api/coach/plans/reset` | – | `{plans, features}` (every plan back to the defaults) |
 
 ```jsonc
@@ -372,8 +375,8 @@ Every payment route answers a demo account 403 `Demo accounts can't pay`.
 | Method | Path | Who | Body | Response |
 |---|---|---|---|---|
 | GET | `/api/payments` | public | `?platform=ios\|android\|web` | `{enabled, provider:'stripe'\|null, canPurchase}`; `enabled` = `PAYMENTS=on`; `canPurchase` false on iOS with `IOS_PURCHASE=off`, and for a demo account |
-| POST | `/api/me/checkout` | client | `{plan, interval:'month'\|'year', platform}` | `{url}` (Checkout, mode subscription). 409 with a live subscription (change it instead), 403 payments off / iPhone with purchasing off, 400 a plan with no price |
-| POST | `/api/me/subscription` | client | `{plan, interval?, platform?}` | `Me` (bare, as `POST /api/me/membership`). Another plan or interval: prorated switch (`proration_behavior=create_prorations`); `plan:'none'`: cancel at period end; the current plan and interval while cancelling: resume. 404 without a live subscription |
+| POST | `/api/me/checkout` | client | `{plan, interval:'month'\|'year', platform}` (+ `perWeek, days` for `session`, monthly only) | `{url}` (Checkout, mode subscription). 409 with a live subscription (change it instead), 403 payments off / iPhone with purchasing off, 400 a plan with no price |
+| POST | `/api/me/subscription` | client | `{plan, interval?, platform?, perWeek?, days?}` | `Me` (bare, as `POST /api/me/membership`). Another plan or interval: prorated switch (`proration_behavior=create_prorations`); `plan:'none'`: cancel at period end; the current plan and interval while cancelling: resume (and calls off a scheduled switch). `session` → `session` with a new schedule: pending from the 1st of next month. Monthly plan ↔ `session`: from the 1st of next month (`membership.switch`); 409 `{"error":"checkout_required"}` without a saved card. 404 without a live subscription |
 | POST | `/api/me/billing-portal` | client | `{platform}` | `{url}` (Customer Portal: card, receipts, cancel); comes back to `/pay/done?kind=portal`. 404 without a Stripe customer |
 | POST | `/api/stripe/webhook` | Stripe | the event (raw body ≤ 256 KB, `Stripe-Signature`) | 200 `{received:true}` (a replayed event id too, ignored); 400 bad, missing or stale (> 5 min) signature |
 | GET | `/pay/done` | public | `?kind=subscription\|invoice\|portal&platform=` | a plain page that, on ios/android, redirects to `jkperformance://billing?status=success&kind=…` and also shows a "Back to the app" link to it (an in-app browser may need the tap); `kind=portal` says "All done — back to the app"; on the web it says to close the page |
@@ -390,6 +393,25 @@ Plan from status: `active`, `trialing`, `past_due` keep the subscription's plan;
 webhook re-fetches the subscription (and invoice) it acts on at the pinned API version `2024-06-20`, so a late or out-of-order event mirrors
 Stripe's current state. `invoice.payment_failed` pushes "Card payment failed" to the client (kind `membership`) and notifies the coach (kind
 `cardFailed`); a `past_due` subscription is a coach need. `/api/me/export` gains `payments:{stripeCustomer, subscriptions}`.
+
+### Per session (`session`)
+
+Contract: "Per-session plan" in [`docs/design/stripe.md`](design/stripe.md). A month's sessions = how many times the client's weekdays
+fall in that calendar month (London dates); the charge = sessions × `sessionPence`, in advance on the 1st; the first month from the sign-up
+day (today counts). Those sessions are the month's credits (`creditsTotal`). Weekday codes `mon tue wed thu fri sat sun`.
+
+```jsonc
+// membership additions
+"sessionPlan": null | {"perWeek":2,"days":["tue","thu"],"sessionPence":4500,
+  "thisMonth":{"month":"2026-12","sessions":10,"pence":45000},"nextMonth":{"month":"2027-01","sessions":8,"pence":36000},   // nextMonth reflects pending
+  "pending":null | {"perWeek":3,"days":["mon","wed","fri"],"from":"2027-01-01"}},
+"switch": null | {"plan":"session","planName":"Per session","interval":"month","from":"2027-01-01","perWeek":2,"days":["tue","thu"]}
+                                       // a monthly plan ↔ Per session change waiting for the 1st (perWeek/days only towards session)
+```
+
+The coach's `GET /api/coach/clients/:id/billing` gains `sessionPlan` (as above plus `label` "2 a week · Tue, Thu"); `/api/coach/business`
+plans gain `pricing` (and `sessionPence`); MRR and revenue's plan MRR count a per-session client at what their schedule costs that month.
+The ledger line for a paid month reads "Per session: 10 sessions, December 2026". Stripe's webhook needs `invoice.created` as well.
 
 ## Demo accounts
 

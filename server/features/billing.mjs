@@ -4,7 +4,8 @@ import { runAction } from '../facts.mjs';
 import { day as dayParam, fail, num, oneOf, raw, str } from '../http.mjs';
 import { sendMessage } from '../messages.mjs';
 import { notifyCoach } from '../notifications.mjs';
-import { planOf } from '../plans.mjs';
+import { isPerSession, planOf } from '../plans.mjs';
+import { monthKey, monthName, scheduleLabel, sessionCredits, sessionPlanOut } from '../sessionplan.mjs';
 import { allActions } from '../registry.mjs';
 import { likeAny, matchScore } from '../search.mjs';
 import { escapeHtml, plainPage } from '../pages.mjs';
@@ -1011,6 +1012,8 @@ function clientBilling(_req, ctx) {
     ended: state?.ended_at ? { at: state.ended_at, keepChasing: !!state.keep_chasing } : null,
     plan: { id: client.plan, ...(() => { const p = planOf(db, client); return { name: p?.name, monthlyPence: p?.monthlyPence ?? 0 }; })() },
     subscription: subscriptionFor(db, client.id),
+    // Per session: {perWeek, days, sessionPence, thisMonth, nextMonth, pending, label:"2 a week · Tue, Thu"} (server/sessionplan.mjs).
+    sessionPlan: (() => { const p = sessionPlanOut(db, client); return p ? { ...p, label: scheduleLabel(p.days) } : null; })(),
   };
 }
 
@@ -1147,7 +1150,9 @@ function restatus(db, cpId, today) {
 /** Is this booking covered by the client's plan credits this month? (credit-using 1:1s, up to the plan's allowance, in booking order) */
 function coveredByPlan(db, client, booking) {
   if (!booking || !booking.uses_credit || booking.client_id !== client.id) return false;
-  const allowance = planOf(db, client)?.credits ?? 0;
+  const plan = planOf(db, client);
+  // Per session: the month's sessions under the client's schedule (server/sessionplan.mjs).
+  const allowance = isPerSession(plan) ? sessionCredits(db, client, londonDay(new Date(booking.start))) : plan?.credits ?? 0;
   if (!allowance) return false;
   const { first: mFirst, next } = monthBounds(londonDay(new Date(booking.start)));
   // Counted exactly as bookings.credits() counts: a forfeited late cancel keeps its plan credit (refunded cancels are deleted rows).
@@ -1753,8 +1758,13 @@ function ledgerSubscriptionInvoice(db, config, { invoice, subscription, user }) 
   const main = lines.find(l => !l.proration && l.period) ?? lines.find(l => l.period) ?? null;
   const from = unixDay(main?.period?.start ?? invoice.period_start), to = unixDay(main?.period?.end ?? invoice.period_end);
   const plan = planOf(db, { ...user, plan: subscription.plan });
-  const description = `${plan.name} membership${from && to && from !== to ? `, ${longDay(from)} – ${longDay(to)}` : ''}`;
   const amount = invoice.amount_paid;
+  // Per session: "Per session: 10 sessions, December 2026" (sessions = what was billed ÷ the price of one).
+  const unit = isPerSession(plan) ? lines.find(l => l.price?.id === subscription.price_id)?.price?.unit_amount ?? lines.find(l => l.quantity > 0 && l.amount > 0)?.price?.unit_amount : null;
+  const sessions = unit ? Math.round((invoice.subtotal ?? amount) / unit) : null;
+  const description = sessions !== null && from
+    ? `${plan.name}: ${sessions} session${sessions === 1 ? '' : 's'}, ${monthName(monthKey(from))}`
+    : `${plan.name} membership${from && to && from !== to ? `, ${longDay(from)} – ${longDay(to)}` : ''}`;
   const today = londonDay();
   const now = new Date();
   const { invoice: draft } = createDraft(db, { coachId: user.coach_id, clientId: user.id, today, source: 'stripe', sourceRef: invoice.id,

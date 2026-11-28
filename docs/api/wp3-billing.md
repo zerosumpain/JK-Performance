@@ -34,7 +34,7 @@ codes, referrals), `revenue.mjs` (insights and forecast). Desk: `f-billing*.js|c
 | POST | `/api/billing/refunds` | `{creditNoteId, amountPence, method, paidOn, reference?}` | `{refund}`; 400 above what the credit note has left |
 | DELETE | `/api/billing/refunds/:id` | – | `{ok}` (sets `voided_at`) |
 | GET | `/api/billing/export.csv` | `?from=&to=` (≤ 2 years; default the last 365 days) | `text/csv`, `content-disposition: attachment`: `date,type,number,client,description,net,vat,total,method,reference`, one row per invoice, payment, credit note and refund; cells starting `= + - @` are prefixed with `'` |
-| GET | `/api/coach/clients/:id/billing` | – | `{balancePence, ltvPence, invoices, payments, creditNotes, refunds, packages, schedules, ended, plan, subscription}`; `subscription` = `{id, plan, status, interval:'month'\|'year', currentPeriodEnd, cancelAtPeriodEnd, live}` or null (Stripe) |
+| GET | `/api/coach/clients/:id/billing` | – | `{balancePence, ltvPence, invoices, payments, creditNotes, refunds, packages, schedules, ended, plan, subscription}`; `subscription` = `{id, plan, status, interval:'month'\|'year', currentPeriodEnd, cancelAtPeriodEnd, live}` or null (Stripe); `sessionPlan` = the Per session schedule (Me's `membership.sessionPlan` + `label` "2 a week · Tue, Thu") or null |
 | GET | `/api/billing/mine` (**client**) | – | `{balancePence, invoices:[{id, number, issueOn, dueOn, totalPence, paidPence, outstandingPence, payByCard, status, lines}]}`; anyone else gets an empty list, never a 403. `id` is what `POST /api/billing/invoices/:id/checkout` takes |
 
 ```jsonc
@@ -63,6 +63,8 @@ codes, referrals), `revenue.mjs` (insights and forecast). Desk: `f-billing*.js|c
 - `invoice.paid` for a subscription: a ledger invoice, source `stripe`, `sourceRef` = Stripe's `in_…`, one line "<Plan> membership,
   28 Nov 2026 – 28 Dec 2026" for `amount_paid` (no VAT added), issued and paid by card in one go (not sent to the thread), so revenue, LTV and
   the CSV include subscription money. Idempotent on `sourceRef`; nothing for £0 invoices.
+  For the Per session plan the line reads "Per session: 10 sessions, December 2026" (sessions = subtotal ÷ the session price).
+- Package credits from a plan (`coveredByPlan`): a Per session client's allowance is that month's sessions under their schedule.
 - Needs: a `past_due` subscription is "Card payment failed" (rank 6, kind `cardFailed`, path `/clients/:id/billing`).
 - The `stripeEvent` hook (`server/features/README.md`) is how the webhook (`server/payments.mjs`, a core module) reaches the ledger: it runs
   inside the webhook's transaction, so the event, the plan and the ledger rows commit together.

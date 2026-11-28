@@ -160,7 +160,8 @@ Additions to the contract above; nothing in it changed.
 ### Stripe dashboard set-up
 
 - Webhook endpoint `<PUBLIC_URL>/api/stripe/webhook`, events: `checkout.session.completed`, `customer.subscription.created`,
-  `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.paid`, `invoice.payment_failed`. Its signing secret is
+  `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.created` (the Per session backstop), `invoice.paid`,
+  `invoice.payment_failed`. Its signing secret is
   `STRIPE_WEBHOOK_SECRET`.
 - Customer Portal: allow updating payment methods, viewing invoices and cancelling (at period end). Turn **off** switching plans and
   changing quantities in the portal: plan changes go through the app, which keeps the server's Price catalogue the only one.
@@ -268,3 +269,49 @@ Server tests: session counting (months starting on each weekday, 28/29/30/31-day
 body (quantity, anchor, one-time part-month line, omitted at 0), pending schedule applied on the 1st by the clock, the
 `invoice.created` backstop, credits from the schedule, flat ↔ per-session switches incl. `checkout_required`, MRR. Apps: decode the
 new fields; screenshots (Android) of the plan card, schedule step with quote, subscribed and pending states.
+
+### Per session: as built (2026-11-28)
+
+Nothing in the contract above changed; these are the mechanism choices it left open, and the fields added.
+
+- **Code.** `server/sessionplan.mjs` (core): counting (London calendar days, `sessionsInMonth` / `sessionsBetween`), schedule parsing, the
+  quote route, the `session_plans` table's reads and writes, credits and MRR values. `payments.mjs`: Checkout, changes, switches, the clock
+  and the backstop. Tables: `session_plans` (user, `days` "tue,thu", `started_on`, `session_pence` = the price they joined on, null while
+  payments are off, the subscription, `pending_days` / `pending_from`) and `plan_switches`; `plan_settings` and `plan_price_events` gain
+  `session_pence` (+ `max_per_week`); `stripe_subscriptions` gains `item_id` and `quantity`.
+- **Checkout** puts the schedule in the subscription's metadata (`perWeek`, `days`, `startedOn`); the webhook makes the schedule from it
+  when it first sees the subscription. The one-time line is a `price_data` line at the session price × the sessions left, named
+  "Per session: 2 sessions, rest of November 2026".
+- **Schedule change** (`session` → `session`): only our `session_plans.pending_*` change; Stripe hears nothing until the month-end clock.
+- **Monthly plan ↔ Per session** (either way): the old subscription gets `cancel_at` = the 1st of next month 00:00 London with
+  `proration_behavior=create_prorations` (so a monthly plan anchored mid-month is billed only up to the 1st; a Per session one ends exactly
+  at its period end), and a `plan_switches` row keeps the new plan, interval, days and the card. On the 1st the clock creates the new
+  subscription on that card (`default_payment_method`, `payment_behavior=allow_incomplete`, idempotency key per user, day and plan): a
+  monthly plan anchored then and charged at once; Per session at that month's sessions, so its anchor is the 1st. The old subscription's
+  `customer.subscription.deleted` at midnight does not clear the plan while the switch row exists, so the plan goes straight from old to
+  new. Picking the current plan again (or `plan:'none'`) calls a scheduled switch off (`cancel_at` cleared). The card is the old
+  subscription's `default_payment_method` (Checkout sets it), else the customer's `invoice_settings.default_payment_method`; neither →
+  409 `checkout_required`. A switch that fails three ticks running is dropped (the plan then follows Stripe, usually `none`) and the client
+  (push, kind `membership`) and coach (`cardFailed`) are told. Not a Stripe subscription schedule: the "new subscription on the saved card"
+  route keeps one mechanism for both directions and needs nothing the webhook does not already mirror.
+- **The month's quantity.** Clock `core.sessionPlans` (every 10 minutes, `now` injected): (1) promotes pending schedules whose 1st has
+  come; (2) starts due switches; (3) on the **last day of a month** (London), sets each live Per session subscription's quantity to next
+  month's sessions (pending applied) with `proration_behavior=none`, skipping ones already right, cancelling at period end, or switching
+  away. Stripe drafts the 1st's invoice at 00:00 London, after the day's last tick.
+- **Backstop.** On `invoice.created` with `billing_reason=subscription_cycle` and `status=draft` for a Per session subscription: sessions
+  billed = the line's quantity + our earlier adjustments (`metadata.jkSessionAdjust` on invoice items); if that differs from the schedule's
+  sessions for the line's month, an invoice item for the difference × the session price is added to the draft (`POST /invoiceitems` with
+  `invoice`), with an idempotency key. The subscription's own quantity is left for the next month-end tick. This needs `invoice.created` in
+  the webhook's events.
+- **Ledger** for a Per session invoice: sessions = subtotal ÷ the session price, month from the first line's period start: "Per session:
+  10 sessions, December 2026" (the plan's name as the coach set it).
+- **Credits**: `creditsTotal` for a Per session client = that month's sessions under the schedule in effect, counted from `started_on` in
+  the first month; bookings use credits as for the other plans (`coveredByPlan` in billing too).
+- **MRR / revenue**: a Per session client counts at the month's sessions (whole month) × their price (the price they joined on, else the
+  coach's price from `plan_price_events.session_pence` at that time). The schedule used is today's (and pending from its 1st); past
+  schedules are not kept, so a past day uses the current one.
+- **Added fields**: `membership.switch` (`{plan, planName, interval, from, perWeek?, days?}` | null) for a monthly plan ↔ Per session
+  change waiting for the 1st; `/api/coach/clients/:id/billing` `sessionPlan` (+ `label`); `/api/coach/business` plans gain `pricing` and
+  `sessionPence`; the quote accepts `days` as a comma list (as specified) and returns `days` in week order.
+- **Payments off**: `POST /api/me/membership {plan:'session', perWeek, days}` saves the schedule (in effect now); on it already, the change is
+  pending from the 1st, as with Stripe. The price is the coach's current one.
