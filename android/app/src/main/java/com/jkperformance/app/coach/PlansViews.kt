@@ -283,8 +283,7 @@ fun PlanEditorView(plan: Plan, catalogue: List<Feature>, onSaved: (PlansResponse
                     }
                 }
                 Text(
-                    "Clients see the new price straight away. Nobody is charged while payments are off; " +
-                        "once App Store billing is on, change the price in App Store Connect too.",
+                    "Existing subscribers keep the price they joined on; new prices apply to new subscriptions.",
                     style = JKType.caption, color = JKColors.textTertiary,
                 )
             }
