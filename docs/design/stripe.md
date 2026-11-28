@@ -130,3 +130,36 @@ iOS registers the `jkperformance` URL scheme (`CFBundleURLTypes` in `ios/project
   invoice once, demo refusal, iOS flag, deletion cancels.
 - End to end in Stripe **test mode** on the local preview with the Stripe CLI forwarding webhooks, test card 4242 4242 4242 4242.
 - iOS: `check.yml` on `stripe-ios`. Android: `scripts/android-build.sh` + emulator screenshots of each membership state.
+
+## Server notes (as built, 2026-11-28)
+
+Additions to the contract above; nothing in it changed.
+
+- **Where it lives.** `server/stripe.mjs` (core): the REST client over `config.fetchImpl`, form encoding, signatures, the pay-link token,
+  customers, Prices and subscription reads. `server/payments.mjs` (core, registered in `app.mjs` like `android.mjs`): `/api/payments`,
+  checkout, switch/cancel/resume, the portal, the webhook and `/pay/done` / `/pay/cancelled`; it owns plan changes because `recordPlan` is
+  in `account.mjs`, which features may not import. The billing feature owns the invoice side (`/api/billing/invoices/:id/checkout`,
+  `/api/billing/invoices/:id/pay-link`, `/pay/i/:token`) and hears the webhook through a new synchronous feature hook, `stripeEvent`, called
+  inside the webhook's transaction (core code never imports a feature).
+- The webhook re-fetches the subscription and invoice it acts on (API version pinned to `2024-06-20`), so the webhook endpoint's own API
+  version does not matter and out-of-order events mirror Stripe's current state.
+- `POST /api/me/subscription` also refreshes the row from Stripe's answer to the update (the same object the webhook brings next), so the
+  `{me}` it returns already shows the switch. It takes an optional `platform`; `ios` with `IOS_PURCHASE=off` refuses a switch (not a
+  cancel).
+- `POST /api/billing/invoices/:id/checkout` honours `IOS_PURCHASE=off` too.
+- `GET /api/billing/mine` invoices gain `id`, `outstandingPence` and `payByCard`, so the apps can call the invoice checkout.
+- The Customer Portal returns to `/pay/done?kind=portal&platform=…` ("Billing updated"). With `platform=web` the done and cancelled pages
+  say "You can close this page" instead of opening the app.
+- `DELETE /api/me` answers `{ok, appleRevoked, subscriptionCancelled}`.
+- `invoice.payment_failed` pushes to the client with `kind: 'membership'`.
+- Subscription invoices are not sent into the client's thread (Stripe emails its own receipts when the account has them on); invoice card
+  payments send the coach's receipt text, as a hand-recorded payment does.
+
+### Stripe dashboard set-up
+
+- Webhook endpoint `<PUBLIC_URL>/api/stripe/webhook`, events: `checkout.session.completed`, `customer.subscription.created`,
+  `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.paid`, `invoice.payment_failed`. Its signing secret is
+  `STRIPE_WEBHOOK_SECRET`.
+- Customer Portal: allow updating payment methods, viewing invoices and cancelling (at period end). Turn **off** switching plans and
+  changing quantities in the portal: plan changes go through the app, which keeps the server's Price catalogue the only one.
+- Payment methods: cards on (Apple Pay and Google Pay come with them); Link and Bacs off. Tax off. Currency GBP.

@@ -5,7 +5,7 @@ The contract between `server/` and the iPhone app. Change both sides together.
 - Base URL: `https://jk.strangeramblings.com` (prod). Local preview: `http://100.83.68.108:5671`.
 - JSON in and out, **camelCase**. Dates are `"YYYY-MM-DD"` (the client's local day). Instants are ISO 8601 UTC
   (`"2026-11-20T11:00:00.000Z"`). Ids are opaque strings.
-- Auth: `Authorization: Bearer <token>` on every `/api/*` call except `/api/auth/*`, `/api/plans` and `/health`.
+- Auth: `Authorization: Bearer <token>` on every `/api/*` call except `/api/auth/*`, `/api/plans`, `/api/payments`, `/api/stripe/webhook` and `/health`.
 - Ranges: `from`/`to` are dates, both inclusive.
 - Errors: non-2xx with `{"error": "human readable"}`. 401 = sign in again. 403 = role or membership doesn't allow it.
   404 = not found or not yours (never leaks existence).
@@ -35,9 +35,9 @@ The contract between `server/` and the iPhone app. Change both sides together.
 | POST | `/api/auth/link` | `{code}` (any case, dash optional) | `Session` with a 30-day web session; 401 bad/used/expired, 429 after 30 failures in 10 min |
 | GET | `/api/me` | – | `Me` |
 | PATCH | `/api/me` | `{name?}` | `Me` |
-| DELETE | `/api/me` | – | `{ok:true, appleRevoked}` (erases the account and all its data, photos included, then revokes Sign in with Apple) |
+| DELETE | `/api/me` | – | `{ok:true, appleRevoked, subscriptionCancelled}` (cancels a live Stripe subscription at once, erases the account and all its data, photos included, then revokes Sign in with Apple; Stripe being down is logged and the deletion goes on) |
 | GET | `/api/me/export` | – | JSON download of everything stored about the caller |
-| POST | `/api/me/membership` | `{plan}` (testing only, while `PAYMENTS=off`) | `Me` |
+| POST | `/api/me/membership` | `{plan}` (testing only, while `PAYMENTS=off`; 403 "Plans are paid for by card: subscribe in Membership" once on) | `Me` |
 | PUT | `/api/me/onboarding` | `{goals?:[Goal], experience?, daysPerWeek?, preferredTime?, injuries?, done?}` (clients) | `Me` |
 | GET | `/api/plans` | – | `{plans:[Plan], features:[Feature]}` (public; signed in: your coach's prices, or a coach's own) |
 
@@ -46,7 +46,8 @@ The contract between `server/` and the iPhone app. Change both sides together.
 {"token":"…","me":Me}
 // Me
 {"id":"u_…","name":"Sam Carter","email":"…","role":"client","createdAt":"…",
- "membership":{"plan":"elite","planName":"Elite","since":"…","renewsOn":"2026-12-01","creditsLeft":3,"creditsTotal":4,"creditsResetOn":"2026-12-01"},  // null for a coach
+ "membership":{"plan":"elite","planName":"Elite","since":"…","renewsOn":"2026-12-01","creditsLeft":3,"creditsTotal":4,"creditsResetOn":"2026-12-01",
+   "subscription":null},  // null for a coach. subscription: see Payments; renewsOn is the Stripe period end while subscribed
  "coach":{"id":"u_…","name":"Coach JK"},       // null for a coach
  "isDemo":false, "healthSharing":true,          // healthSharing: clients only (null for a coach)
  "onboarded":true,                               // false: a new client who hasn't answered the first-run questions (show onboarding)
@@ -261,8 +262,8 @@ Health-filled habit values, the Health line in a client's detail) only while `sh
 ```
 Plan edits: the free plan (`none`) has no price or credits; a plan with `sessions` needs credits ≥ 1; one plan is
 `featured` at a time (featuring one un-features the rest). A price change applies from now: MRR for earlier days uses
-the price of that day. While `PAYMENTS=off` nobody is charged; with App Store billing, the App Store Connect price is
-what is charged and must be changed there too.
+the price of that day. While `PAYMENTS=off` nobody is charged. With payments on (Stripe), existing subscribers keep the price they
+joined on; a new price applies to new subscriptions (each amount is its own Stripe Price, made at the next checkout).
 Adherence = completed ÷ published workouts dated in the last 28 days, as a percentage.
 
 ## Forms
@@ -359,6 +360,36 @@ Server env: `APPLE_KEY_ID`, `APPLE_TEAM_ID`, `APPLE_KEY_FILE` (the .p8, mounted 
 deletion skips the Apple revoke. Android goes through Firebase Cloud Messaging (HTTP v1): `FCM_SERVICE_ACCOUNT_FILE` (the
 Firebase service account JSON, mounted read-only); the same payload arrives as a notification plus `data {kind, id?, clientId?}`.
 FCM's 404 / UNREGISTERED drops the token.
+
+## Payments (Stripe)
+
+The contract and the decisions are in [`docs/design/stripe.md`](design/stripe.md); the ledger side (invoice card payments, pay links,
+subscription invoices) in [`api/wp3-billing.md`](api/wp3-billing.md#card-payments-stripe). Stripe is the only payment provider: no App Store
+or Play billing. Env: `STRIPE_SECRET_KEY` (`sk_test_…` / `sk_live_…` / `rk_…`; without it Stripe is off), `STRIPE_WEBHOOK_SECRET`
+(`whsec_…`, required with the key), `PAYMENTS=on` (clients pay for plans; needs the key), `IOS_PURCHASE=off` (hide purchasing on iPhone).
+Every payment route answers a demo account 403 `Demo accounts can't pay`.
+
+| Method | Path | Who | Body | Response |
+|---|---|---|---|---|
+| GET | `/api/payments` | public | `?platform=ios\|android\|web` | `{enabled, provider:'stripe'\|null, canPurchase}`; `enabled` = `PAYMENTS=on`; `canPurchase` false on iOS with `IOS_PURCHASE=off`, and for a demo account |
+| POST | `/api/me/checkout` | client | `{plan, interval:'month'\|'year', platform}` | `{url}` (Checkout, mode subscription). 409 with a live subscription (change it instead), 403 payments off / iPhone with purchasing off, 400 a plan with no price |
+| POST | `/api/me/subscription` | client | `{plan, interval?, platform?}` | `{me}`. Another plan or interval: prorated switch (`proration_behavior=create_prorations`); `plan:'none'`: cancel at period end; the current plan and interval while cancelling: resume. 404 without a live subscription |
+| POST | `/api/me/billing-portal` | client | `{platform}` | `{url}` (Customer Portal: card, receipts, cancel); comes back to `/pay/done?kind=portal`. 404 without a Stripe customer |
+| POST | `/api/stripe/webhook` | Stripe | the event (raw body ≤ 256 KB, `Stripe-Signature`) | 200 `{received:true}` (a replayed event id too, ignored); 400 bad, missing or stale (> 5 min) signature |
+| GET | `/pay/done` | public | `?kind=subscription\|invoice\|portal&platform=` | a plain page that, on ios/android, opens `jkperformance://billing?status=success&kind=…`; on the web it says to close the page |
+| GET | `/pay/cancelled` | public | `?platform=` | the same with `status=cancelled` |
+
+```jsonc
+// membership.subscription (null if never subscribed; the newest live one, else the newest)
+{"status":"active|trialing|past_due|canceled|unpaid|incomplete|incomplete_expired|paused","interval":"month|year",
+ "currentPeriodEnd":"2026-12-28T10:00:00.000Z","cancelAtPeriodEnd":false}
+```
+
+Plan from status: `active`, `trialing`, `past_due` keep the subscription's plan; `canceled`, `unpaid`, `incomplete_expired` (and `paused`)
+→ `none`; `incomplete` leaves it. `users.plan` changes only through `recordPlan` + `membership.changed`, emitted only when it changes. The
+webhook re-fetches the subscription (and invoice) it acts on at the pinned API version `2024-06-20`, so a late or out-of-order event mirrors
+Stripe's current state. `invoice.payment_failed` pushes "Card payment failed" to the client (kind `membership`) and notifies the coach (kind
+`cardFailed`); a `past_due` subscription is a coach need. `/api/me/export` gains `payments:{stripeCustomer, subscriptions}`.
 
 ## Demo accounts
 

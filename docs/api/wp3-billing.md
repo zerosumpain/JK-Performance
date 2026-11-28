@@ -1,7 +1,8 @@
 # WP3: Billing and revenue (F9, F10, F11, F12, F26)
 
-Billing is a **record of money handled outside the app**: nothing charges a card or calls a payment provider, the copy says
-"Record payment", `PAYMENTS=off` is untouched and nothing changes `users.plan` or gates a service. Money is integer pence (GBP);
+Billing is a **record of money**: the copy says "Record payment", and nothing here changes `users.plan` or gates a service. The one
+payment provider is Stripe ([`docs/design/stripe.md`](../design/stripe.md)): a client can pay an issued invoice by card, and Stripe's
+webhook reaches the ledger through the feature's `stripeEvent` hook (see [Card payments](#card-payments-stripe) below). Money is integer pence (GBP);
 days are London `YYYY-MM-DD`. Everything is coach-only (`requireCoach`, a client gets 403) unless marked **client**, and a foreign or
 missing id is a 404. Client-linked rows are always read through the client's **current** coach (`users.coach_id`), so a client moved to
 another coach leaves the old coach's lists and appears in the new coach's.
@@ -15,11 +16,11 @@ codes, referrals), `revenue.mjs` (insights and forecast). Desk: `f-billing*.js|c
 
 | Method | Path | Body / query | Response |
 |---|---|---|---|
-| GET / PUT | `/api/billing/settings` | `{businessName, address, paymentDetails, invoicePrefix, dueDays, vatRateBp, vatNumber, footer, autoIssueRecurring, dunning:[{day, template:'gentle'\|'firm'\|'coach'}], texts:{receipt, gentle, firm}}` | `{settings}` (+ `nextNumber`, `defaults`) |
+| GET / PUT | `/api/billing/settings` | `{businessName, address, paymentDetails, invoicePrefix, dueDays, vatRateBp, vatNumber, footer, autoIssueRecurring, dunning:[{day, template:'gentle'\|'firm'\|'coach'}], texts:{receipt, gentle, firm}}` | `{settings}` (+ `nextNumber`, `defaults`, and read-only `cardPayments:{enabled, mode:'test'\|'live'\|null}` from the server's Stripe key prefix; the key is never sent) |
 | GET | `/api/billing/overview` | – | `{outstandingPence, overduePence, overdueCount, collectedMonthPence, collectedLastMonthToDatePence, scheduled30Pence, scheduled30Count, draftCount, aged:{d30, d60, d90, older}, recent:[{at, kind, icon, tone, title, detail, path, client}], collectedSeries:[{month, pence}] (6)}` |
 | GET | `/api/billing/invoices` | `?status=draft\|issued\|paid\|void\|open\|overdue\|partial&clientId=&from=&to=&sourceRef=` | `{invoices:[Invoice]}` |
 | POST | `/api/billing/invoices` | `{clientId, lines:[{description, quantity, unitPence, kind?, ref?}], dueOn?, note?, discountCode? \| discountId?}` | `{invoice}` (draft) |
-| GET | `/api/billing/invoices/:id` | – | `{invoice, lines, payments, creditNotes, events:[{at, kind, title, detail}], settings}` |
+| GET | `/api/billing/invoices/:id` | – | `{invoice, lines, payments, creditNotes, events:[{at, kind, title, detail}], settings, payByCard}`; `payByCard` = Stripe on, issued, something owed, not a demo client |
 | PUT | `/api/billing/invoices/:id` | as POST (drafts); `{note}` alone on an issued invoice; `discountCode:null` clears | `{invoice}`; 400 for any other change to an issued invoice |
 | DELETE | `/api/billing/invoices/:id` | – | `{ok}` (drafts only, 409 otherwise) |
 | POST | `/api/billing/invoices/:id/issue` | `{send?, dueOn?}` | `{invoice}`; 409 not a draft or discount no longer valid, 400 no lines / nothing to bill |
@@ -33,17 +34,38 @@ codes, referrals), `revenue.mjs` (insights and forecast). Desk: `f-billing*.js|c
 | POST | `/api/billing/refunds` | `{creditNoteId, amountPence, method, paidOn, reference?}` | `{refund}`; 400 above what the credit note has left |
 | DELETE | `/api/billing/refunds/:id` | – | `{ok}` (sets `voided_at`) |
 | GET | `/api/billing/export.csv` | `?from=&to=` (≤ 2 years; default the last 365 days) | `text/csv`, `content-disposition: attachment`: `date,type,number,client,description,net,vat,total,method,reference`, one row per invoice, payment, credit note and refund; cells starting `= + - @` are prefixed with `'` |
-| GET | `/api/coach/clients/:id/billing` | – | `{balancePence, ltvPence, invoices, payments, creditNotes, refunds, packages, schedules, ended, plan}` |
-| GET | `/api/billing/mine` (**client**) | – | `{balancePence, invoices:[{number, issueOn, dueOn, totalPence, paidPence, status, lines}]}`; anyone else gets an empty list, never a 403 |
+| GET | `/api/coach/clients/:id/billing` | – | `{balancePence, ltvPence, invoices, payments, creditNotes, refunds, packages, schedules, ended, plan, subscription}`; `subscription` = `{id, plan, status, interval:'month'\|'year', currentPeriodEnd, cancelAtPeriodEnd, live}` or null (Stripe) |
+| GET | `/api/billing/mine` (**client**) | – | `{balancePence, invoices:[{id, number, issueOn, dueOn, totalPence, paidPence, outstandingPence, payByCard, status, lines}]}`; anyone else gets an empty list, never a 403. `id` is what `POST /api/billing/invoices/:id/checkout` takes |
 
 ```jsonc
 // Invoice
 {"id":"iv_…","number":"JK-2026-0012","client":{"id","name","initials"},"clientId":"u_…","status":"draft|issued|paid|void",
  "displayStatus":"draft|issued|partial|overdue|paid|void|credited","issueOn":"2026-11-24","dueOn":"2026-12-08",
  "subtotalPence":12000,"discountPence":0,"taxPence":0,"totalPence":12000,"paidPence":5000,"creditedPence":0,"outstandingPence":7000,
- "daysOverdue":null,"discount":{"id","name","code"}|null,"note":"","source":"manual|recurring|package|campaign|policy","sourceRef":null,
+ "daysOverdue":null,"discount":{"id","name","code"}|null,"note":"","source":"manual|recurring|package|campaign|policy|stripe","sourceRef":null,
  "sentMessageId":"m_…","voidReason":null,"remindersPaused":false,"createdAt","issuedAt","paidAt","voidedAt"}
 ```
+
+### Card payments (Stripe)
+
+| Method | Path | Who | Body | Response |
+|---|---|---|---|---|
+| POST | `/api/billing/invoices/:id/checkout` | **client** (own issued invoice) | `{platform:'ios'\|'android'\|'web'}` | `{url}`: Stripe Checkout, mode payment, for what is still owed. 404 not theirs, 409 nothing owed, 403 demo / Stripe off / iPhone with `IOS_PURCHASE=off` |
+| GET | `/api/billing/invoices/:id/pay-link` | coach | – | `{url}` = `<PUBLIC_URL>/pay/i/<token>` ("Copy pay link"); 409 nothing owed or Stripe off, 403 demo coach |
+| GET | `/pay/i/:token` | public | – | 303 to a fresh Checkout session; or a plain page: "Already paid" (200), "Link expired" (410: bad token, void invoice), demo (403), Stripe unreachable (502) |
+
+- The token is `<invoiceId>.<HMAC>` under a key derived from `STRIPE_WEBHOOK_SECRET`: no table, and paying or voiding the invoice ends it
+  (rotating the webhook secret ends every link sent before).
+- The invoice message gains `Pay by card: <link>` when Stripe is on and something is owed (never for a demo client).
+- `checkout.session.completed` (mode payment, `metadata.invoiceId`) records a payment: method `card`, `reference` = the PaymentIntent id
+  (`pi_…`), `receivedOn` today (London), the receipt text sent as for a hand-recorded payment. Idempotent on the reference. Money taken for an
+  invoice voided meanwhile goes on account.
+- `invoice.paid` for a subscription: a ledger invoice, source `stripe`, `sourceRef` = Stripe's `in_…`, one line "<Plan> membership,
+  28 Nov 2026 – 28 Dec 2026" for `amount_paid` (no VAT added), issued and paid by card in one go (not sent to the thread), so revenue, LTV and
+  the CSV include subscription money. Idempotent on `sourceRef`; nothing for £0 invoices.
+- Needs: a `past_due` subscription is "Card payment failed" (rank 6, kind `cardFailed`, path `/clients/:id/billing`).
+- The `stripeEvent` hook (`server/features/README.md`) is how the webhook (`server/payments.mjs`, a core module) reaches the ledger: it runs
+  inside the webhook's transaction, so the event, the plan and the ledger rows commit together.
 
 ### Packages and schedules (F10)
 
