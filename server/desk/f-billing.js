@@ -482,6 +482,8 @@ async function billingSettings(box) {
 
 // MARK: - Client 360 › Billing
 
+const monthLong = m => new Date(`${m}-01T12:00:00Z`).toLocaleDateString('en-GB', { timeZone: 'UTC', month: 'long' });
+
 async function clientBillingTab(box, client, view) {
   box.append(skeleton('card', { rows: 5 }));
   let d;
@@ -504,8 +506,11 @@ async function clientBillingTab(box, client, view) {
       bigMoney(Math.abs(bal), { tone: bal > 0 && d.invoices.some(i => i.displayStatus === 'overdue') ? 'urgent' : null, caption: bal > 0 ? `${d.invoices.filter(i => i.outstandingPence > 0).length} open invoice(s)` : bal < 0 ? 'Account credit, used against their next invoice' : 'All square' }),
       h('div', { class: 'bl-hero-split' },
         h('div', null, h('div', { class: 'bl-k' }, 'Lifetime paid'), h('div', { class: 'bl-v t-num' }, money(d.ltvPence))),
-        h('div', null, h('div', { class: 'bl-k' }, 'Plan'), h('div', { class: 'bl-v' }, d.plan.name ?? '—', d.plan.monthlyPence ? h('span', { class: 'small muted' }, ` · ${money(d.plan.monthlyPence)}/mo`) : null),
-          d.subscription ? h('div', { class: `small ${SUB_STATUS[d.subscription.status]?.[1] === 'urgent' ? 'tone-urgent' : 'muted'}` }, `Stripe · ${subscriptionLine(d.subscription)}`) : null),
+        h('div', null, h('div', { class: 'bl-k' }, 'Plan'), h('div', { class: 'bl-v' }, d.plan.name ?? '—', d.plan.monthlyPence ? h('span', { class: 'small muted' }, ` · ${money(d.plan.monthlyPence)}/mo`) : d.sessionPlan ? h('span', { class: 'small muted' }, ` · ${money(d.sessionPlan.sessionPence)}/session`) : null),
+          d.subscription ? h('div', { class: `small ${SUB_STATUS[d.subscription.status]?.[1] === 'urgent' ? 'tone-urgent' : 'muted'}` }, `Stripe · ${subscriptionLine(d.subscription)}`) : null,
+          // Per session: "2 a week · Tue, Thu · December: 10 sessions, £450", and a change waiting for the 1st.
+          d.sessionPlan ? h('div', { class: 'small' }, `${d.sessionPlan.label} · ${monthLong(d.sessionPlan.thisMonth.month)}: ${d.sessionPlan.thisMonth.sessions} sessions, ${money(d.sessionPlan.thisMonth.pence)}`) : null,
+          d.sessionPlan?.pending ? h('div', { class: 'small muted' }, `From ${fmtDay(d.sessionPlan.pending.from)}: ${d.sessionPlan.pending.perWeek} a week · ${d.sessionPlan.pending.days.map(x => x[0].toUpperCase() + x.slice(1)).join(', ')}`) : null),
         h('div', null, h('div', { class: 'bl-k' }, 'Recurring'), h('div', { class: 'bl-v t-num' }, d.schedules.filter(s => s.status === 'active').reduce((n, s) => n + s.monthlyPence, 0) ? `${money(d.schedules.filter(s => s.status === 'active').reduce((n, s) => n + s.monthlyPence, 0))}/mo` : '—'))),
       d.ended ? h('p', { class: 'small tone-attention row gap4' }, icon('stop_circle', 16), `Coaching ended ${fmtRelative(d.ended.at)}. ${d.ended.keepChasing ? 'Still chasing what is owed.' : 'Nothing is billed or chased.'}`) : null,
       actions] }),

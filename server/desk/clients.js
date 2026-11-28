@@ -200,7 +200,7 @@ route('/clients', async (el, _params, view) => {
       if (!o) return null;
       return h('span', { class: 'crm-onb' + (o.stalled ? ' stuck' : '') }, h('span', { class: 'crm-onb-bar' }, h('span', { style: { '--pct': `${o.pct}%` } })), h('span', { class: 't-num tiny' }, `${o.done}/${o.total}`));
     } },
-    { key: 'planName', label: 'Plan', sort: c => ['none', 'foundation', 'performance', 'elite'].indexOf(c.plan) },
+    { key: 'planName', label: 'Plan', sort: c => ['none', 'foundation', 'performance', 'elite', 'session'].indexOf(c.plan) },
     { key: 'lastActiveAt', label: 'Last active', sort: c => c.lastActiveAt ?? '', render: c => h('span', { class: 'small' + (c.daysQuiet >= 7 ? ' tone-attention' : ' muted') }, c.lastActiveAt ? fmtRelative(c.lastActiveAt) : '—') },
     { key: 'nextSessionAt', label: 'Next session', sort: c => c.nextSessionAt ?? '9', render: c => h('span', { class: 'small' }, c.nextSessionAt ? `${DAYS[parseDay(londonParts(c.nextSessionAt).day).getUTCDay()]} ${fmtShort(londonParts(c.nextSessionAt).day)} · ${fmtTime(c.nextSessionAt)}` : h('span', { class: 'muted' }, '—')) },
     hasBalance ? { key: 'balancePence', label: 'Balance', align: 'right', sort: c => c.balancePence ?? 0, render: c => h('span', { class: 't-num small' + (c.balancePence > 0 ? ' tone-attention' : ' muted') }, c.balancePence ? `£${(c.balancePence / 100).toFixed(2)}` : '—') } : null,
