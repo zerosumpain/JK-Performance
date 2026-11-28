@@ -51,6 +51,10 @@ struct Membership: Codable, Equatable {
     /// The Stripe subscription behind the plan (docs/design/stripe.md); null
     /// when there is none, and missing on an older server.
     var subscription: Subscription?
+    /// The Per session plan's schedule and months; null on the other plans.
+    var sessionPlan: SessionPlan?
+    /// A monthly plan <-> Per session switch waiting for the 1st; null when none.
+    var `switch`: PlanSwitch?
 
     var isActive: Bool { plan != "none" }
     var displayName: String { planName ?? Fmt.planName(plan) }
@@ -131,8 +135,16 @@ struct Plan: Codable, Identifiable, Hashable {
     /// Feature ids, in catalogue order.
     var features: [String]?
     var updatedAt: Date?
+    /// `monthly` | `perSession` (stripe.md, Per-session plan). Missing on an older server: monthly.
+    var pricing: String?
+    /// Per session only: the price of one session, and the most sessions a client can pick a week.
+    var sessionPence: Int?
+    var maxPerWeek: Int?
 
     var isFree: Bool { id == "none" }
+    var isPerSession: Bool { pricing == "perSession" }
+    /// 1…5: how many sessions a week a client can choose.
+    var weeklyLimit: Int { min(max(maxPerWeek ?? 3, 1), 5) }
     var isFeatured: Bool { featured == true }
     var featureIds: [String] { features ?? [] }
 }
@@ -160,6 +172,9 @@ struct PlanInput: Encodable {
     var credits: Int?
     var featured: Bool?
     var features: [String]
+    /// The Per session plan only.
+    var sessionPence: Int?
+    var maxPerWeek: Int?
 }
 
 struct OK: Codable {

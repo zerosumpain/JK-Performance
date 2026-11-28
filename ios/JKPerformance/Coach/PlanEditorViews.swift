@@ -2,7 +2,7 @@ import SwiftUI
 
 // MARK: - Plans & prices (coach)
 
-/// The coach's four plans as their clients see them: name, prices, credits,
+/// The coach's plans as their clients see them: name, prices, credits,
 /// features and members. Tap one to edit it; reset puts every plan back to the
 /// defaults; Preview opens the walkthrough a client sees.
 struct PlansPricesView: View {
@@ -127,6 +127,8 @@ private struct PlanSummaryCard: View {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 if plan.isFree {
                     Text("Free").font(.jkHeadline.weight(.semibold)).foregroundStyle(JK.text)
+                } else if plan.isPerSession {
+                    PriceLabel(plan: plan)
                 } else {
                     PriceLabel(pence: plan.monthlyPence)
                     PriceLabel(pence: plan.annualPence, period: .year, font: .subheadline.weight(.semibold))
@@ -144,7 +146,9 @@ private struct PlanSummaryCard: View {
 
     private var facts: String {
         var parts: [String] = []
-        if !plan.isFree {
+        if plan.isPerSession {
+            parts.append("Up to \(plan.weeklyLimit) a week")
+        } else if !plan.isFree {
             parts.append(plan.credits == 1 ? "1 session credit" : "\(plan.credits) session credits")
         }
         let n = plan.featureIds.count
@@ -173,6 +177,9 @@ struct PlanEditorView: View {
     @State private var monthly: String
     @State private var annual: String
     @State private var credits: Int
+    /// Per session only: the price of one session and the most a week.
+    @State private var perSession: String
+    @State private var maxPerWeek: Int
     @State private var featured: Bool
     @State private var features: Set<String>
     @State private var saving = false
@@ -192,6 +199,8 @@ struct PlanEditorView: View {
         _monthly = State(initialValue: PlanEditorView.poundsText(plan.monthlyPence))
         _annual = State(initialValue: PlanEditorView.poundsText(plan.annualPence))
         _credits = State(initialValue: plan.credits)
+        _perSession = State(initialValue: PlanEditorView.poundsText(plan.sessionPence ?? 4500))
+        _maxPerWeek = State(initialValue: plan.weeklyLimit)
         _featured = State(initialValue: plan.isFeatured)
         _features = State(initialValue: Set(plan.featureIds))
     }
@@ -209,6 +218,11 @@ struct PlanEditorView: View {
                         .font(.jkCaption)
                         .foregroundStyle(JK.textSecondary)
                         .jkCard(padding: 12)
+                } else if plan.isPerSession {
+                    Eyebrow(text: "Price")
+                    sessionPriceFields
+                    Eyebrow(text: "Sessions and badge")
+                    sessionLimitAndBadge
                 } else {
                     Eyebrow(text: "Prices")
                     priceFields
@@ -274,6 +288,45 @@ struct PlanEditorView: View {
         }
     }
 
+    /// Per session: one price, charged for each session the client's days give that month.
+    private var sessionPriceFields: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            PoundsField(title: "Per session", text: $perSession)
+            Text("Clients choose how many sessions a week and which days, and pay on the 1st for that month's sessions. Monthly only.")
+                .font(.jkCaption)
+                .foregroundStyle(JK.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Clients see the new price straight away. Existing subscribers keep the price they joined on; new prices apply to new subscriptions.")
+                .font(.jkCaption)
+                .foregroundStyle(JK.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var sessionLimitAndBadge: some View {
+        VStack(spacing: 12) {
+            Stepper(value: $maxPerWeek, in: 1...5) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Most sessions a week").font(.jkCallout.weight(.semibold)).foregroundStyle(JK.text)
+                    Text("Clients pick 1 to \(maxPerWeek)").font(.jkCaption).foregroundStyle(JK.textTertiary)
+                }
+            }
+            Divider().overlay(JK.hairline)
+            featuredToggle
+        }
+        .jkCard(padding: 12)
+    }
+
+    private var featuredToggle: some View {
+        Toggle(isOn: $featured) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Most popular").font(.jkCallout.weight(.semibold)).foregroundStyle(JK.text)
+                Text("Shown on one plan at a time").font(.jkCaption).foregroundStyle(JK.textTertiary)
+            }
+        }
+        .tint(JK.accentControl)
+    }
+
     private var creditsAndBadge: some View {
         VStack(spacing: 12) {
             Stepper(value: $credits, in: 0...31) {
@@ -284,13 +337,7 @@ struct PlanEditorView: View {
                 }
             }
             Divider().overlay(JK.hairline)
-            Toggle(isOn: $featured) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Most popular").font(.jkCallout.weight(.semibold)).foregroundStyle(JK.text)
-                    Text("Shown on one plan at a time").font(.jkCaption).foregroundStyle(JK.textTertiary)
-                }
-            }
-            .tint(JK.accentControl)
+            featuredToggle
         }
         .jkCard(padding: 12)
     }
@@ -342,7 +389,18 @@ struct PlanEditorView: View {
                               detail: detail.trimmingCharacters(in: .whitespacesAndNewlines),
                               pitch: pitch.trimmingCharacters(in: .whitespacesAndNewlines),
                               features: catalogue.map(\.id).filter { features.contains($0) })
-        if !isFree {
+        if plan.isPerSession {
+            guard let s = Self.parsePence(perSession), (100...50_000).contains(s) else {
+                error = "Enter the session price in pounds, from £1 to £500."
+                return
+            }
+            input.sessionPence = s
+            input.maxPerWeek = maxPerWeek
+            input.monthlyPence = 0
+            input.annualPence = 0
+            input.credits = 0
+            input.featured = featured
+        } else if !isFree {
             guard let m = monthlyPence else {
                 error = "Enter the monthly price in pounds, like 59 or 59.50."
                 return
