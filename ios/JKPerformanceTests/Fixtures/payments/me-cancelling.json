@@ -1,0 +1,3 @@
+{"me": {"id": "u_sam", "name": "Sam Carter", "role": "client",
+ "membership": {"plan": "performance", "planName": "Performance", "renewsOn": "2026-12-28",
+   "subscription": {"status": "active", "interval": "month", "currentPeriodEnd": "2026-12-28T10:15:00.000Z", "cancelAtPeriodEnd": true}}}}

@@ -48,9 +48,27 @@ struct Membership: Codable, Equatable {
     var creditsLeft: Int?
     var creditsTotal: Int?
     var creditsResetOn: String?
+    /// The Stripe subscription behind the plan (docs/design/stripe.md); null
+    /// when there is none, and missing on an older server.
+    var subscription: Subscription?
 
     var isActive: Bool { plan != "none" }
     var displayName: String { planName ?? Fmt.planName(plan) }
+}
+
+/// `membership.subscription`: a mirror of the client's Stripe subscription.
+struct Subscription: Codable, Equatable {
+    /// `active` | `trialing` | `past_due` | `canceled` | `unpaid` | `incomplete` | …
+    var status: String
+    /// `month` | `year`
+    var interval: String
+    var currentPeriodEnd: Date?
+    var cancelAtPeriodEnd: Bool?
+
+    /// Still billing: the plan stays while it is active, trialing or past due.
+    var isLive: Bool { ["active", "trialing", "past_due"].contains(status) }
+    var isPastDue: Bool { status == "past_due" }
+    var isCancelling: Bool { cancelAtPeriodEnd == true }
 }
 
 struct PersonRef: Codable, Hashable, Identifiable {
