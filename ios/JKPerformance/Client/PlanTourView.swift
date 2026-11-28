@@ -28,6 +28,8 @@ struct PlanTourView: View {
     @State private var error: String?
     @State private var index = 0
     @State private var choosing: String?
+    /// GET /api/payments: what the compare page says about paying.
+    @State private var payments: PaymentsStatus?
 
     init(mode: Mode, initial: PlansResponse? = nil, onChoose: ((String) -> Void)? = nil) {
         self.mode = mode
@@ -68,6 +70,17 @@ struct PlanTourView: View {
         .task {
             if data == nil { await load() }
         }
+        .task {
+            if mode == .client { payments = try? await PaymentsStatus.load() }
+        }
+    }
+
+    /// Payments off: no charge. On: card through Stripe. Purchasing hidden on
+    /// iOS: nothing about paying (stripe.md, Apps, state 6).
+    static func paymentNote(_ payments: PaymentsStatus?) -> String? {
+        guard let payments else { return nil }
+        if !payments.enabled { return "No charge is made while payments are off." }
+        return payments.canPurchase ? "You pay by card through Stripe. Cancel any time." : nil
     }
 
     private func load() async {
@@ -408,8 +421,8 @@ struct PlanTourView: View {
         if mode == .preview {
             Text("Your clients choose their plan here. In this preview the buttons do nothing.")
                 .font(.jkCaption).foregroundStyle(JK.textTertiary)
-        } else {
-            Text("No charge is made while payments are off.")
+        } else if let note = Self.paymentNote(payments) {
+            Text(note)
                 .font(.jkCaption).foregroundStyle(JK.textTertiary)
         }
     }

@@ -1,0 +1,3 @@
+{"id": "u_alex", "name": "Alex Doe", "role": "client",
+ "membership": {"plan": "none",
+   "subscription": {"status": "canceled", "interval": "month", "currentPeriodEnd": "2026-11-20T10:00:00Z", "cancelAtPeriodEnd": false}}}

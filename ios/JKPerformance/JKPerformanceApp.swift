@@ -12,6 +12,13 @@ struct JKPerformanceApp: App {
                 .environment(session)
                 .preferredColorScheme(.dark)
                 .tint(JK.accentControl)
+                .onOpenURL { url in
+                    // Back from Stripe Checkout or the Customer Portal: Membership closes
+                    // its browser; the plan may have changed either way.
+                    guard let status = BillingReturn(url: url) else { return }
+                    BillingLinks.shared.arrive(status)
+                    Task { await session.refreshMe() }
+                }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await Outbox.shared.flush() } }

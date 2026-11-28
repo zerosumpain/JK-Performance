@@ -267,7 +267,7 @@ struct PlanEditorView: View {
                     .monospacedDigit()
                     .foregroundStyle(JK.textSecondary)
             }
-            Text("Clients see the new price straight away. Nobody is charged while payments are off; once App Store billing is on, change the price in App Store Connect too.")
+            Text("Clients see the new price straight away. Existing subscribers keep the price they joined on; new prices apply to new subscriptions.")
                 .font(.jkCaption)
                 .foregroundStyle(JK.textTertiary)
                 .fixedSize(horizontal: false, vertical: true)
