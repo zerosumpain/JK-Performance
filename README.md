@@ -73,7 +73,8 @@ App icon: `scripts/app-icon.py` (the interim champagne JK monogram from `scripts
 
 Server env for Android: `GOOGLE_CLIENT_IDS` (the Google OAuth *web* client id the app asks for ID tokens),
 `APPLE_SERVICES_ID` (Services ID with return URL `https://jk.strangeramblings.com/api/auth/apple/callback`),
-`FCM_SERVICE_ACCOUNT_FILE`, `ANDROID_DOWNLOAD_TOKEN`.
+`FCM_SERVICE_ACCOUNT_FILE`, `ANDROID_DOWNLOAD_TOKEN` (also the landing page's Android button). `IOS_APP_URL`: the
+landing page's iPhone button once the App Store listing exists (until then it goes to `/ios`).
 
 ## Server operations
 

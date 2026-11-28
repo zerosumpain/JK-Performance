@@ -369,7 +369,7 @@ separate demo world with five other clients and a few weeks of history. Demo acc
 
 `/android/<ANDROID_DOWNLOAD_TOKEN>` (private download page for the Android APK while there's no Play Store listing; the
 file is `<DATA_DIR>/android/jk-performance.apk` + `version.json`, put there by `scripts/android-publish.sh`),
-`/` (what the app is), `/privacy`, `/support`, `/health` (liveness, JSON `{ok:true}`), `/desk` (the coach web app:
+`/` (the landing page, `server/landing.mjs`: a five-second CSS-only intro, then Client login and Coach login → `/desk`. Client login shows the Android APK download, whose link carries `ANDROID_DOWNLOAD_TOKEN`, so the home page makes the APK public, and the iPhone button: `IOS_APP_URL` (an https App Store link) when set, else `/ios`, a coming-soon holding page), `/ios`, `/privacy`, `/support`, `/health` (liveness, JSON `{ok:true}`), `/desk` (the coach web app:
 everything the coach can do in the apps, over this API; sign in with Google, Apple, a link code from the app or the demo
 coach code; `/login` redirects there). Its files are the ES modules and stylesheets in `server/desk/`, plus the
 self-hosted Newsreader serif at `/desk/fonts/<name>.woff2` (SIL OFL 1.1, text in `server/desk/fonts/OFL-Newsreader.txt`).

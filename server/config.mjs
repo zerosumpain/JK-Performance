@@ -35,6 +35,8 @@ export function loadConfig(env = process.env) {
     fcmServiceAccountFile: env.FCM_SERVICE_ACCOUNT_FILE || null,
     // The APK download page is /android/<token>; without a token there is none.
     androidDownloadToken: code('ANDROID_DOWNLOAD_TOKEN', env.ANDROID_DOWNLOAD_TOKEN),
+    // The landing page's iPhone button: the App Store link once there is one, else the /ios holding page.
+    iosAppUrl: /^https:\/\//.test(env.IOS_APP_URL ?? '') ? env.IOS_APP_URL : null,
     // Tests swap this for a recorder; see apple.mjs.
     pushTransport: null,
     logRequests: env.LOG_REQUESTS === '1',
