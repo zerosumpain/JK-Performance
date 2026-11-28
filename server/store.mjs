@@ -180,6 +180,7 @@ export function openStore(path) {
   atelierSchema(db);
   parSchema(db);
   foundationSchema(db);
+  stripeSchema(db);
   if (path !== ':memory:') backupBeforeMigration(db, path);
   migrateAtelier(db);
   return db;
@@ -290,6 +291,31 @@ function parSchema(db) {
       client_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, week TEXT NOT NULL,
       feeling INTEGER CHECK (feeling IS NULL OR feeling BETWEEN 1 AND 5), noticed TEXT,
       updated_at TEXT NOT NULL, PRIMARY KEY (client_id, week));`);
+}
+
+/**
+ * Stripe (docs/design/stripe.md). A client's Stripe customer, their
+ * subscriptions as Stripe last told us (the webhook is the writer), the Prices
+ * made for each coach's plan at each amount, and the webhook events already
+ * handled (a replay is ignored). users.plan stays the one source the rest of
+ * the server reads.
+ */
+function stripeSchema(db) {
+  addColumn(db, 'users', 'stripe_customer_id', 'TEXT');
+  db.exec(`CREATE TABLE IF NOT EXISTS stripe_subscriptions (
+      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      coach_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      plan TEXT NOT NULL, interval TEXT NOT NULL CHECK (interval IN ('month','year')), price_id TEXT,
+      status TEXT NOT NULL, current_period_end TEXT, cancel_at_period_end INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS stripe_subscriptions_user ON stripe_subscriptions(user_id, updated_at);
+    CREATE TABLE IF NOT EXISTS stripe_prices (
+      coach_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, plan TEXT NOT NULL,
+      interval TEXT NOT NULL CHECK (interval IN ('month','year')), amount_pence INTEGER NOT NULL,
+      price_id TEXT NOT NULL UNIQUE, product_id TEXT NOT NULL, created_at TEXT NOT NULL,
+      PRIMARY KEY (coach_id, plan, interval, amount_pence));
+    CREATE TABLE IF NOT EXISTS stripe_events (id TEXT PRIMARY KEY, type TEXT NOT NULL, received_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS users_stripe_customer ON users(stripe_customer_id) WHERE stripe_customer_id IS NOT NULL;`);
 }
 
 const MIGRATION = 'atelier_v1';

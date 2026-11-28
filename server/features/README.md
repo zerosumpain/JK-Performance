@@ -33,6 +33,7 @@ export const feature = {
   facts: { 'billing.balance': { label: 'Balance owed', type: 'money', compute(db, coachId, clientIds, today) {} } },
   variables: { balance: { label: 'Balance owed', value(db, coachId, client) {} } },
   needs, inbox, search, forecast, diary, timeline, exportFor, messageExtras, quiet, badges, meFeatures, renewals, offboarding, publicOffers,
+  stripeEvent(db, config, e) {},         // a verified Stripe webhook event, inside its transaction (synchronous)
   demo: { tables: { client: [], user: [], coach: [] }, media: [{ key, file, mime, durationSec }], build(db, ctx) {} },
 };
 ```
@@ -49,6 +50,7 @@ Shapes the foundation fixes (the rest are in each feature's section of the spec)
 | `quiet(db, coachId, clientIds, sinceIso)` | a `Set` (or list) of booking ids that do not count as attended |
 | `badges(db, coach)` | `{navId: count}` |
 | `exportFor(db, user)` | an object, exported under `features.<name>` in `/api/me/export` |
+| `stripeEvent(db, config, e)` | `e = {type, eventId, object, session, invoice, subscription (our stripe_subscriptions row), user (row)}`; Stripe's objects are already fetched (`server/payments.mjs`). Runs inside the webhook's `tx` with the event's idempotency row, so a throw rolls everything back and Stripe retries. Synchronous; the loader refuses an async one |
 | `demo.build(db, ctx)` | `ctx = {coach, clients (rows), byName (first name → row), today, rng, config, media(key)}`; `media` returns the fixture's media row, or `null` without a data dir |
 | `demo.media[].file` | an absolute path, or a path relative to `server/` |
 

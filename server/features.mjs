@@ -23,9 +23,9 @@ import { londonClock, londonDay } from './time.mjs';
 
 const KEYS = new Set(['name', 'namespaces', 'exact', 'schema', 'routes', 'clocks', 'on', 'emits', 'actions', 'facts', 'variables',
   'needs', 'inbox', 'search', 'forecast', 'diary', 'timeline', 'exportFor', 'messageExtras', 'quiet', 'badges', 'meFeatures',
-  'renewals', 'offboarding', 'publicOffers', 'demo']);
+  'renewals', 'offboarding', 'publicOffers', 'stripeEvent', 'demo']);
 const HOOKS = ['schema', 'routes', 'needs', 'inbox', 'search', 'forecast', 'diary', 'timeline', 'exportFor', 'messageExtras', 'quiet', 'badges',
-  'meFeatures', 'renewals', 'offboarding', 'publicOffers'];
+  'meFeatures', 'renewals', 'offboarding', 'publicOffers', 'stripeEvent'];
 const FILE = /^[a-z0-9-]+\.mjs$/;
 const NAMESPACE = /^[a-z][a-zA-Z0-9]*$/;
 const ID = /^[a-z][a-zA-Z0-9]*\.[a-zA-Z0-9.]+$/;
@@ -58,6 +58,8 @@ export function validateFeatures(list) {
     names.add(name);
     for (const key of Object.keys(f)) if (!KEYS.has(key)) bad(name, `unknown key "${key}"`);
     for (const key of HOOKS) if (f[key] !== undefined && typeof f[key] !== 'function') bad(name, `${key} must be a function`);
+    // payments.mjs calls it inside the webhook's transaction, where nothing may be awaited.
+    if (isAsync(f.stripeEvent)) bad(name, 'stripeEvent must be a synchronous function');
     const namespaces = f.namespaces ?? [];
     const exact = f.exact ?? [];
     if (!Array.isArray(namespaces) || namespaces.some(n => !NAMESPACE.test(n))) bad(name, 'namespaces must be a list of lower-case words');
