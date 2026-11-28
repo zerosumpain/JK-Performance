@@ -83,13 +83,25 @@ enum PlanPrice {
     }
 }
 
-/// "£59 / month", "£602 / year", or "Free".
+/// "£59 / month", "£602 / year", "£45 / session", or "Free".
 struct PriceLabel: View {
-    enum Period { case month, year }
+    enum Period { case month, year, session }
 
     let pence: Int
     var period: Period = .month
     var font: Font = .title3.weight(.semibold)
+
+    /// A plan's headline price: monthly, or per session on the Per session plan.
+    init(plan: Plan, font: Font = .title3.weight(.semibold)) {
+        self.init(pence: plan.isPerSession ? (plan.sessionPence ?? 0) : plan.monthlyPence,
+                  period: plan.isPerSession ? .session : .month, font: font)
+    }
+
+    init(pence: Int, period: Period = .month, font: Font = .title3.weight(.semibold)) {
+        self.pence = pence
+        self.period = period
+        self.font = font
+    }
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 3) {
@@ -97,7 +109,7 @@ struct PriceLabel: View {
                 .font(font)
                 .foregroundStyle(JK.text)
             if pence > 0 {
-                Text(period == .month ? "/ month" : "/ year")
+                Text(period == .month ? "/ month" : period == .year ? "/ year" : "/ session")
                     .font(.jkCaption)
                     .foregroundStyle(JK.textTertiary)
             }
@@ -378,7 +390,7 @@ struct PlanRow: View {
                     .multilineTextAlignment(.leading)
             }
             Spacer(minLength: 8)
-            PriceLabel(pence: plan.monthlyPence, font: .headline)
+            PriceLabel(plan: plan, font: .headline)
         }
         .jkCard(padding: 12)
         .accessibilityElement(children: .combine)

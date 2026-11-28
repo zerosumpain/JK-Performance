@@ -707,6 +707,10 @@ struct ActivityRow: View {
 /// opens Stripe Checkout in an in-app browser, and a live subscription can
 /// switch plan, cancel, resume or open the Customer Portal. With purchasing
 /// hidden on iOS only the current plan and "Manage billing" remain.
+///
+/// The Per session plan (stripe.md, Per-session plan) adds a schedule step:
+/// sessions a week and which weekdays, with a live quote. Changing the
+/// schedule, or switching between it and a monthly plan, starts on the 1st.
 struct MembershipView: View {
     /// The plans and what payments allow, loaded together.
     struct Ready {
@@ -740,6 +744,10 @@ struct MembershipView: View {
     @State private var notice: String?
     @State private var confirmSwitch = false
     @State private var confirmCancel = false
+    /// The Per session schedule being chosen.
+    @State private var choice = SessionChoice(perWeek: 2, days: [])
+    /// Subscribed to Per session: "Change schedule" is open.
+    @State private var editingSchedule = false
 
     /// `preselected`: a plan chosen in the walkthrough, picked ready to subscribe or switch.
     init(preselected: String? = nil) {
@@ -806,7 +814,7 @@ struct MembershipView: View {
             Button("Switch plan") { Task { await switchPlan() } }
             Button("Not now", role: .cancel) {}
         } message: {
-            Text("You pay or are credited the difference for the rest of this billing period.")
+            Text(switchMessage)
         }
         .confirmationDialog("Cancel your membership?", isPresented: $confirmCancel, titleVisibility: .visible) {
             Button("Cancel membership", role: .destructive) { Task { await cancel() } }
@@ -818,13 +826,16 @@ struct MembershipView: View {
 
     // MARK: States
 
-    /// 2. Payments off: the testing picker, as before.
+    /// 2. Payments off: the testing picker, as before; Per session carries its schedule.
     @ViewBuilder
     private func testing(_ plans: [Plan]) -> some View {
         current(plans)
         Segmented(options: BillingInterval.allCases, selection: $interval) { $0.label }
         tourRow
         ForEach(plans) { p in planCard(p) }
+        if let p = pickedSessionPlan(plans) {
+            SessionScheduleStep(plan: p, choice: $choice, startsNow: false)
+        }
         details
         if let saveError { ErrorBanner(message: saveError) }
         Button {
@@ -833,11 +844,11 @@ struct MembershipView: View {
             busyLabel(testingTitle(plans))
         }
         .buttonStyle(PrimaryButtonStyle())
-        .disabled(saving || (picked ?? current) == current)
+        .disabled(saving || !canChoose(plans))
         footnote("No charge is made while payments are off.")
     }
 
-    /// 3. No live subscription: choose a plan, then Stripe Checkout.
+    /// 3. No live subscription: choose a plan (and a schedule), then Stripe Checkout.
     @ViewBuilder
     private func join(_ plans: [Plan]) -> some View {
         current(plans)
@@ -845,6 +856,9 @@ struct MembershipView: View {
         Segmented(options: BillingInterval.allCases, selection: $interval) { $0.label }
         tourRow
         ForEach(plans.filter { !$0.isFree }) { p in planCard(p) }
+        if let p = pickedSessionPlan(plans) {
+            SessionScheduleStep(plan: p, choice: $choice)
+        }
         details
         messages
         Button {
@@ -853,7 +867,7 @@ struct MembershipView: View {
             busyLabel(subscribeTitle(plans))
         }
         .buttonStyle(PrimaryButtonStyle())
-        .disabled(saving || confirming || pickedPaid(in: plans) == nil)
+        .disabled(saving || confirming || !canSubscribe(plans))
         footnote("You pay by card through Stripe. Cancel any time from here.")
     }
 
@@ -874,15 +888,38 @@ struct MembershipView: View {
             .buttonStyle(PrimaryButtonStyle())
             .disabled(saving)
             manageBillingButton
+        } else if editingSchedule, let p = currentSessionPlan(plans) {
+            SessionScheduleStep(plan: p, choice: $choice, startsNow: false)
+            messages
+            Button {
+                Task { await saveSchedule(p) }
+            } label: {
+                busyLabel("Save schedule")
+            }
+            .buttonStyle(PrimaryButtonStyle())
+            .disabled(saving || !choice.isComplete || choice.matches(membership?.sessionPlan))
+            Button("Not now") { editingSchedule = false }
+                .buttonStyle(TextButtonStyle())
         } else {
+            if currentSessionPlan(plans) != nil {
+                Button("Change schedule") {
+                    choice = SessionChoice(membership?.sessionPlan, limit: currentSessionPlan(plans)?.weeklyLimit ?? 3)
+                    picked = nil
+                    editingSchedule = true
+                }
+                .buttonStyle(SecondaryButtonStyle())
+            }
             Segmented(options: BillingInterval.allCases, selection: $interval) { $0.label }
             tourRow
             ForEach(plans.filter { !$0.isFree }) { p in planCard(p) }
+            if let p = pickedSessionPlan(plans), currentSessionPlan(plans) == nil {
+                SessionScheduleStep(plan: p, choice: $choice, startsNow: false)
+            }
             messages
             Button {
                 confirmSwitch = true
             } label: {
-                busyLabel(switchTarget(plans) == nil ? "Current plan" : switchTitle)
+                busyLabel(switchButtonTitle(plans))
             }
             .buttonStyle(PrimaryButtonStyle())
             .disabled(saving || confirming || switchTarget(plans) == nil)
@@ -916,6 +953,7 @@ struct MembershipView: View {
     // MARK: Parts
 
     /// Your plan, JK's rhythm for it in one quiet line, and what it includes.
+    /// On Per session: the schedule, this month and next, and a pending change.
     @ViewBuilder
     private func current(_ plans: [Plan]?) -> some View {
         VStack(alignment: .leading, spacing: JK.Space.s) {
@@ -925,6 +963,18 @@ struct MembershipView: View {
                 Text(plan.featureIds.compactMap { featureNames[$0] }.joined(separator: " · "))
                     .font(.jkCaption).foregroundStyle(JK.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            if let s = membership?.sessionPlan {
+                Divider().overlay(JK.hairline)
+                Text(SessionText.schedule(perWeek: s.perWeek, days: s.days))
+                    .font(.jkCallout.weight(.semibold)).foregroundStyle(JK.text)
+                ForEach([s.thisMonth, s.nextMonth].compactMap { $0 }, id: \.self) { m in
+                    Text(SessionText.month(m, pounds: Fmt.pounds))
+                        .font(.jkCaption).monospacedDigit().foregroundStyle(JK.textSecondary)
+                }
+                if let pending = s.pending {
+                    Text(SessionText.pending(pending)).font(.jkCaption).foregroundStyle(JK.text)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -937,6 +987,7 @@ struct MembershipView: View {
         case "elite": return "A weekly letter from JK, with a voice or video note"
         case "performance": return "A weekly written letter from JK"
         case "foundation": return "Messages with JK, any day"
+        case "session": return "Sessions with JK, on the days you choose"
         default: return "Guides from JK"
         }
     }
@@ -1038,9 +1089,16 @@ struct MembershipView: View {
         .buttonStyle(.plain)
     }
 
+    /// Per session under Annual: greyed, "Monthly only", not pickable.
+    private func monthlyOnly(_ p: Plan) -> Bool { p.isPerSession && interval == .year }
+
     private func planCard(_ p: Plan) -> some View {
-        let selected = (picked ?? current) == p.id
+        let unavailable = monthlyOnly(p)
+        let selected = !unavailable && (picked ?? current) == p.id
         return Button {
+            if p.isPerSession && picked != p.id && p.id != current {
+                choice = SessionChoice(membership?.sessionPlan, limit: p.weeklyLimit)
+            }
             picked = p.id
         } label: {
             HStack(alignment: .top) {
@@ -1057,16 +1115,20 @@ struct MembershipView: View {
                         }
                     }
                     Text(p.detail).font(.jkCaption).foregroundStyle(JK.textTertiary).multilineTextAlignment(.leading)
-                    if p.credits > 0 {
+                    if p.isPerSession {
+                        Text("1 to \(p.weeklyLimit) a week, on the days you choose").font(.jkCaption).foregroundStyle(JK.textTertiary)
+                    } else if p.credits > 0 {
                         Text("\(p.credits) session credits / month").font(.jkCaption).foregroundStyle(JK.textTertiary)
                     }
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 0) {
-                    let pence = interval.pence(p)
+                    let pence = planPence(p)
                     Text(pence == 0 ? "Free" : Fmt.pounds(pence)).font(.jkHeadline.weight(.semibold))
-                    if pence > 0 {
-                        Text(interval.per).font(.jkCaption).foregroundStyle(JK.textTertiary)
+                    if unavailable {
+                        Text("Monthly only").font(.jkCaption).foregroundStyle(JK.textTertiary)
+                    } else if pence > 0 {
+                        Text(p.isPerSession ? "/ session" : interval.per).font(.jkCaption).foregroundStyle(JK.textTertiary)
                     }
                 }
             }
@@ -1075,48 +1137,108 @@ struct MembershipView: View {
             .background(JK.surface, in: RoundedRectangle(cornerRadius: JK.corner, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: JK.corner, style: .continuous)
                 .stroke(selected ? JK.text : JK.hairline, lineWidth: selected ? 1.5 : 1))
+            .opacity(unavailable ? 0.45 : 1)
         }
         .buttonStyle(.plain)
+        .disabled(unavailable)
     }
 
-    // MARK: Titles
+    // MARK: Plans and titles
+
+    private func planPence(_ p: Plan) -> Int { p.isPerSession ? (p.sessionPence ?? 0) : interval.pence(p) }
 
     private func name(_ id: String, _ plans: [Plan]?) -> String {
         plans?.first { $0.id == id }?.name ?? Fmt.planName(id)
     }
 
-    /// "£99 / month".
-    private func price(_ p: Plan) -> String { "\(Fmt.pounds(interval.pence(p))) \(interval.per)" }
+    /// "£99 / month", "£45 / session".
+    private func price(_ p: Plan) -> String {
+        "\(Fmt.pounds(planPence(p))) \(p.isPerSession ? "/ session" : interval.per)"
+    }
+
+    /// The Per session plan, when it is the one picked (and Monthly is showing).
+    private func pickedSessionPlan(_ plans: [Plan]) -> Plan? {
+        guard let p = plans.first(where: { $0.id == (picked ?? current) }), p.isPerSession, !monthlyOnly(p) else { return nil }
+        return p
+    }
+
+    /// The Per session plan, when the client is on it.
+    private func currentSessionPlan(_ plans: [Plan]) -> Plan? {
+        guard let p = plans.first(where: { $0.id == current }), p.isPerSession || membership?.sessionPlan != nil else { return nil }
+        return p
+    }
 
     private func testingTitle(_ plans: [Plan]) -> String {
         let target = picked ?? current
-        if target == current { return "Current plan" }
+        if target == current {
+            return pickedSessionPlan(plans) != nil && canChoose(plans) ? "Save schedule (test, no charge)" : "Current plan"
+        }
         return "Switch to \(name(target, plans)) (test, no charge)"
+    }
+
+    /// Payments off: another plan, or a new schedule on Per session.
+    private func canChoose(_ plans: [Plan]) -> Bool {
+        let target = picked ?? current
+        if pickedSessionPlan(plans) != nil {
+            return choice.isComplete && (target != current || !choice.matches(membership?.sessionPlan))
+        }
+        if let p = plans.first(where: { $0.id == target }), monthlyOnly(p) { return false }
+        return target != current
     }
 
     /// The paid plan picked to subscribe to.
     private func pickedPaid(in plans: [Plan]) -> Plan? {
         guard let picked else { return nil }
-        return plans.first { $0.id == picked && !$0.isFree }
+        return plans.first { $0.id == picked && !$0.isFree && !monthlyOnly($0) }
+    }
+
+    private func canSubscribe(_ plans: [Plan]) -> Bool {
+        guard let p = pickedPaid(in: plans) else { return false }
+        return !p.isPerSession || choice.isComplete
     }
 
     private func subscribeTitle(_ plans: [Plan]) -> String {
         guard let p = pickedPaid(in: plans) else { return "Choose a plan" }
+        if p.isPerSession && !choice.isComplete { return "Choose your days" }
         return "Subscribe — \(price(p))"
     }
 
-    /// The plan and interval to switch to, when they differ from the live subscription.
+    /// The plan to switch to: another monthly plan or interval, or between a
+    /// monthly plan and Per session (with a full schedule). A new schedule on
+    /// Per session is "Change schedule", not a switch.
     private func switchTarget(_ plans: [Plan]) -> Plan? {
         guard let sub = membership?.liveSubscription else { return nil }
         let target = picked ?? current
-        guard target != current || interval.rawValue != sub.interval else { return nil }
-        return plans.first { $0.id == target && !$0.isFree }
+        guard let p = plans.first(where: { $0.id == target && !$0.isFree }), !monthlyOnly(p) else { return nil }
+        if p.isPerSession {
+            return target != current && choice.isComplete ? p : nil
+        }
+        return target != current || interval.rawValue != sub.interval ? p : nil
+    }
+
+    /// A switch between a monthly plan and Per session: it starts on the 1st.
+    private func crosses(_ p: Plan) -> Bool {
+        let onSession = membership?.sessionPlan != nil || plans?.first { $0.id == current }?.isPerSession == true
+        return p.isPerSession != onSession
+    }
+
+    private func switchButtonTitle(_ plans: [Plan]) -> String {
+        if switchTarget(plans) != nil { return switchTitle }
+        if pickedSessionPlan(plans) != nil, currentSessionPlan(plans) == nil { return "Choose your days" }
+        return "Current plan"
     }
 
     /// "Switch to Elite — £149 / month".
     private var switchTitle: String {
         guard let plans, let p = switchTarget(plans) else { return "Switch plan" }
         return "Switch to \(p.name) — \(price(p))"
+    }
+
+    private var switchMessage: String {
+        if let plans, let p = switchTarget(plans), crosses(p) {
+            return "Your switch starts on \(SessionText.dayMonth(SessionText.firstOfNextMonth()))."
+        }
+        return "You pay or are credited the difference for the rest of this billing period."
     }
 
     private var cancelMessage: String {
@@ -1141,19 +1263,25 @@ struct MembershipView: View {
             if !intervalSet {
                 intervalSet = true
                 if let live = membership?.liveSubscription, let i = BillingInterval(rawValue: live.interval) { interval = i }
+                let limit = reply.plans.first { $0.isPerSession }?.weeklyLimit ?? 3
+                choice = SessionChoice(membership?.sessionPlan, limit: limit)
             }
         } catch {
             if !error.isCancellation { self.error = error.readable }
         }
     }
 
-    /// Payments off: the free testing switch.
+    /// Payments off: the free testing switch, with the schedule for Per session.
     private func choose() async {
-        guard let target = picked, target != current else { return }
+        guard let plans, canChoose(plans) else { return }
+        let target = picked ?? current
+        let perSession = pickedSessionPlan(plans) != nil
         saving = true
         defer { saving = false }
         do {
-            let fresh: Me = try await APIClient.shared.send("POST", "/api/me/membership", body: ["plan": target])
+            let input = MembershipInput(plan: target, perWeek: perSession ? choice.perWeek : nil,
+                                        days: perSession ? choice.days : nil)
+            let fresh: Me = try await APIClient.shared.send("POST", "/api/me/membership", body: input)
             session.update(fresh)
             picked = nil
             saveError = nil
@@ -1162,14 +1290,20 @@ struct MembershipView: View {
         }
     }
 
-    /// POST /api/me/checkout, then Stripe Checkout in the in-app browser.
     private func subscribe() async {
-        guard let plans, let plan = pickedPaid(in: plans) else { return }
+        guard let plans, let plan = pickedPaid(in: plans), canSubscribe(plans) else { return }
+        await checkout(plan)
+    }
+
+    /// POST /api/me/checkout, then Stripe Checkout in the in-app browser.
+    private func checkout(_ plan: Plan) async {
         saving = true
         defer { saving = false }
         do {
-            let link: PaymentLink = try await APIClient.shared.send(
-                "POST", "/api/me/checkout", body: CheckoutInput(plan: plan.id, interval: interval))
+            let input = plan.isPerSession
+                ? CheckoutInput(plan: plan.id, interval: .month, perWeek: choice.perWeek, days: choice.days)
+                : CheckoutInput(plan: plan.id, interval: interval)
+            let link: PaymentLink = try await APIClient.shared.send("POST", "/api/me/checkout", body: input)
             guard let url = link.httpsURL else {
                 saveError = "The payment page couldn't be opened. Try again."
                 return
@@ -1243,34 +1377,56 @@ struct MembershipView: View {
         }
     }
 
-    private func changeSubscription(plan: String, interval: BillingInterval) async {
+    /// POST /api/me/subscription (a bare Me back). A switch to or from Per
+    /// session without a saved card answers 409 `checkout_required`: then
+    /// `fallback` goes through Checkout instead.
+    @discardableResult
+    private func changeSubscription(_ input: SubscriptionInput, fallback: Plan? = nil) async -> Bool {
         saving = true
-        defer { saving = false }
         do {
-            let reply: MeReply = try await APIClient.shared.send(
-                "POST", "/api/me/subscription", body: SubscriptionInput(plan: plan, interval: interval))
+            let reply: MeReply = try await APIClient.shared.send("POST", "/api/me/subscription", body: input)
+            saving = false
             session.update(reply.me)
             picked = nil
             saveError = nil
+            return true
         } catch {
-            saveError = error.readable
+            saving = false
+            if let fallback, (error as? APIError)?.isCheckoutRequired == true {
+                saveError = nil
+                await checkout(fallback)
+            } else {
+                saveError = error.readable
+            }
+            return false
         }
     }
 
     private func switchPlan() async {
         guard let plans, let p = switchTarget(plans) else { return }
-        await changeSubscription(plan: p.id, interval: interval)
+        let input = p.isPerSession
+            ? SubscriptionInput(plan: p.id, perWeek: choice.perWeek, days: choice.days)
+            : SubscriptionInput(plan: p.id, interval: interval)
+        await changeSubscription(input, fallback: crosses(p) ? p : nil)
+    }
+
+    /// A new Per session schedule, from the 1st of next month.
+    private func saveSchedule(_ p: Plan) async {
+        guard choice.isComplete else { return }
+        if await changeSubscription(SubscriptionInput(plan: p.id, perWeek: choice.perWeek, days: choice.days)) {
+            editingSchedule = false
+        }
     }
 
     /// Cancel at the end of the period: `plan: "none"`.
     private func cancel() async {
         let i = membership?.liveSubscription.flatMap { BillingInterval(rawValue: $0.interval) } ?? interval
-        await changeSubscription(plan: "none", interval: i)
+        await changeSubscription(SubscriptionInput(plan: "none", interval: i))
     }
 
     /// The same plan and interval while cancelling resumes.
     private func resume() async {
         guard let sub = membership?.liveSubscription, let i = BillingInterval(rawValue: sub.interval) else { return }
-        await changeSubscription(plan: current, interval: i)
+        await changeSubscription(SubscriptionInput(plan: current, interval: i))
     }
 }

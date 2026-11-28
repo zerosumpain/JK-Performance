@@ -312,7 +312,7 @@ struct PlanTourView: View {
             .foregroundStyle(JK.text)
             .accessibilityAddTraits(.isHeader)
         VStack(alignment: .leading, spacing: 8) {
-            PriceLabel(pence: plan.monthlyPence, font: .title.weight(.semibold))
+            PriceLabel(plan: plan, font: .title.weight(.semibold))
             if plan.annualPence > 0 {
                 HStack(spacing: 8) {
                     Text("or").font(.jkCaption).foregroundStyle(JK.textTertiary)
@@ -328,7 +328,13 @@ struct PlanTourView: View {
             .font(.jkBody)
             .foregroundStyle(JK.text)
             .fixedSize(horizontal: false, vertical: true)
-        if plan.credits > 0 {
+        if plan.isPerSession {
+            Label("1 to \(plan.weeklyLimit) sessions a week, on the days you choose. Billed monthly for the sessions in that month.",
+                  systemImage: "calendar")
+                .font(.jkCallout.weight(.medium))
+                .foregroundStyle(JK.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        } else if plan.credits > 0 {
             Label(plan.credits == 1 ? "1 session a month" : "\(plan.credits) sessions a month", systemImage: "calendar")
                 .font(.jkCallout.weight(.medium))
                 .foregroundStyle(JK.textSecondary)
@@ -484,9 +490,12 @@ struct TourContent {
             sections.append(TourSection(id: plan.id, title: plan.name, number: number, firstPage: pages.count))
             pages.append(.plan(plan))
             owner.append(number)
-            let before = Set(previous?.featureIds ?? [])
+            // Per session is not a step up from Elite: it builds on the free plan
+            // and the ladder of monthly plans carries on past it.
+            let base = plan.isPerSession ? free : previous
+            let before = Set(base?.featureIds ?? [])
             let carried = plan.featureIds.filter { before.contains($0) }.map { Self.feature($0, in: catalogue) }
-            if let prior = previous, !carried.isEmpty {
+            if let prior = base, !carried.isEmpty {
                 pages.append(.carried(plan: plan, previous: prior, features: carried))
                 owner.append(number)
             }
@@ -494,7 +503,7 @@ struct TourContent {
                 pages.append(.feature(plan: plan, feature: Self.feature(id, in: catalogue)))
                 owner.append(number)
             }
-            previous = plan
+            if !plan.isPerSession { previous = plan }
         }
         let compare = sections.count
         sections.append(TourSection(id: "compare", title: "Compare", number: compare, firstPage: pages.count))
@@ -561,21 +570,24 @@ struct CompareTable: View {
             GridRow {
                 rowLabel("Sessions a month")
                 ForEach(plans) { p in
-                    Text(p.credits > 0 ? "\(p.credits)" : "–")
+                    Text(p.isPerSession ? "You pick" : p.credits > 0 ? "\(p.credits)" : "–")
                         .font(.jkCaption.weight(.semibold))
                         .foregroundStyle(JK.text)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
                         .frame(maxWidth: .infinity)
-                        .accessibilityLabel(p.credits > 0 ? "\(p.name): \(p.credits) sessions a month" : "\(p.name): no sessions")
+                        .accessibilityLabel(p.isPerSession ? "\(p.name): 1 to \(p.weeklyLimit) sessions a week, you choose"
+                            : p.credits > 0 ? "\(p.name): \(p.credits) sessions a month" : "\(p.name): no sessions")
                 }
             }
             GridRow {
                 rowLabel("Price")
                 ForEach(plans) { p in
                     VStack(spacing: 0) {
-                        Text(Fmt.pounds(p.monthlyPence))
+                        Text(Fmt.pounds(p.isPerSession ? (p.sessionPence ?? 0) : p.monthlyPence))
                             .font(.jkCaption.weight(.semibold))
                             .foregroundStyle(JK.text)
-                        Text("/ month")
+                        Text(p.isPerSession ? "/ session" : "/ month")
                             .font(.jkMicro)
                             .foregroundStyle(JK.textTertiary)
                     }
