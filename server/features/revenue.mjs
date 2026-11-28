@@ -1,6 +1,7 @@
 import { initials, requestNow, requireCoach } from '../access.mjs';
 import { num } from '../http.mjs';
-import { monthlyPricesAt } from '../plans.mjs';
+import { monthlyPricesAt, sessionPenceAt } from '../plans.mjs';
+import { sessionMonthPence } from '../sessionplan.mjs';
 import { hooks } from '../registry.mjs';
 import { coachPref, setCoachPref } from '../store.mjs';
 import { addDays, daysBetween, londonDay, londonToUtc, monthBounds } from '../time.mjs';
@@ -52,8 +53,10 @@ function planMrrOn(db, coachId, dayString) {
   const current = new Map();
   for (const r of rows) current.set(r.user_id, r.plan);
   const prices = monthlyPricesAt(db, coachId, end);
+  const perSession = sessionPenceAt(db, coachId, end);
   let pence = 0;
-  for (const plan of current.values()) pence += prices.get(plan) ?? 0;
+  // Per session: what the client's schedule costs that month (sessions × their price).
+  for (const [userId, plan] of current) pence += plan === 'session' ? sessionMonthPence(db, userId, dayString, perSession) : prices.get(plan) ?? 0;
   return pence;
 }
 

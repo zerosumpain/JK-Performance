@@ -7,6 +7,7 @@
  */
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
+import { fakeStripe } from './fakestripe.mjs';
 import { assertNoRowsFor, makeWorld } from './helpers.mjs';
 import { loadConfig } from '../config.mjs';
 import { formEncode, payToken, signPayload, verifySignature } from '../stripe.mjs';
@@ -15,82 +16,6 @@ import { nowIso } from '../store.mjs';
 const SECRET = 'whsec_test_secret_for_the_suite';
 const STRIPE = { secretKey: 'sk_test_fake', webhookSecret: SECRET, iosPurchase: true, apiBase: 'https://api.stripe.test/v1' };
 const DAY = 86_400;
-
-/** The fake Stripe. `down = true` makes every call fail as if Stripe were unreachable. */
-function fakeStripe() {
-  const f = { requests: [], customers: new Map(), products: new Map(), prices: new Map(), sessions: new Map(), subs: new Map(), invoices: new Map(), down: false, n: 0 };
-  const id = p => `${p}_${++f.n}`;
-  const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
-  const notFound = () => reply(404, { error: { type: 'invalid_request_error', message: 'No such object' } });
-  f.price = (pid, { amount, interval, product = 'prod_x', metadata = {} }) => ({ id: pid, object: 'price', product, unit_amount: amount, currency: 'gbp', recurring: { interval }, metadata, active: true });
-  /** What Stripe holds after a subscription Checkout completes. */
-  f.subscribe = ({ customer, priceId, metadata, status = 'active', periodEnd = Math.floor(Date.now() / 1000) + 30 * DAY }) => {
-    const sid = id('sub');
-    const sub = { id: sid, object: 'subscription', customer, status, metadata, cancel_at_period_end: false, current_period_end: periodEnd,
-      items: { data: [{ id: id('si'), price: f.prices.get(priceId) }] } };
-    f.subs.set(sid, sub);
-    return sub;
-  };
-  f.handle = (method, path, params) => {
-    let m;
-    if (method === 'POST' && path === '/customers') {
-      const c = { id: id('cus'), object: 'customer', name: params.name, email: params.email, metadata: { userId: params['metadata[userId]'] } };
-      f.customers.set(c.id, c);
-      return reply(200, c);
-    }
-    if (method === 'GET' && path === '/prices') {
-      const key = params['lookup_keys[0]'];
-      return reply(200, { object: 'list', data: [...f.prices.values()].filter(p => p.lookup_key === key) });
-    }
-    if (method === 'POST' && path === '/products') {
-      const p = { id: id('prod'), object: 'product', name: params.name };
-      f.products.set(p.id, p);
-      return reply(200, p);
-    }
-    if (method === 'POST' && path === '/prices') {
-      const p = { ...f.price(id('price'), { amount: Number(params.unit_amount), interval: params['recurring[interval]'], product: params.product,
-        metadata: { plan: params['metadata[plan]'], interval: params['metadata[interval]'], coachId: params['metadata[coachId]'] } }), lookup_key: params.lookup_key };
-      f.prices.set(p.id, p);
-      return reply(200, p);
-    }
-    if (method === 'POST' && path === '/checkout/sessions') {
-      const s = { id: id('cs'), object: 'checkout.session', url: `https://checkout.stripe.test/${f.n}`, mode: params.mode, customer: params.customer };
-      f.sessions.set(s.id, { ...s, params });
-      return reply(200, s);
-    }
-    if (method === 'POST' && path === '/billing_portal/sessions') return reply(200, { id: id('bps'), url: 'https://billing.stripe.test/portal', return_url: params.return_url });
-    if ((m = /^\/subscriptions\/([^/]+)$/.exec(path))) {
-      const sub = f.subs.get(decodeURIComponent(m[1]));
-      if (!sub) return notFound();
-      if (method === 'POST') {
-        if (params.cancel_at_period_end !== undefined) sub.cancel_at_period_end = params.cancel_at_period_end === 'true';
-        if (params['items[0][price]']) {
-          assert.equal(params['items[0][id]'], sub.items.data[0].id, 'the switch names the existing item');
-          sub.items.data[0].price = f.prices.get(params['items[0][price]']);
-        }
-        for (const [k, v] of Object.entries(params)) if (k.startsWith('metadata[')) sub.metadata[k.slice(9, -1)] = v;
-      }
-      if (method === 'DELETE') sub.status = 'canceled';
-      return reply(200, structuredClone(sub));
-    }
-    if ((m = /^\/invoices\/([^/]+)$/.exec(path))) {
-      const inv = f.invoices.get(decodeURIComponent(m[1]));
-      return inv ? reply(200, inv) : notFound();
-    }
-    return notFound();
-  };
-  f.fetch = async (url, init = {}) => {
-    const u = new URL(url);
-    const path = u.pathname.replace(/^\/v1/, '');
-    const params = Object.fromEntries(new URLSearchParams(init.method === 'GET' ? u.search : init.body ?? ''));
-    f.requests.push({ method: init.method, path, params, headers: init.headers });
-    if (f.down) throw new TypeError('fetch failed');
-    return f.handle(init.method, path, params);
-  };
-  f.last = (method, path) => f.requests.filter(r => r.method === method && (path instanceof RegExp ? path.test(r.path) : r.path === path)).at(-1);
-  f.count = (method, path) => f.requests.filter(r => r.method === method && r.path === path).length;
-  return f;
-}
 
 let w, stripe, seq = 0;
 before(async () => {

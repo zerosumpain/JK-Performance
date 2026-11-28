@@ -302,6 +302,11 @@ function parSchema(db) {
  */
 function stripeSchema(db) {
   addColumn(db, 'users', 'stripe_customer_id', 'TEXT');
+  // The Per session plan (docs/design/stripe.md, "Per-session plan"): its price and weekly cap, the price history, and each
+  // subscription's item and quantity (sessions billed for the coming month).
+  addColumn(db, 'plan_settings', 'session_pence', 'INTEGER');
+  addColumn(db, 'plan_settings', 'max_per_week', 'INTEGER');
+  addColumn(db, 'plan_price_events', 'session_pence', 'INTEGER');
   db.exec(`CREATE TABLE IF NOT EXISTS stripe_subscriptions (
       id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       coach_id TEXT REFERENCES users(id) ON DELETE SET NULL,
@@ -315,7 +320,17 @@ function stripeSchema(db) {
       price_id TEXT NOT NULL UNIQUE, product_id TEXT NOT NULL, created_at TEXT NOT NULL,
       PRIMARY KEY (coach_id, plan, interval, amount_pence));
     CREATE TABLE IF NOT EXISTS stripe_events (id TEXT PRIMARY KEY, type TEXT NOT NULL, received_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS session_plans (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      days TEXT NOT NULL, started_on TEXT NOT NULL, session_pence INTEGER, subscription_id TEXT,
+      pending_days TEXT, pending_from TEXT, updated_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS plan_switches (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      from_subscription TEXT NOT NULL, to_plan TEXT NOT NULL, interval TEXT NOT NULL, days TEXT,
+      payment_method TEXT NOT NULL, starts_on TEXT NOT NULL, failures INTEGER NOT NULL DEFAULT 0, last_error TEXT, created_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS users_stripe_customer ON users(stripe_customer_id) WHERE stripe_customer_id IS NOT NULL;`);
+  addColumn(db, 'stripe_subscriptions', 'item_id', 'TEXT');
+  addColumn(db, 'stripe_subscriptions', 'quantity', 'INTEGER');
 }
 
 const MIGRATION = 'atelier_v1';

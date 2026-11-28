@@ -7,6 +7,7 @@ import { drainEvents, emitDayStarted, pruneEvents } from './events.mjs';
 import { sendDeferred } from './messages.mjs';
 import { pruneNotifications, pushDueNotifications } from './notifications.mjs';
 import { FOUNDATION_VARIABLES, RESERVED_EXACT, RESERVED_NAMESPACES, FEATURES, installFeatures, setSchemaRunner } from './registry.mjs';
+import { runSessionPlans } from './payments.mjs';
 import { deliverDue } from './reports.mjs';
 import { addColumn, tx } from './store.mjs';
 import { londonClock, londonDay } from './time.mjs';
@@ -163,6 +164,8 @@ function foundationClocks(config) {
     { id: 'core.dayStarted', everyMs: 60_000, run: (db, cfg, now) => emitDayStarted(db, now) },
     { id: 'core.deferred', everyMs: 60_000, run: (db, cfg, now) => sendDeferred(db, cfg, now) },
     { id: 'core.urgentPush', everyMs: 60_000, run: (db, cfg, now) => pushDueNotifications(db, cfg, now) },
+    // Per session plans: pending schedules, switches due on the 1st, and next month's quantity on a month's last day (payments.mjs).
+    { id: 'core.sessionPlans', everyMs: 10 * 60_000, run: (db, cfg, now) => runSessionPlans(db, cfg, now) },
     { id: 'core.prune', everyMs: 24 * 3_600_000, run: (db, cfg, now) => ({ events: pruneEvents(db, now), notifications: pruneNotifications(db, now) }) },
   ];
   if (config.demoCode || config.demoCoachCode) {

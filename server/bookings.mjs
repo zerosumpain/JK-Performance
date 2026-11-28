@@ -1,6 +1,7 @@
 import { clientFor, coachIdOf, requireCoach, requireMember } from './access.mjs';
 import { clock, day, fail, instant, num, oneOf, str } from './http.mjs';
-import { planOf } from './plans.mjs';
+import { isPerSession, planOf } from './plans.mjs';
+import { sessionCredits } from './sessionplan.mjs';
 import { coachSettings, meetingUrl } from './settings.mjs';
 import { emit } from './events.mjs';
 import { sendMessage } from './messages.mjs';
@@ -83,7 +84,9 @@ export function credits(db, user, date = londonDay()) {
   const { first, next } = monthBounds(date);
   const used = db.prepare('SELECT COUNT(*) n FROM bookings WHERE client_id=? AND uses_credit=1 AND start>=? AND start<?')
     .get(user.id, londonToUtc(first).toISOString(), londonToUtc(next).toISOString()).n;
-  return { creditsTotal: plan.credits, creditsLeft: Math.max(0, plan.credits - used), creditsResetOn: next };
+  // Per session: the month's sessions under the client's schedule are its credits (docs/design/stripe.md).
+  const total = isPerSession(plan) ? sessionCredits(db, user, date) : plan.credits;
+  return { creditsTotal: total, creditsLeft: Math.max(0, total - used), creditsResetOn: next };
 }
 
 // MARK: - Availability
@@ -330,7 +333,7 @@ export function insertBooking(db, { coachId, client, kind, start, end, location,
   return id;
 }
 
-const usesCreditFor = (ctx, client) => planOf(ctx.db, client).credits > 0 || ctx.config.gateServices === false;
+const usesCreditFor = (ctx, client) => { const p = planOf(ctx.db, client); return p.credits > 0 || isPerSession(p) || ctx.config.gateServices === false; };
 
 function createBooking(_req, ctx) {
   requireMember(ctx);

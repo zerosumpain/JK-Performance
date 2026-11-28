@@ -5,7 +5,8 @@ import { credits } from './bookings.mjs';
 import { emit } from './events.mjs';
 import { fail, num, oneOf, raw, str } from './http.mjs';
 import { hooks } from './registry.mjs';
-import { PLAN_IDS, planOf } from './plans.mjs';
+import { PLAN_IDS, isPerSession, planOf } from './plans.mjs';
+import { nextMonthFirst, parseDaysText, parseSchedule, saveSchedule, sessionPlanOut } from './sessionplan.mjs';
 import { erasePhotos } from './progress.mjs';
 import { eraseMedia, mediaForExport } from './media.mjs';
 import { coachSettings, featuresOf, preferencesOf, replyLineFor } from './settings.mjs';
@@ -37,6 +38,8 @@ export function meOut(db, user) {
         plan: plan.id, planName: plan.name, since: user.plan_since,
         renewsOn: plan.id === 'none' ? null : renewsOnOf(sub) ?? monthBounds(londonDay()).next,
         ...credits(db, user), subscription: subscriptionOut(sub),
+        // Per session (docs/design/stripe.md): the schedule, this and next month, a pending change; and a plan switch due on the 1st.
+        sessionPlan: sessionPlanOut(db, user), switch: switchOut(db, user),
       }
       : null,
     coach: coach ? coachOut(db, user, coach) : null,
@@ -50,6 +53,15 @@ export function meOut(db, user) {
     onboarded: user.role !== 'client' || !!user.onboarded_at,
     profile: user.role === 'client' ? profileOf(user) : null,
   };
+}
+
+/** Me's `membership.switch`: a flat ↔ Per session change waiting for the 1st (payments.mjs), or null. */
+function switchOut(db, user) {
+  const s = db.prepare('SELECT * FROM plan_switches WHERE user_id=?').get(user.id);
+  if (!s) return null;
+  const days = parseDaysText(s.days);
+  return { plan: s.to_plan, planName: planOf(db, { ...user, plan: s.to_plan }).name, interval: s.interval, from: s.starts_on,
+    ...(s.days ? { perWeek: days.length, days } : {}) };
 }
 
 // MARK: - First-run questions
@@ -274,6 +286,13 @@ function setMembership(_req, ctx) {
   if (ctx.config.payments) fail(403, 'Plans are paid for by card: subscribe in Membership');
   if (ctx.user.role !== 'client') fail(403, 'Clients only');
   const plan = oneOf(ctx.body.plan, 'plan', PLAN_IDS);
+  const target = planOf(ctx.db, { ...ctx.user, plan });
+  // Per session takes the schedule; on it already, a new schedule applies from the 1st of next month.
+  const schedule = isPerSession(target) ? parseSchedule(ctx.body.perWeek, ctx.body.days, target.maxPerWeek) : null;
+  if (schedule) {
+    const already = isPerSession(planOf(ctx.db, ctx.user));
+    tx(ctx.db, () => saveSchedule(ctx.db, ctx.user.id, already ? { days: schedule.days, pendingFrom: nextMonthFirst(londonDay()) } : { days: schedule.days, startedOn: londonDay() }));
+  }
   if (plan !== ctx.user.plan) {
     tx(ctx.db, () => {
       recordPlan(ctx.db, ctx.user.id, plan);
