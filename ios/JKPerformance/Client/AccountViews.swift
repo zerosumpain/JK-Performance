@@ -1435,9 +1435,9 @@ struct MembershipView: View {
     /// Calls a waiting switch off: the current plan again, with its interval or schedule.
     private func keepCurrentPlan() async {
         guard let sub = membership?.liveSubscription else { return }
-        if let s = membership?.sessionPlan {
-            let keep = SessionChoice(s, limit: 5)
-            await changeSubscription(SubscriptionInput(plan: current, perWeek: keep.perWeek, days: keep.days))
+        if membership?.sessionPlan != nil {
+            // No schedule: the server calls the switch off and leaves the schedule (and any pending change) alone.
+            await changeSubscription(SubscriptionInput(plan: current))
         } else {
             await changeSubscription(SubscriptionInput(plan: current, interval: BillingInterval(rawValue: sub.interval) ?? .month))
         }
