@@ -1,4 +1,5 @@
 import { raw } from './http.mjs';
+import { landingPage } from './landing.mjs';
 
 
 const shell = (title, body) => `<!doctype html><html lang="en-GB"><head><meta charset="utf-8">
@@ -24,12 +25,19 @@ const html = (title, body) => raw(200, {
   'x-content-type-options': 'nosniff',
 }, shell(title, body));
 
-const home = () => html('Coaching', `
-<p class="eyebrow">Performance</p><h1>JK Performance</h1>
-<p>Coaching, programming and accountability, in one app for iPhone and Android.</p>
-<p><a class="btn" href="/desk">Coach sign in</a></p>
-<div class="card"><b>For clients</b><p>Your plan for the week, logging every set, daily habits and nutrition, a weekly check-in, progress and records, booking sessions, and messaging your coach.</p></div>
-<div class="card"><b>For the coach</b><p>Programmes, each client's plan and adherence, the schedule, check-ins and the numbers of the business.</p></div>`);
+// The landing page carries our own fonts (/desk/fonts) and no script at all.
+const home = (_req, ctx) => raw(200, {
+  'content-type': 'text/html; charset=utf-8',
+  'cache-control': 'public, max-age=300',
+  'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; img-src 'self'",
+  'x-content-type-options': 'nosniff',
+}, landingPage(ctx.config));
+
+const ios = c => html('iPhone', `
+<p class="eyebrow">Coming soon</p><h1>JK Performance for iPhone</h1>
+<p>The iPhone app is on its way to the App Store. We'll share the link here as soon as it's live.</p>
+<p>Questions in the meantime? Email <a href="mailto:${c.supportEmail}">${c.supportEmail}</a>.</p>
+<p><a class="btn" href="/#client">Back</a></p>`);
 
 const privacy = c => html('Privacy', `
 <p class="eyebrow">Last updated 21 November 2026</p><h1>Privacy</h1>
@@ -61,6 +69,7 @@ const support = c => html('Support', `
 
 export function pageRoutes(r) {
   r.add('GET', '/', home, { public: true });
+  r.add('GET', '/ios', (_req, ctx) => ios(ctx.config), { public: true });
   r.add('GET', '/privacy', (_req, ctx) => privacy(ctx.config), { public: true });
   r.add('GET', '/support', (_req, ctx) => support(ctx.config), { public: true });
   r.add('GET', '/health', () => ({ ok: true }), { public: true });
