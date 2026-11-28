@@ -39,6 +39,10 @@ test('landing: client and coach logins, no script, our fonts allowed', async () 
   assert.doesNotMatch(html, /\/android\//);
   assert.match(html, /Android <small>coming soon/);
   assert.match(html, /href="\/ios">iPhone/);
+  // The mark is set in the app icon's face, served from our own origin.
+  assert.match(html, /\/desk\/fonts\/inter-display-extrabold\.woff2/);
+  const font = await fetch(base + '/desk/fonts/inter-display-extrabold.woff2');
+  assert.equal(font.status, 200);
   const ios = await fetch(base + '/ios');
   assert.equal(ios.status, 200);
   assert.match(await ios.text(), /JK Performance for iPhone/);
