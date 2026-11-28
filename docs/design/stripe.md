@@ -50,12 +50,12 @@ Status → plan: `active`, `trialing`, `past_due` keep the subscription's plan; 
 |---|---|---|---|---|
 | GET | `/api/payments` | public | `?platform=ios\|android\|web` | `{enabled, provider:'stripe'\|null, canPurchase}`; `canPurchase` false on iOS when `IOS_PURCHASE=off` |
 | POST | `/api/me/checkout` | client | `{plan, interval:'month'\|'year', platform}` | `{url}` (Stripe Checkout, mode subscription). 409 if they already have a live subscription (use change). 403 when purchasing is off for the platform. |
-| POST | `/api/me/subscription` | client | `{plan, interval}` | `{me}`. Switch plan on the live subscription with proration (Stripe `subscriptions` update, `proration_behavior=create_prorations`). `plan:'none'` = cancel at period end. Same plan + interval as now with `cancel_at_period_end` set = resume. |
-| POST | `/api/me/billing-portal` | client | `{platform}` | `{url}` (Stripe Customer Portal: card, receipts, cancel). 404 without a customer. |
+| POST | `/api/me/subscription` | client | `{plan, interval}` | `Me` (bare, like `POST /api/me/membership`). Switch plan on the live subscription with proration (Stripe `subscriptions` update, `proration_behavior=create_prorations`). `plan:'none'` = cancel at period end. Same plan + interval as now with `cancel_at_period_end` set = resume. |
+| POST | `/api/me/billing-portal` | client | `{platform}` | `{url}` (Stripe Customer Portal: card, receipts, cancel; `return_url` = `<PUBLIC_URL>/pay/done?kind=portal&platform=<platform>`). 404 without a customer. |
 | POST | `/api/billing/invoices/:id/checkout` | client (own invoice) | `{platform}` | `{url}` (Checkout, mode payment, for what is still owed). 409 if nothing is owed. |
 | GET | `/pay/i/:token` | public | – | 303 to a fresh Checkout session for that invoice, or a plain page "Already paid" / "Link expired". |
-| GET | `/pay/done` | public | `?kind=subscription\|invoice&platform=` | Plain page "Payment received — back to the app" that also redirects to `jkperformance://billing?status=success`. |
-| GET | `/pay/cancelled` | public | `?platform=` | Same, `status=cancelled`. |
+| GET | `/pay/done` | public | `?kind=subscription\|invoice\|portal&platform=` | Plain page "Payment received — back to the app" (portal: "All done — back to the app") that redirects to `jkperformance://billing?status=success` and shows a visible "Back to the app" link to it. |
+| GET | `/pay/cancelled` | public | `?platform=` | Same (redirect and link), `status=cancelled`. |
 | POST | `/api/stripe/webhook` | public, rawBody 256 KB | Stripe event | 200 `{received:true}`; 400 on a bad signature. |
 
 Checkout sessions: `payment_method_types[]=card`, `client_reference_id=<userId>`, `customer=<cus>`, `metadata` {userId, coachId, plan,
@@ -143,13 +143,15 @@ Additions to the contract above; nothing in it changed.
   inside the webhook's transaction (core code never imports a feature).
 - The webhook re-fetches the subscription and invoice it acts on (API version pinned to `2024-06-20`), so the webhook endpoint's own API
   version does not matter and out-of-order events mirror Stripe's current state.
-- `POST /api/me/subscription` also refreshes the row from Stripe's answer to the update (the same object the webhook brings next), so the
-  `{me}` it returns already shows the switch. It takes an optional `platform`; `ios` with `IOS_PURCHASE=off` refuses a switch (not a
+- `POST /api/me/subscription` returns a bare `Me` (clarified 2026-11-28). It also refreshes the row from Stripe's answer to the update
+  (the same object the webhook brings next), so that Me already shows the switch. It takes an optional `platform`; `ios` with `IOS_PURCHASE=off` refuses a switch (not a
   cancel).
 - `POST /api/billing/invoices/:id/checkout` honours `IOS_PURCHASE=off` too.
 - `GET /api/billing/mine` invoices gain `id`, `outstandingPence` and `payByCard`, so the apps can call the invoice checkout.
-- The Customer Portal returns to `/pay/done?kind=portal&platform=…` ("Billing updated"). With `platform=web` the done and cancelled pages
-  say "You can close this page" instead of opening the app.
+- Customer Portal sessions use `return_url = <PUBLIC_URL>/pay/done?kind=portal&platform=<platform>`, so the done page's
+  `jkperformance://billing` redirect closes the in-app browser ("Billing updated", "All done — back to the app"). On ios/android the done
+  and cancelled pages redirect AND show a visible "Back to the app" link to the same URL (SFSafariViewController may need the tap). With
+  `platform=web` they say "You can close this page" instead.
 - `DELETE /api/me` answers `{ok, appleRevoked, subscriptionCancelled}`.
 - `invoice.payment_failed` pushes to the client with `kind: 'membership'`.
 - Subscription invoices are not sent into the client's thread (Stripe emails its own receipts when the account has them on); invoice card

@@ -373,11 +373,11 @@ Every payment route answers a demo account 403 `Demo accounts can't pay`.
 |---|---|---|---|---|
 | GET | `/api/payments` | public | `?platform=ios\|android\|web` | `{enabled, provider:'stripe'\|null, canPurchase}`; `enabled` = `PAYMENTS=on`; `canPurchase` false on iOS with `IOS_PURCHASE=off`, and for a demo account |
 | POST | `/api/me/checkout` | client | `{plan, interval:'month'\|'year', platform}` | `{url}` (Checkout, mode subscription). 409 with a live subscription (change it instead), 403 payments off / iPhone with purchasing off, 400 a plan with no price |
-| POST | `/api/me/subscription` | client | `{plan, interval?, platform?}` | `{me}`. Another plan or interval: prorated switch (`proration_behavior=create_prorations`); `plan:'none'`: cancel at period end; the current plan and interval while cancelling: resume. 404 without a live subscription |
+| POST | `/api/me/subscription` | client | `{plan, interval?, platform?}` | `Me` (bare, as `POST /api/me/membership`). Another plan or interval: prorated switch (`proration_behavior=create_prorations`); `plan:'none'`: cancel at period end; the current plan and interval while cancelling: resume. 404 without a live subscription |
 | POST | `/api/me/billing-portal` | client | `{platform}` | `{url}` (Customer Portal: card, receipts, cancel); comes back to `/pay/done?kind=portal`. 404 without a Stripe customer |
 | POST | `/api/stripe/webhook` | Stripe | the event (raw body ≤ 256 KB, `Stripe-Signature`) | 200 `{received:true}` (a replayed event id too, ignored); 400 bad, missing or stale (> 5 min) signature |
-| GET | `/pay/done` | public | `?kind=subscription\|invoice\|portal&platform=` | a plain page that, on ios/android, opens `jkperformance://billing?status=success&kind=…`; on the web it says to close the page |
-| GET | `/pay/cancelled` | public | `?platform=` | the same with `status=cancelled` |
+| GET | `/pay/done` | public | `?kind=subscription\|invoice\|portal&platform=` | a plain page that, on ios/android, redirects to `jkperformance://billing?status=success&kind=…` and also shows a "Back to the app" link to it (an in-app browser may need the tap); `kind=portal` says "All done — back to the app"; on the web it says to close the page |
+| GET | `/pay/cancelled` | public | `?platform=` | the same with `status=cancelled` (redirect and link) |
 
 ```jsonc
 // membership.subscription (null if never subscribed; the newest live one, else the newest)

@@ -290,7 +290,7 @@ describe('subscriptions', () => {
   test('switch plan with proration, cancel at period end, then resume', async () => {
     const c = newClient('Sid Switch');
     const sub = await subscribed(c, 'foundation', 'month');
-    const { me } = await w.ok('POST', '/api/me/subscription', { as: c, body: { plan: 'elite', interval: 'month' } });
+    const me = await w.ok('POST', '/api/me/subscription', { as: c, body: { plan: 'elite', interval: 'month' } });
     const up = stripe.last('POST', `/subscriptions/${sub.id}`).params;
     assert.equal(up.proration_behavior, 'create_prorations');
     assert.equal(up['items[0][id]'], sub.items.data[0].id);
@@ -300,12 +300,12 @@ describe('subscriptions', () => {
 
     const cancel = await w.ok('POST', '/api/me/subscription', { as: c, body: { plan: 'none' } });
     assert.equal(stripe.last('POST', `/subscriptions/${sub.id}`).params.cancel_at_period_end, 'true');
-    assert.equal(cancel.me.membership.plan, 'elite', 'kept until the period ends');
-    assert.equal(cancel.me.membership.subscription.cancelAtPeriodEnd, true);
+    assert.equal(cancel.membership.plan, 'elite', 'kept until the period ends');
+    assert.equal(cancel.membership.subscription.cancelAtPeriodEnd, true);
 
     const resume = await w.ok('POST', '/api/me/subscription', { as: c, body: { plan: 'elite', interval: 'month' } });
     assert.equal(stripe.last('POST', `/subscriptions/${sub.id}`).params.cancel_at_period_end, 'false');
-    assert.equal(resume.me.membership.subscription.cancelAtPeriodEnd, false);
+    assert.equal(resume.membership.subscription.cancelAtPeriodEnd, false);
 
     const calls = stripe.requests.length;
     await w.ok('POST', '/api/me/subscription', { as: c, body: { plan: 'elite', interval: 'month' } });
@@ -477,6 +477,10 @@ describe('pages', () => {
     assert.match(html, /jkperformance:\/\/billing\?status=success&amp;kind=subscription/);
     assert.match(html, /location\.replace\("jkperformance:\/\/billing\?status=success&kind=subscription"\)/);
     assert.equal(done.headers.get('cache-control'), 'no-store');
+    assert.match(html, /<a class="btn" href="jkperformance:\/\/billing\?status=success&amp;kind=subscription">Back to the app<\/a>/, 'a visible link as well as the redirect');
+    const portal = (await w.call('GET', '/pay/done?kind=portal&platform=ios')).body.toString();
+    assert.match(portal, /All done — back to the app/);
+    assert.match(portal, /location\.replace\("jkperformance:\/\/billing\?status=success&kind=portal"\)/);
     const cancelled = (await w.call('GET', '/pay/cancelled?platform=android')).body.toString();
     assert.match(cancelled, /status=cancelled/);
     const web = (await w.call('GET', '/pay/done?kind=invoice&platform=web')).body.toString();

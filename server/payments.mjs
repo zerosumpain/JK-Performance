@@ -74,7 +74,8 @@ async function checkout(_req, ctx) {
 /**
  * Switch plan (prorated), cancel at period end (`plan: 'none'`) or resume
  * (the current plan and interval while cancelling). The row is refreshed from
- * Stripe's answer, the same object the webhook will bring, so `{me}` is current.
+ * Stripe's answer, the same object the webhook will bring, so the Me returned (bare,
+ * like POST /api/me/membership) is current.
  */
 async function changeSubscription(_req, ctx) {
   payer(ctx);
@@ -101,7 +102,7 @@ async function changeSubscription(_req, ctx) {
     });
   }
   if (sub) tx(ctx.db, () => mirror(ctx.db, sub));
-  return { me: meOut(ctx.db, userById(ctx.db, ctx.user.id)) };
+  return meOut(ctx.db, userById(ctx.db, ctx.user.id));
 }
 
 async function billingPortal(_req, ctx) {
@@ -238,7 +239,7 @@ export function backToApp(ctx, status, { title, line }) {
 const DONE_LINE = {
   subscription: 'Payment received. Your membership starts as soon as Stripe confirms it, usually within a few seconds.',
   invoice: 'Payment received. Thank you.',
-  portal: 'All done.',
+  portal: 'All done — back to the app.',
 };
 const done = (_req, ctx) => backToApp(ctx, 'success', { title: ctx.query.kind === 'portal' ? 'Billing updated' : 'Payment received', line: DONE_LINE[ctx.query.kind] ?? DONE_LINE.invoice });
 const cancelled = (_req, ctx) => backToApp(ctx, 'cancelled', { title: 'Payment cancelled', line: 'Nothing was charged.' });
