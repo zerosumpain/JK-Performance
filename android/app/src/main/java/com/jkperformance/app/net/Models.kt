@@ -81,9 +81,28 @@ data class Membership(
     var creditsLeft: Int? = null,
     var creditsTotal: Int? = null,
     var creditsResetOn: String? = null,
+    /** The Stripe subscription behind the plan (docs/design/stripe.md); null when there is none or payments are off. */
+    var subscription: Subscription? = null,
 ) {
     val isActive: Boolean get() = plan != "none"
     val displayName: String get() = planName ?: Fmt.planName(plan)
+}
+
+/** `membership.subscription`: the app's copy of the client's Stripe subscription. */
+@Serializable
+data class Subscription(
+    /** Stripe's status: active, trialing, past_due, canceled, unpaid, incomplete, incomplete_expired. */
+    var status: String,
+    /** "month" or "year". */
+    var interval: String = "month",
+    /** ISO instant; `membership.renewsOn` carries the same day. */
+    var currentPeriodEnd: String? = null,
+    /** Cancelled in the app or the portal: it runs to the period end, then the plan goes. */
+    var cancelAtPeriodEnd: Boolean = false,
+) {
+    /** Still paying for a plan: Membership shows switch, cancel and Manage billing. */
+    val isLive: Boolean get() = status in setOf("active", "trialing", "past_due")
+    val isPastDue: Boolean get() = status == "past_due"
 }
 
 @Serializable
