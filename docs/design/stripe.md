@@ -315,3 +315,5 @@ Nothing in the contract above changed; these are the mechanism choices it left o
   `sessionPence`; the quote accepts `days` as a comma list (as specified) and returns `days` in week order.
 - **Payments off**: `POST /api/me/membership {plan:'session', perWeek, days}` saves the schedule (in effect now); on it already, the change is
   pending from the 1st, as with Stripe. The price is the coach's current one.
+
+- **Keep current plan (Per session):** `POST /api/me/subscription {plan:'session'}` with no `perWeek`/`days` calls off a scheduled switch or a cancellation and leaves the schedule and any pending schedule change alone. Both apps send it that way.
