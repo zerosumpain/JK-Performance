@@ -53,6 +53,8 @@ struct Membership: Codable, Equatable {
     var subscription: Subscription?
     /// The Per session plan's schedule and months; null on the other plans.
     var sessionPlan: SessionPlan?
+    /// A monthly plan <-> Per session switch waiting for the 1st; null when none.
+    var `switch`: PlanSwitch?
 
     var isActive: Bool { plan != "none" }
     var displayName: String { planName ?? Fmt.planName(plan) }

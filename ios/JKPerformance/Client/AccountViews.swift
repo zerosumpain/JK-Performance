@@ -876,6 +876,7 @@ struct MembershipView: View {
     private func subscribed(_ plans: [Plan]) -> some View {
         pastDueBanner
         current(plans)
+        pendingSwitch(canKeep: true)
         confirmingCard
         details
         if membership?.liveSubscription?.isCancelling == true {
@@ -935,6 +936,7 @@ struct MembershipView: View {
     private func manageOnly(_ plans: [Plan]) -> some View {
         pastDueBanner
         current(plans)
+        pendingSwitch(canKeep: false)
         details
         messages
         if membership?.subscription != nil { manageBillingButton }
@@ -1031,6 +1033,26 @@ struct MembershipView: View {
                     .font(.jkCaption.weight(.semibold))
                     .buttonStyle(SmallPillStyle())
                     .disabled(saving)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .jkCard()
+        }
+    }
+
+    /// A monthly plan <-> Per session switch waiting for the 1st, and calling it off.
+    @ViewBuilder
+    private func pendingSwitch(canKeep: Bool) -> some View {
+        if let s = membership?.`switch` {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(SessionText.switchLine(s)).font(.jkCallout.weight(.semibold)).foregroundStyle(JK.text)
+                Text("Until then you stay on \(membership?.displayName ?? "your plan").")
+                    .font(.jkCaption).foregroundStyle(JK.textSecondary)
+                if canKeep {
+                    Button("Keep current plan") { Task { await keepCurrentPlan() } }
+                        .font(.jkCaption.weight(.semibold))
+                        .buttonStyle(SmallPillStyle())
+                        .disabled(saving)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .jkCard()
@@ -1405,9 +1427,20 @@ struct MembershipView: View {
     private func switchPlan() async {
         guard let plans, let p = switchTarget(plans) else { return }
         let input = p.isPerSession
-            ? SubscriptionInput(plan: p.id, perWeek: choice.perWeek, days: choice.days)
-            : SubscriptionInput(plan: p.id, interval: interval)
+            ? SubscriptionInput(plan: p.id, perWeek: choice.perWeek, days: choice.days, platform: "ios")
+            : SubscriptionInput(plan: p.id, interval: interval, platform: "ios")
         await changeSubscription(input, fallback: crosses(p) ? p : nil)
+    }
+
+    /// Calls a waiting switch off: the current plan again, with its interval or schedule.
+    private func keepCurrentPlan() async {
+        guard let sub = membership?.liveSubscription else { return }
+        if let s = membership?.sessionPlan {
+            let keep = SessionChoice(s, limit: 5)
+            await changeSubscription(SubscriptionInput(plan: current, perWeek: keep.perWeek, days: keep.days))
+        } else {
+            await changeSubscription(SubscriptionInput(plan: current, interval: BillingInterval(rawValue: sub.interval) ?? .month))
+        }
     }
 
     /// A new Per session schedule, from the 1st of next month.

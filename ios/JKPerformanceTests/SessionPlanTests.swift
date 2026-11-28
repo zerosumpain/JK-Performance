@@ -121,4 +121,30 @@ final class SessionPlanTests: XCTestCase {
                        ["plan": "session", "perWeek": 1, "days": ["sat"]])
         XCTAssertEqual(try object(MembershipInput(plan: "elite")), ["plan": "elite"])
     }
+
+    func testPendingSwitch() throws {
+        let toSession = try XCTUnwrap(Fixture.decode(Me.self, "payments/me-switch-to-session.json").membership)
+        let a = try XCTUnwrap(toSession.`switch`)
+        XCTAssertEqual(a.plan, "session")
+        XCTAssertEqual(a.days, ["tue", "thu"])
+        XCTAssertEqual(SessionText.switchLine(a), "From 1 Jan: Per session · 2 a week · Tue, Thu")
+        XCTAssertNil(toSession.sessionPlan)
+
+        let toMonthly = try XCTUnwrap(Fixture.decode(Me.self, "payments/me-switch-to-monthly.json").membership)
+        let b = try XCTUnwrap(toMonthly.`switch`)
+        XCTAssertNil(b.perWeek)
+        XCTAssertEqual(SessionText.switchLine(b), "From 1 Jan: Performance, monthly")
+        XCTAssertNil(toMonthly.sessionPlan?.thisMonth)
+
+        var annual = b
+        annual.interval = "year"
+        XCTAssertEqual(SessionText.switchLine(annual), "From 1 Jan: Performance, annual")
+        XCTAssertNil(try Fixture.decode(Me.self, "payments/me-session.json").membership?.`switch`)
+    }
+
+    func testSwitchBodySendsPlatform() throws {
+        let data = try JSONCoding.encoder().encode(SubscriptionInput(plan: "performance", interval: .month, platform: "ios"))
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: String])
+        XCTAssertEqual(body, ["plan": "performance", "interval": "month", "platform": "ios"])
+    }
 }

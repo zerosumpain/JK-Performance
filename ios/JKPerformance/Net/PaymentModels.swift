@@ -44,6 +44,8 @@ struct SubscriptionInput: Encodable {
     var interval: BillingInterval?
     var perWeek: Int?
     var days: [String]?
+    /// Sent on a switch, so the server can refuse it where purchasing is off.
+    var platform: String?
 }
 
 /// POST /api/me/membership (payments off): the Per session plan carries its schedule.
@@ -191,6 +193,22 @@ struct SessionQuote: Codable, Equatable {
     var months: [SessionMonth]
 }
 
+/// `membership.switch`: a change between a monthly plan and Per session that
+/// starts on the 1st (stripe.md, Per session: as built).
+struct PlanSwitch: Codable, Equatable {
+    var plan: String
+    var planName: String?
+    /// `month` | `year`
+    var interval: String?
+    /// "YYYY-MM-DD", the 1st it starts.
+    var from: String
+    /// To Per session only.
+    var perWeek: Int?
+    var days: [String]?
+
+    var displayName: String { planName ?? Fmt.planName(plan) }
+}
+
 /// The wording of the Per session plan. Money goes through `pounds` (the
 /// app passes Fmt.pounds), so this stays Foundation-only and testable.
 enum SessionText {
@@ -239,6 +257,17 @@ enum SessionText {
     /// "From 1 Jan: 3 a week · Mon, Wed, Fri".
     static func pending(_ p: SessionPlan.Pending) -> String {
         "From \(dayMonth(p.from)): \(schedule(perWeek: p.perWeek, days: p.days))"
+    }
+
+    /// "From 1 Jan: Per session · 2 a week · Tue, Thu", or "From 1 Jan: Performance, monthly".
+    static func switchLine(_ s: PlanSwitch) -> String {
+        let to: String
+        if let perWeek = s.perWeek, let days = s.days {
+            to = "\(s.displayName) · \(schedule(perWeek: perWeek, days: days))"
+        } else {
+            to = "\(s.displayName), \(s.interval == "year" ? "annual" : "monthly")"
+        }
+        return "From \(dayMonth(s.from)): \(to)"
     }
 
     /// The 1st of next month in London, "YYYY-MM-DD": when a switch between
