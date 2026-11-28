@@ -65,11 +65,16 @@ import com.jkperformance.app.net.AppSession
 import com.jkperformance.app.net.HealthActivity
 import com.jkperformance.app.net.HealthDevices
 import com.jkperformance.app.net.Me
+import com.jkperformance.app.net.Membership
+import com.jkperformance.app.net.Payments
+import com.jkperformance.app.net.Subscription
 import com.jkperformance.app.net.Plan
 import com.jkperformance.app.net.PlansResponse
 import com.jkperformance.app.net.isCancellation
 import com.jkperformance.app.net.readable
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -468,13 +473,15 @@ private fun NameAlert(name: String, onNameChange: (String) -> Unit, onCancel: ()
  * destructive action and Cancel — as a dark alert rather than an action sheet.
  */
 @Composable
-private fun ConfirmationDialog(title: String, message: String, destructive: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+private fun ConfirmationDialog(
+    title: String, message: String, destructive: String, onConfirm: () -> Unit, onDismiss: () -> Unit, dismiss: String = "Cancel",
+) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title, style = JKType.headline, color = JKColors.text) },
         text = { Text(message, style = JKType.caption, color = JKColors.textSecondary) },
         confirmButton = { TextButton(onClick = onConfirm) { Text(destructive, style = JKType.body.semibold(), color = JKColors.text) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", style = JKType.body, color = JKColors.textSecondary) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(dismiss, style = JKType.body, color = JKColors.textSecondary) } },
         containerColor = JKColors.raised,
         shape = JKShape.card,
     )
@@ -911,15 +918,31 @@ fun activitySymbol(type: String): String = when (type) {
 
 // MARK: - Membership
 
-private enum class Billing(val label: String) { monthly("Monthly"), annual("Annual") }
+private enum class Billing(val label: String, val interval: String) {
+    monthly("Monthly", "month"), annual("Annual", "year");
+
+    companion object {
+        fun of(interval: String?): Billing = if (interval == "year") annual else monthly
+    }
+}
+
+/** "£149 / month" or "£990 / year". */
+private fun priceLine(p: Plan, billing: Billing): String {
+    val pence = if (billing == Billing.monthly) p.monthlyPence else p.annualPence
+    return "${Fmt.pounds(pence)} / ${billing.interval}"
+}
 
 /**
- * Plan picker from /api/plans. Testing only: choosing a plan POSTs
- * /api/me/membership and takes no payment (real billing will need Play Billing).
+ * Membership, from /api/plans and /api/payments (docs/design/stripe.md, "Apps").
+ * With payments off it is the testing picker (`POST /api/me/membership`, no
+ * charge). With Stripe on: Subscribe through Checkout in a Custom Tab, or for
+ * a subscriber the renewal line, switching plan with proration, cancel or
+ * keep, and Manage billing (the Stripe portal). See [Payments].
  */
 @Composable
 fun MembershipView(preselect: String? = null) {
     val session = AppSession
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var billing by remember { mutableStateOf(Billing.monthly) }
     var plans by remember { mutableStateOf<List<Plan>?>(null) }
@@ -929,19 +952,26 @@ fun MembershipView(preselect: String? = null) {
     var error by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf<String?>(null) }
+    var confirmSwitch by remember { mutableStateOf(false) }
+    var confirmCancel by remember { mutableStateOf(false) }
 
-    val current = session.me?.membership?.plan ?: "none"
-    val target = picked ?: current
-    val buttonTitle = if (target == current) "Current plan" else {
-        val name = plans?.firstOrNull { it.id == target }?.name ?: Fmt.planName(target)
-        "Switch to $name (test, no charge)"
-    }
+    val membership = session.me?.membership
+    val current = membership?.plan ?: "none"
+    val subscription = membership?.subscription?.takeIf { it.isLive }
+    val payments = Payments.status
 
     suspend fun load() {
         try {
-            val reply: PlansResponse = APIClient.get("/api/plans")
-            plans = reply.plans
+            val (reply, _) = coroutineScope {
+                val p = async { APIClient.get<PlansResponse>("/api/plans") }
+                val s = async { Payments.load() }
+                // The plan may have changed in the portal or on the desk since /api/me was read.
+                launch { session.refreshMe() }
+                p.await() to s.await()
+            }
             featureNames = reply.features.associate { it.id to it.title }
+            session.me?.membership?.subscription?.let { billing = Billing.of(it.interval) }
+            plans = reply.plans
             error = null
         } catch (e: Exception) {
             if (e.isCancellation) throw e
@@ -949,22 +979,23 @@ fun MembershipView(preselect: String? = null) {
         }
     }
 
-    suspend fun choose() {
-        val chosen = picked ?: return
-        if (chosen == current) return
-        saving = true
-        try {
-            val fresh: Me = APIClient.send("POST", "/api/me/membership", body = mapOf("plan" to chosen))
-            session.update(fresh)
-            picked = null
+    /** Runs one payment action with the button's spinner and the error line under it. */
+    fun act(work: suspend () -> Unit) {
+        scope.launch {
+            saving = true
             saveError = null
-        } catch (e: Exception) {
-            if (e.isCancellation) throw e
-            saveError = e.readable
-        } finally {
-            saving = false
+            try {
+                work()
+            } catch (e: Exception) {
+                if (e.isCancellation) throw e
+                saveError = e.readable
+            } finally {
+                saving = false
+            }
         }
     }
+
+    fun openPortal() = act { Payments.open(context, Payments.portal()) }
 
     LaunchedEffect(Unit) { load() }
 
@@ -977,11 +1008,19 @@ fun MembershipView(preselect: String? = null) {
         ) {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(JKSpace.xs)) {
                 Text("Membership", style = JKType.display, color = JKColors.text)
-                Text("Testing build: switching plans takes no payment.", style = JKType.caption, color = JKColors.textSecondary)
+                if (payments != null && !payments.enabled) {
+                    Text("Testing build: switching plans takes no payment.", style = JKType.caption, color = JKColors.textSecondary)
+                }
+            }
+            if (subscription?.isPastDue == true) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(JKSpace.s)) {
+                    ErrorBanner("Your last payment failed")
+                    SecondaryButton("Update card", onClick = { openPortal() }, enabled = !saving)
+                }
             }
             // Your plan, JK's rhythm for it in one quiet line, and what it includes.
             Column(Modifier.fillMaxWidth().jkSurface(padding = JKSpace.l), verticalArrangement = Arrangement.spacedBy(JKSpace.s)) {
-                Text(session.me?.membership?.displayName ?: "No plan", style = JKType.headline, color = JKColors.text)
+                Text(membership?.displayName ?: "No plan", style = JKType.headline, color = JKColors.text)
                 Text(membershipRhythm(current), style = quoteStyle(inSheet = true), color = JKColors.text)
                 val plan = plans?.firstOrNull { it.id == current }
                 if (plan != null && plan.featureIds.isNotEmpty()) {
@@ -989,6 +1028,16 @@ fun MembershipView(preselect: String? = null) {
                         plan.featureIds.mapNotNull { id -> featureNames[id] }.joinToString(" · "),
                         style = JKType.caption, color = JKColors.textSecondary,
                     )
+                }
+            }
+            if (Payments.confirming) {
+                Row(
+                    Modifier.fillMaxWidth().jkSurface(padding = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ProgressView(tint = JKColors.text)
+                    Text("Confirming your payment…", style = JKType.callout, color = JKColors.text)
                 }
             }
 
@@ -1005,43 +1054,120 @@ fun MembershipView(preselect: String? = null) {
                 Glyph(IconKey.chevron, JKType.caption, JKColors.textTertiary)
             }
 
-            Segmented(Billing.entries, billing, { billing = it }) { it.label }
-
             Loadable(plans, error, retry = { load() }) { list ->
-                list.forEach { p ->
-                    PlanCard(p, billing = billing, current = current, selected = target == p.id) { picked = p.id }
-                }
-            }
+                val status = payments ?: Payments.Status()
+                val paid = list.filter { !it.isFree }
+                when {
+                    // 2. Payments off: the testing picker, as before.
+                    !status.enabled -> {
+                        val target = picked ?: current
+                        Segmented(Billing.entries, billing, { billing = it }) { it.label }
+                        list.forEach { p ->
+                            PlanCard(p, billing = billing, current = current, selected = target == p.id) { picked = p.id }
+                        }
+                        membership?.takeIf { it.isActive }?.let { MembershipFacts(it, subscription = null) }
+                        saveError?.let { ErrorBanner(it) }
+                        val buttonTitle = if (target == current) "Current plan" else {
+                            val name = list.firstOrNull { it.id == target }?.name ?: Fmt.planName(target)
+                            "Switch to $name (test, no charge)"
+                        }
+                        PrimaryButton(
+                            onClick = {
+                                act {
+                                    val fresh: Me = APIClient.send("POST", "/api/me/membership", body = mapOf("plan" to target))
+                                    session.update(fresh)
+                                    picked = null
+                                }
+                            },
+                            enabled = !saving && target != current,
+                        ) {
+                            if (saving) ProgressView() else Text(buttonTitle)
+                        }
+                        Text(
+                            "No charge is made while payments are off.",
+                            style = JKType.caption,
+                            color = JKColors.textTertiary,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
 
-            session.me?.membership?.takeIf { it.isActive }?.let { m ->
-                Column(Modifier.jkSurface(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    m.renewsOn?.let { renews ->
-                        Row {
-                            Text("Renews", style = JKType.caption, color = JKColors.textSecondary, modifier = Modifier.weight(1f))
-                            Text(Fmt.dayMonth(renews), style = JKType.caption, color = JKColors.textSecondary)
+                    // 4–5. Subscribed: renewal, switch with proration, cancel or keep, the portal.
+                    subscription != null -> {
+                        membership?.let { MembershipFacts(it, subscription) }
+                        if (status.canPurchase) {
+                            val target = picked ?: current
+                            val changing = target != current || billing.interval != subscription.interval
+                            Segmented(Billing.entries, billing, { billing = it }) { it.label }
+                            paid.forEach { p ->
+                                PlanCard(p, billing = billing, current = current, selected = target == p.id) { picked = p.id }
+                            }
+                            saveError?.let { ErrorBanner(it) }
+                            val plan = paid.firstOrNull { it.id == target }
+                            if (changing && plan != null) {
+                                PrimaryButton(onClick = { confirmSwitch = true }, enabled = !saving) {
+                                    if (saving) ProgressView() else Text("Switch to ${plan.name} — ${priceLine(plan, billing)}")
+                                }
+                            }
+                        } else {
+                            saveError?.let { ErrorBanner(it) }
+                        }
+                        if (subscription.cancelAtPeriodEnd) {
+                            PrimaryButton(
+                                onClick = { act { Payments.change(current, subscription.interval) } },
+                                enabled = !saving,
+                            ) { if (saving) ProgressView() else Text("Keep membership") }
+                        }
+                        SecondaryButton("Manage billing", onClick = { openPortal() }, enabled = !saving)
+                        if (!subscription.cancelAtPeriodEnd) {
+                            TextButton(onClick = { confirmCancel = true }, enabled = !saving) {
+                                Text("Cancel membership", color = JKColors.textSecondary)
+                            }
                         }
                     }
-                    val left = m.creditsLeft
-                    val total = m.creditsTotal
-                    if (left != null && total != null) {
-                        Row {
-                            Text("Session credits", style = JKType.caption, color = JKColors.textSecondary, modifier = Modifier.weight(1f))
-                            Text("$left of $total", style = JKType.caption, color = JKColors.textSecondary)
+
+                    // 3. No subscription: choose a plan and pay through Stripe Checkout.
+                    status.canPurchase -> {
+                        val target = picked?.takeIf { id -> paid.any { it.id == id } }
+                            ?: current.takeIf { id -> paid.any { it.id == id } }
+                            ?: paid.firstOrNull { it.isFeatured }?.id
+                            ?: paid.firstOrNull()?.id
+                        Segmented(Billing.entries, billing, { billing = it }) { it.label }
+                        paid.forEach { p ->
+                            PlanCard(p, billing = billing, current = current, selected = target == p.id) { picked = p.id }
+                        }
+                        if (Payments.lastReturn == "cancelled") {
+                            Text("Payment cancelled. Nothing was charged.", style = JKType.caption, color = JKColors.textSecondary)
+                        }
+                        saveError?.let { ErrorBanner(it) }
+                        val plan = paid.firstOrNull { it.id == target }
+                        if (plan != null) {
+                            PrimaryButton(
+                                onClick = { act { Payments.open(context, Payments.checkout(plan.id, billing.interval)) } },
+                                enabled = !saving && !Payments.confirming,
+                            ) {
+                                if (saving) ProgressView() else Text("Subscribe — ${priceLine(plan, billing)}")
+                            }
+                        }
+                        Text(
+                            "Paid by card through Stripe. Cancel any time.",
+                            style = JKType.caption,
+                            color = JKColors.textTertiary,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+
+                    // 6. Purchasing hidden for this platform: the plan and the portal only.
+                    else -> {
+                        membership?.takeIf { it.isActive }?.let { MembershipFacts(it, subscription = null) }
+                        saveError?.let { ErrorBanner(it) }
+                        if (current == "none") {
+                            Text("Ask JK how to join", style = JKType.callout, color = JKColors.textSecondary)
+                        } else {
+                            SecondaryButton("Manage billing", onClick = { openPortal() }, enabled = !saving)
                         }
                     }
                 }
             }
-
-            saveError?.let { ErrorBanner(it) }
-            PrimaryButton(onClick = { scope.launch { choose() } }, enabled = !saving && target != current) {
-                if (saving) ProgressView() else Text(buttonTitle)
-            }
-            Text(
-                "No charge is made while payments are off. Billing through Google Play comes later.",
-                style = JKType.caption,
-                color = JKColors.textTertiary,
-                textAlign = TextAlign.Center,
-            )
         }
     }
 
@@ -1052,6 +1178,68 @@ fun MembershipView(preselect: String? = null) {
                 picked = id
                 showTour = false
             })
+        }
+    }
+
+    val switchTo = plans?.firstOrNull { it.id == (picked ?: current) }
+    if (confirmSwitch && subscription != null && switchTo != null) {
+        ConfirmationDialog(
+            title = "Switch to ${switchTo.name} — ${priceLine(switchTo, billing)}",
+            message = "The difference is charged pro rata.",
+            destructive = "Switch",
+            onConfirm = {
+                confirmSwitch = false
+                act {
+                    Payments.change(switchTo.id, billing.interval)
+                    picked = null
+                }
+            },
+            onDismiss = { confirmSwitch = false },
+        )
+    }
+    if (confirmCancel && subscription != null) {
+        val ends = Fmt.dayMonth(membership?.renewsOn ?: subscription.currentPeriodEnd)
+        ConfirmationDialog(
+            title = "Cancel membership?",
+            message = "${membership?.displayName ?: "Your plan"} carries on until $ends, then stops. Nothing more is charged.",
+            destructive = "Cancel membership",
+            dismiss = "Keep membership",
+            onConfirm = {
+                confirmCancel = false
+                act { Payments.change("none", subscription.interval) }
+            },
+            onDismiss = { confirmCancel = false },
+        )
+    }
+}
+
+/** Renews or ends, how it is billed, and the session credits. */
+@Composable
+private fun MembershipFacts(m: Membership, subscription: Subscription?) {
+    Column(Modifier.fillMaxWidth().jkSurface(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        val day = m.renewsOn ?: subscription?.currentPeriodEnd
+        day?.let {
+            Row {
+                Text(
+                    if (subscription?.cancelAtPeriodEnd == true) "Ends" else "Renews",
+                    style = JKType.caption, color = JKColors.textSecondary, modifier = Modifier.weight(1f),
+                )
+                Text(Fmt.dayMonth(it), style = JKType.caption, color = JKColors.textSecondary)
+            }
+        }
+        if (subscription != null) {
+            Row {
+                Text("Billed", style = JKType.caption, color = JKColors.textSecondary, modifier = Modifier.weight(1f))
+                Text(if (subscription.interval == "year") "Annually" else "Monthly", style = JKType.caption, color = JKColors.textSecondary)
+            }
+        }
+        val left = m.creditsLeft
+        val total = m.creditsTotal
+        if (left != null && total != null) {
+            Row {
+                Text("Session credits", style = JKType.caption, color = JKColors.textSecondary, modifier = Modifier.weight(1f))
+                Text("$left of $total", style = JKType.caption, color = JKColors.textSecondary)
+            }
         }
     }
 }

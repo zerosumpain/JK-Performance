@@ -47,6 +47,13 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="jkperformance" android:host="auth" />
             </intent-filter>
+            <!-- Stripe Checkout and the billing portal hand back here: jkperformance://billing?status=success|cancelled -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="jkperformance" android:host="billing" />
+            </intent-filter>
         </activity>
 
         <!-- Push (FCM): new tokens and pushes that arrive while the app is open. Idle without google-services.json. -->
