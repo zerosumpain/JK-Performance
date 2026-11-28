@@ -144,10 +144,12 @@ async function changeSubscription(_req, ctx) {
     sub = (await dropSwitch()) ?? sub;
     if (!row.cancel_at_period_end) sub = await stripeApi(config, 'POST', path, { cancel_at_period_end: true });
   } else if (toPerSession && fromPerSession) {
-    const schedule = parseSchedule(b.perWeek, b.days, target.maxPerWeek);
+    // No perWeek/days = "keep my plan": call off a switch or a cancellation and leave the schedule (and any pending change) alone.
+    const keep = b.perWeek === undefined && b.days === undefined;
+    const schedule = keep ? null : parseSchedule(b.perWeek, b.days, target.maxPerWeek);
     sub = await dropSwitch();
     if (row.cancel_at_period_end) sub = await stripeApi(config, 'POST', path, { cancel_at_period_end: false });
-    tx(db, () => saveSchedule(db, user.id, { days: schedule.days, pendingFrom: next }));
+    if (schedule) tx(db, () => saveSchedule(db, user.id, { days: schedule.days, pendingFrom: next }));
   } else if (toPerSession !== fromPerSession) {
     checkPlatform();
     const schedule = toPerSession ? parseSchedule(b.perWeek, b.days, target.maxPerWeek) : null;

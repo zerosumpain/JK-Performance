@@ -254,6 +254,17 @@ describe('Per session with Stripe', () => {
     assert.equal(stripe.subs.get(sub.id).cancel_at, null);
     assert.equal((await me(c)).switch, null);
 
+    // "Keep current plan" with no schedule calls a switch off and leaves a pending schedule change alone.
+    await w.ok('POST', '/api/me/subscription', { as: c, body: { plan: 'session', perWeek: 2, days: ['mon', 'fri'] } });
+    await w.ok('POST', '/api/me/subscription', { as: c, body: { plan: 'elite', interval: 'month' } });
+    assert.equal((await me(c)).switch.plan, 'elite');
+    await w.ok('POST', '/api/me/subscription', { as: c, body: { plan: 'session' } });
+    const kept = await me(c);
+    assert.equal(kept.switch, null);
+    assert.equal(stripe.subs.get(sub.id).cancel_at, null);
+    assert.deepEqual(kept.sessionPlan.days, ['wed'], 'still this month');
+    assert.deepEqual(kept.sessionPlan.pending, { perWeek: 2, days: ['mon', 'fri'], from: next });
+
     const d = newClient();
     const { sub: bare } = await subscribe(d, { plan: 'foundation' });
     stripe.subs.get(bare.id).default_payment_method = null;
