@@ -106,7 +106,7 @@ function editPlan(p, features) {
           hint,
           field('Session credits a month', credits, '1:1 sessions a client on this plan can book each calendar month.'),
           h('label', { class: 'row gap4 pl-check' }, featured, 'Mark as “Most popular”'),
-          h('p', { class: 'tiny faint' }, 'Clients see a new price straight away. Nobody is charged while payments are off; once App Store billing is on, change the price in App Store Connect too.'),
+          h('p', { class: 'tiny faint' }, 'Clients see a new price straight away. Existing subscribers keep the price they joined on; new prices apply to new subscriptions.'),
         ],
         eyebrow('Included'),
         h('div', { class: 'pl-boxes' }, boxes.map(({ f, box }) => h('label', { class: 'pl-box' }, box, h('span', { class: 'pl-ic' }, featureIcon(f.id)),

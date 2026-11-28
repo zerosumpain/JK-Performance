@@ -3,8 +3,9 @@
  * Invoices, Payments, Packages, Schedules and Settings; the client 360 Billing
  * tab; the Invoice client action and quick-create; the Overdue widget; the
  * Billing settings section; the invoice slide-over panel; and the nav items
- * for Billing and Plans & prices. All billing is a record of money handled
- * outside the app: the copy says "Record payment", never "Charge".
+ * for Billing and Plans & prices. Billing is a record of money: the copy
+ * says "Record payment", never "Charge". Card payments go through Stripe
+ * (docs/design/stripe.md) and land here as payments with method Card.
  */
 import {
   addDays, api, avatar, busy, button, clients, confirmBox, errorLine, field, fill, fmtDay, fmtRelative, go, h, icon, link,
@@ -14,8 +15,8 @@ import {
 import { countUp, dataTable, dateField, dateRange, emptyHero, menu, moneyInput, openPanel, pageHead, popover, progressBar, segmentedNav, skeleton, tabs, tile, timeline } from './ui.js';
 import { barChart } from './charts.js';
 import {
-  INTERVAL_LABEL, METHODS, bigMoney, clientChip, creditNoteSheet, downloadCsv, enc, invoiceWizard, methodLabel, money, recordPaymentSheet,
-  refundSheet, statusPill,
+  INTERVAL_LABEL, METHODS, SUB_STATUS, bigMoney, clientChip, creditNoteSheet, downloadCsv, enc, invoiceWizard, methodLabel, money, recordPaymentSheet,
+  refundSheet, statusPill, subscriptionLine,
 } from './f-billing-common.js';
 
 // MARK: - Registrations
@@ -448,7 +449,16 @@ async function billingSettings(box) {
     Object.assign(v, structuredClone(out.settings));
     toast('Billing settings saved');
   }), { kind: 'primary' });
+  const card = s.cardPayments ?? { enabled: false, mode: null };
   fill(box, h('div', { class: 'bl-settings' },
+    h('section', { class: 'bl-set-card', 'aria-label': 'Card payments' }, h('h2', null, icon('payments', 18), 'Card payments'),
+      h('div', { class: 'bl-card-pay' },
+        h('span', { class: `bl-status bl-tone-${!card.enabled ? 'quiet' : card.mode === 'live' ? 'ok' : 'attention'}` }, icon(card.enabled ? 'check_circle' : 'block', 14),
+          !card.enabled ? 'Off' : card.mode === 'live' ? 'Stripe · live' : 'Stripe · test mode'),
+        h('span', { class: 'small muted grow' }, card.enabled
+          ? (card.mode === 'live' ? 'Clients pay plans and invoices by card. Invoice messages carry a Pay by card link.' : 'Test cards only: nothing real is charged. Invoice messages carry a Pay by card link.')
+          : 'Clients pay by bank transfer. Card payments start when the server has a Stripe key.')),
+      h('p', { class: 'tiny faint m0' }, 'Set on the server, not here. Card payments are recorded with method Card and the Stripe payment reference.')),
     h('section', { class: 'bl-set-card' }, h('h2', null, icon('storefront', 18), 'On your invoices'),
       h('div', { class: 'grid2' }, field('Business name', input('businessName', { maxlength: '120', placeholder: 'JK Performance' })), field('VAT number', input('vatNumber', { maxlength: '40', placeholder: 'Leave blank if not registered' }))),
       field('Address', area('address', { maxlength: '400' })),
@@ -494,7 +504,8 @@ async function clientBillingTab(box, client, view) {
       bigMoney(Math.abs(bal), { tone: bal > 0 && d.invoices.some(i => i.displayStatus === 'overdue') ? 'urgent' : null, caption: bal > 0 ? `${d.invoices.filter(i => i.outstandingPence > 0).length} open invoice(s)` : bal < 0 ? 'Account credit, used against their next invoice' : 'All square' }),
       h('div', { class: 'bl-hero-split' },
         h('div', null, h('div', { class: 'bl-k' }, 'Lifetime paid'), h('div', { class: 'bl-v t-num' }, money(d.ltvPence))),
-        h('div', null, h('div', { class: 'bl-k' }, 'Plan'), h('div', { class: 'bl-v' }, d.plan.name ?? '—', d.plan.monthlyPence ? h('span', { class: 'small muted' }, ` · ${money(d.plan.monthlyPence)}/mo`) : null)),
+        h('div', null, h('div', { class: 'bl-k' }, 'Plan'), h('div', { class: 'bl-v' }, d.plan.name ?? '—', d.plan.monthlyPence ? h('span', { class: 'small muted' }, ` · ${money(d.plan.monthlyPence)}/mo`) : null),
+          d.subscription ? h('div', { class: `small ${SUB_STATUS[d.subscription.status]?.[1] === 'urgent' ? 'tone-urgent' : 'muted'}` }, `Stripe · ${subscriptionLine(d.subscription)}`) : null),
         h('div', null, h('div', { class: 'bl-k' }, 'Recurring'), h('div', { class: 'bl-v t-num' }, d.schedules.filter(s => s.status === 'active').reduce((n, s) => n + s.monthlyPence, 0) ? `${money(d.schedules.filter(s => s.status === 'active').reduce((n, s) => n + s.monthlyPence, 0))}/mo` : '—'))),
       d.ended ? h('p', { class: 'small tone-attention row gap4' }, icon('stop_circle', 16), `Coaching ended ${fmtRelative(d.ended.at)}. ${d.ended.keepChasing ? 'Still chasing what is owed.' : 'Nothing is billed or chased.'}`) : null,
       actions] }),
