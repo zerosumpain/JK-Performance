@@ -85,6 +85,8 @@ data class Membership(
     var subscription: Subscription? = null,
     /** The Per session plan's weekly schedule and what it costs; null on any other plan. */
     var sessionPlan: SessionPlan? = null,
+    /** A monthly plan ↔ Per session switch waiting for the 1st; posting the current plan again calls it off. */
+    var switch: PlanSwitch? = null,
 ) {
     val isActive: Boolean get() = plan != "none"
     val displayName: String get() = planName ?: Fmt.planName(plan)
@@ -114,6 +116,29 @@ data class MonthCharge(
     var sessions: Int,
     var pence: Int,
 )
+
+/** `membership.switch`: the plan (and for Per session, the schedule) that takes over on `from`. */
+@Serializable
+data class PlanSwitch(
+    var plan: String,
+    var planName: String? = null,
+    /** "month" or "year". */
+    var interval: String = "month",
+    /** "2027-01-01". */
+    var from: String,
+    var perWeek: Int? = null,
+    var days: List<String>? = null,
+) {
+    /** "Per session · 2 a week · Tue, Thu" or "Performance, monthly". */
+    val summary: String
+        get() {
+            val name = planName ?: Fmt.planName(plan)
+            val w = perWeek
+            val d = days
+            return if (w != null && !d.isNullOrEmpty()) "$name · ${Weekdays.schedule(w, d)}"
+            else "$name, ${if (interval == "year") "annually" else "monthly"}"
+        }
+}
 
 /** A schedule change that starts on `from` (the 1st of next month). */
 @Serializable

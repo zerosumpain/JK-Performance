@@ -89,6 +89,23 @@ class PaymentsDecodingTest {
     }
 
     @Test
+    fun scheduledSwitchDecodes() {
+        val toSession = membership(
+            """{"plan":"performance","subscription":{"status":"active","interval":"month"},
+               "switch":{"plan":"session","planName":"Per session","interval":"month","from":"2027-01-01","perWeek":2,"days":["tue","thu"]}}""",
+        ).switch!!
+        assertEquals("2027-01-01", toSession.from)
+        assertEquals("Per session · 2 a week · Tue, Thu", toSession.summary)
+        val toFlat = membership(
+            """{"plan":"session","switch":{"plan":"performance","planName":"Performance","interval":"month","from":"2027-01-01"}}""",
+        ).switch!!
+        assertNull(toFlat.perWeek)
+        assertEquals("Performance, monthly", toFlat.summary)
+        assertNull(membership("""{"plan":"elite","switch":null}""").switch)
+        assertNull(membership("""{"plan":"elite"}""").switch)
+    }
+
+    @Test
     fun sessionQuoteDecodes() {
         val q = ApiJson.decodeFromString(
             SessionQuote.serializer(),

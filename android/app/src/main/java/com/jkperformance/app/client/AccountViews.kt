@@ -1158,6 +1158,26 @@ fun MembershipView(preselect: String? = null) {
                     // 4–5. Subscribed: renewal, switch, cancel or keep, the portal; Per session adds its schedule.
                     subscription != null -> {
                         membership?.let { MembershipFacts(it, subscription) }
+                        val m = membership
+                        val sw = m?.switch
+                        if (m != null && sw != null) {
+                            Column(Modifier.fillMaxWidth().jkSurface(), verticalArrangement = Arrangement.spacedBy(JKSpace.s)) {
+                                Text("From ${Fmt.dayMonth(sw.from)}: ${sw.summary}", style = JKType.callout.semibold(), color = JKColors.text)
+                                Text("${m.displayName} carries on until then.", style = JKType.caption, color = JKColors.textSecondary)
+                                SecondaryButton(
+                                    "Keep current plan",
+                                    onClick = {
+                                        // The current plan again (with its interval and schedule) calls the switch off.
+                                        val sp = m.sessionPlan
+                                        act {
+                                            Payments.change(current, subscription.interval, sp?.let { Payments.Schedule(it.perWeek, it.days) })
+                                        }
+                                    },
+                                    enabled = !saving,
+                                    small = true,
+                                )
+                            }
+                        }
                         if (onPerSession && status.canPurchase && !subscription.cancelAtPeriodEnd) {
                             SecondaryButton("Change schedule", onClick = { scheduleMode = ScheduleMode.change }, enabled = !saving)
                         }
