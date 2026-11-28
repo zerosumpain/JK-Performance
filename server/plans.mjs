@@ -39,25 +39,34 @@ const FEATURE_IDS = FEATURES.map(f => f.id);
 
 export const DEFAULT_PLANS = [
   { id: 'none', name: 'Free', detail: 'Read the guides and see what coaching includes', pitch: 'Look around, read the guides and see how coaching works before you commit.',
-    monthlyPence: 0, annualPence: 0, credits: 0, featured: false, features: ['guides'] },
+    monthlyPence: 0, annualPence: 0, credits: 0, featured: false, pricing: 'monthly', features: ['guides'] },
   { id: 'foundation', name: 'Foundation', detail: 'Programme + app messaging',
     pitch: 'For people who train on their own and want a plan that is written for them, with a coach a message away.',
-    monthlyPence: 5900, annualPence: 60200, credits: 0, featured: false, features: ['programme', 'messaging', 'habits', 'progress', 'guides'] },
+    monthlyPence: 5900, annualPence: 60200, credits: 0, featured: false, pricing: 'monthly', features: ['programme', 'messaging', 'habits', 'progress', 'guides'] },
   { id: 'performance', name: 'Performance', detail: 'Programme, 2 sessions / month, weekly check-in',
     pitch: 'Everything in Foundation, plus sessions with your coach every month and a weekly check-in that shapes the next week.',
-    monthlyPence: 9900, annualPence: 101000, credits: 2, featured: true, features: ['programme', 'messaging', 'habits', 'progress', 'checkin', 'sessions', 'guides'] },
+    monthlyPence: 9900, annualPence: 101000, credits: 2, featured: true, pricing: 'monthly', features: ['programme', 'messaging', 'habits', 'progress', 'checkin', 'sessions', 'guides'] },
   { id: 'elite', name: 'Elite', detail: 'Weekly 1:1 sessions, nutrition, priority messaging',
     pitch: 'The full service: a session every week, your nutrition coached alongside your training, and your messages answered first.',
-    monthlyPence: 14900, annualPence: 152000, credits: 4, featured: false, features: ['programme', 'messaging', 'habits', 'progress', 'checkin', 'sessions', 'nutrition', 'priority', 'guides'] },
+    monthlyPence: 14900, annualPence: 152000, credits: 4, featured: false, pricing: 'monthly', features: ['programme', 'messaging', 'habits', 'progress', 'checkin', 'sessions', 'nutrition', 'priority', 'guides'] },
+  // Priced per session and billed monthly by the client's weekdays (docs/design/stripe.md, "Per-session plan"); credits come from
+  // the client's schedule, so the plan's own are 0.
+  { id: 'session', name: 'Per session', detail: 'Pay for the sessions you book each month',
+    pitch: 'Pick the days you train with your coach. Each month you pay for the sessions those days give you, and nothing else.',
+    monthlyPence: 0, annualPence: 0, credits: 0, featured: false, pricing: 'perSession', sessionPence: 4500, maxPerWeek: 3,
+    features: ['sessions', 'messaging', 'guides'] },
 ];
 export const PLAN_IDS = DEFAULT_PLANS.map(p => p.id);
 const MAX_MONTHLY = 100_000; // £1,000
 const MAX_ANNUAL = 1_000_000; // £10,000
+export const SESSION_PENCE = { min: 100, max: 50_000 };
+export const isPerSession = plan => plan?.pricing === 'perSession';
 
-const fromRow = (base, row) => !row ? { ...base } : {
+const fromRow = (base, row) => !row ? { ...base, features: [...base.features] } : {
   id: base.id, name: row.name, detail: row.detail, pitch: row.pitch,
   monthlyPence: row.monthly_pence, annualPence: row.annual_pence, credits: row.credits,
-  featured: !!row.featured, features: JSON.parse(row.features).filter(f => FEATURE_IDS.includes(f)),
+  featured: !!row.featured, pricing: base.pricing, features: JSON.parse(row.features).filter(f => FEATURE_IDS.includes(f)),
+  ...(isPerSession(base) ? { sessionPence: row.session_pence ?? base.sessionPence, maxPerWeek: row.max_per_week ?? base.maxPerWeek } : {}),
   updatedAt: row.updated_at,
 };
 
@@ -85,6 +94,12 @@ export function monthlyPricesAt(db, coachId, beforeIso) {
   return out;
 }
 
+/** The Per session plan's price per session on a day (an ISO instant), from the coach's price history. */
+export function sessionPenceAt(db, coachId, beforeIso) {
+  const r = db.prepare("SELECT session_pence FROM plan_price_events WHERE coach_id=? AND plan='session' AND session_pence IS NOT NULL AND at < ? ORDER BY at DESC, id DESC LIMIT 1").get(coachId, beforeIso);
+  return r?.session_pence ?? DEFAULT_PLANS.find(isPerSession).sessionPence;
+}
+
 // MARK: - Routes
 
 /**
@@ -103,13 +118,18 @@ function putPlan(_req, ctx) {
   const b = ctx.body;
   const current = plansFor(ctx.db, ctx.user.id).find(p => p.id === id);
   const free = id === 'none';
+  const perSession = isPerSession(current);
   const next = {
     name: str(b.name ?? current.name, 'name', { max: 30 }),
     detail: str(b.detail ?? current.detail, 'detail', { max: 90 }),
     pitch: str(b.pitch ?? current.pitch, 'pitch', { max: 400 }),
-    monthlyPence: free ? 0 : num(b.monthlyPence ?? current.monthlyPence, 'monthlyPence', { min: 0, max: MAX_MONTHLY, int: true }),
-    annualPence: free ? 0 : num(b.annualPence ?? current.annualPence, 'annualPence', { min: 0, max: MAX_ANNUAL, int: true }),
-    credits: free ? 0 : num(b.credits ?? current.credits, 'credits', { min: 0, max: 31, int: true }),
+    monthlyPence: free || perSession ? 0 : num(b.monthlyPence ?? current.monthlyPence, 'monthlyPence', { min: 0, max: MAX_MONTHLY, int: true }),
+    annualPence: free || perSession ? 0 : num(b.annualPence ?? current.annualPence, 'annualPence', { min: 0, max: MAX_ANNUAL, int: true }),
+    credits: free || perSession ? 0 : num(b.credits ?? current.credits, 'credits', { min: 0, max: 31, int: true }),
+    ...(perSession ? {
+      sessionPence: num(b.sessionPence ?? current.sessionPence, 'sessionPence', { ...SESSION_PENCE, int: true }),
+      maxPerWeek: num(b.maxPerWeek ?? current.maxPerWeek, 'maxPerWeek', { min: 1, max: 5, int: true }),
+    } : {}),
     featured: free ? false : (b.featured === undefined ? current.featured : !!b.featured),
     features: current.features,
   };
@@ -119,7 +139,8 @@ function putPlan(_req, ctx) {
     next.features = FEATURE_IDS.filter(f => b.features.includes(f)); // catalogue order, no repeats
   }
   if (!next.features.length) fail(400, 'A plan needs at least one feature');
-  if (next.features.includes('sessions') && next.credits === 0 && !free) fail(400, 'Give the plan session credits, or take 1:1 sessions off it');
+  if (perSession && !next.features.includes('sessions')) fail(400, 'The Per session plan must include 1:1 sessions');
+  if (next.features.includes('sessions') && next.credits === 0 && !free && !perSession) fail(400, 'Give the plan session credits, or take 1:1 sessions off it');
   const at = nowIso();
   tx(ctx.db, () => {
     // One plan at a time is marked "most popular"; the one that had it (stored or default) loses it.
@@ -129,21 +150,22 @@ function putPlan(_req, ctx) {
       }
     }
     save(ctx.db, ctx.user.id, { id, ...next }, at);
-    if (next.monthlyPence !== current.monthlyPence || next.annualPence !== current.annualPence) {
-      ctx.db.prepare('INSERT INTO plan_price_events (coach_id, plan, monthly_pence, annual_pence, at) VALUES (?,?,?,?,?)')
-        .run(ctx.user.id, id, next.monthlyPence, next.annualPence, at);
+    if (next.monthlyPence !== current.monthlyPence || next.annualPence !== current.annualPence || next.sessionPence !== current.sessionPence) {
+      ctx.db.prepare('INSERT INTO plan_price_events (coach_id, plan, monthly_pence, annual_pence, session_pence, at) VALUES (?,?,?,?,?,?)')
+        .run(ctx.user.id, id, next.monthlyPence, next.annualPence, next.sessionPence ?? null, at);
     }
   });
   return { plans: plansFor(ctx.db, ctx.user.id), features: FEATURES };
 }
 
 function save(db, coachId, p, at) {
-  db.prepare(`INSERT INTO plan_settings (coach_id, plan, name, detail, pitch, monthly_pence, annual_pence, credits, featured, features, updated_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?)
+  db.prepare(`INSERT INTO plan_settings (coach_id, plan, name, detail, pitch, monthly_pence, annual_pence, credits, featured, features, session_pence, max_per_week, updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT (coach_id, plan) DO UPDATE SET name=excluded.name, detail=excluded.detail, pitch=excluded.pitch,
       monthly_pence=excluded.monthly_pence, annual_pence=excluded.annual_pence, credits=excluded.credits,
-      featured=excluded.featured, features=excluded.features, updated_at=excluded.updated_at`)
-    .run(coachId, p.id, p.name, p.detail, p.pitch, p.monthlyPence, p.annualPence, p.credits, p.featured ? 1 : 0, JSON.stringify(p.features), at);
+      featured=excluded.featured, features=excluded.features, session_pence=excluded.session_pence, max_per_week=excluded.max_per_week, updated_at=excluded.updated_at`)
+    .run(coachId, p.id, p.name, p.detail, p.pitch, p.monthlyPence, p.annualPence, p.credits, p.featured ? 1 : 0, JSON.stringify(p.features),
+      p.sessionPence ?? null, p.maxPerWeek ?? null, at);
 }
 
 /** Back to the defaults for every plan (prices are recorded, so history stays right). */
@@ -155,9 +177,9 @@ function resetPlans(_req, ctx) {
     ctx.db.prepare('DELETE FROM plan_settings WHERE coach_id=?').run(ctx.user.id);
     for (const d of DEFAULT_PLANS) {
       const b = before.find(p => p.id === d.id);
-      if (b.monthlyPence !== d.monthlyPence || b.annualPence !== d.annualPence) {
-        ctx.db.prepare('INSERT INTO plan_price_events (coach_id, plan, monthly_pence, annual_pence, at) VALUES (?,?,?,?,?)')
-          .run(ctx.user.id, d.id, d.monthlyPence, d.annualPence, at);
+      if (b.monthlyPence !== d.monthlyPence || b.annualPence !== d.annualPence || b.sessionPence !== d.sessionPence) {
+        ctx.db.prepare('INSERT INTO plan_price_events (coach_id, plan, monthly_pence, annual_pence, session_pence, at) VALUES (?,?,?,?,?,?)')
+          .run(ctx.user.id, d.id, d.monthlyPence, d.annualPence, d.sessionPence ?? null, at);
       }
     }
   });

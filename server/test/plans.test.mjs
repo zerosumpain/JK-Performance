@@ -48,7 +48,12 @@ after(() => server.close());
 test('plans come with the feature catalogue; signed out sees the defaults', async () => {
   const out = await call('GET', '/api/plans');
   assert.equal(out.status, 200);
-  assert.deepEqual(out.body.plans.map(p => p.id), ['none', 'foundation', 'performance', 'elite']);
+  assert.deepEqual(out.body.plans.map(p => p.id), ['none', 'foundation', 'performance', 'elite', 'session']);
+  assert.deepEqual(out.body.plans.map(p => p.pricing), ['monthly', 'monthly', 'monthly', 'monthly', 'perSession']);
+  const s = plan(out, 'session');
+  assert.deepEqual([s.name, s.sessionPence, s.maxPerWeek, s.monthlyPence, s.annualPence, s.credits, s.features],
+    ['Per session', 4500, 3, 0, 0, 0, ['sessions', 'messaging', 'guides']]);
+  assert.equal(plan(out, 'elite').sessionPence, undefined);
   assert.ok(out.body.features.find(f => f.id === 'sessions').points.length);
   assert.equal(plan(out, 'performance').featured, true);
 });

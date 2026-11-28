@@ -31,6 +31,8 @@ const toPence = text => {
   return /^\d+(\.\d{1,2})?$/.test(t) ? Math.round(Number(t) * 100) : NaN;
 };
 
+const perSession = p => p.pricing === 'perSession';
+
 function planCard(p, members, onEdit) {
   const free = p.id === 'none';
   return card({ class: 'pl-card' + (p.featured ? ' featured' : '') },
@@ -39,7 +41,9 @@ function planCard(p, members, onEdit) {
         h('div', { class: 'row gap4' }, h('span', { class: 'strong' }, p.name), p.featured ? h('span', { class: 'pl-badge' }, 'Most popular') : null),
         h('div', { class: 'small muted' }, p.detail)),
       h('div', { class: 'pl-price' },
-        free ? h('div', { class: 'pl-amount' }, 'Free') : [
+        free ? h('div', { class: 'pl-amount' }, 'Free') : perSession(p) ? [
+          h('div', null, h('span', { class: 'pl-amount' }, fmtMoney(p.sessionPence)), h('span', { class: 'tiny faint' }, ' / session')),
+          h('div', { class: 'tiny faint' }, `Billed monthly · up to ${p.maxPerWeek} a week`)] : [
           h('div', null, h('span', { class: 'pl-amount' }, fmtMoney(p.monthlyPence)), h('span', { class: 'tiny faint' }, ' / month')),
           h('div', { class: 'tiny faint' }, `${fmtMoney(p.annualPence)} / year`)])),
     h('div', { class: 'pl-meta' },
@@ -57,7 +61,9 @@ function preview(p, features) {
   return h('div', { class: 'pl-preview' },
     h('div', { class: 'eyebrow m0' }, 'What clients see'),
     h('div', { class: 'row gap4' }, h('h3', { class: 'm0' }, p.name || '—'), p.featured && !free ? h('span', { class: 'pl-badge' }, 'Most popular') : null),
-    free ? null : h('div', null,
+    free ? null : perSession(p) ? h('div', null,
+      h('span', { class: 'pl-amount' }, Number.isNaN(p.sessionPence) ? '—' : fmtMoney(p.sessionPence)), h('span', { class: 'small faint' }, ' / session'),
+      h('div', { class: 'tiny faint' }, `Monthly only · they pick 1 to ${p.maxPerWeek} days a week`)) : h('div', null,
       h('span', { class: 'pl-amount' }, Number.isNaN(p.monthlyPence) ? '—' : fmtMoney(p.monthlyPence)), h('span', { class: 'small faint' }, ' / month'),
       h('div', { class: 'tiny faint' }, Number.isNaN(p.annualPence) ? '' : `or ${fmtMoney(p.annualPence)} a year`)),
     h('p', { class: 'small muted' }, p.pitch),
@@ -68,6 +74,7 @@ function preview(p, features) {
 
 function editPlan(p, features) {
   const free = p.id === 'none';
+  const ps = perSession(p);
   return sheet(`Edit ${p.name}`, (body, close) => {
     const status = h('div');
     const input = (value, attrs = {}) => h('input', { value: value ?? '', ...attrs });
@@ -78,6 +85,9 @@ function editPlan(p, features) {
     const annual = input(pounds(p.annualPence), { inputmode: 'decimal', 'aria-label': 'Annual price in pounds' });
     const credits = input(String(p.credits), { type: 'number', min: '0', max: '31', step: '1' });
     const featured = h('input', { type: 'checkbox', checked: p.featured });
+    // Per session: the price of one session and the most days a week a client can pick.
+    const session = input(ps ? pounds(p.sessionPence) : '', { inputmode: 'decimal', 'aria-label': 'Price per session in pounds' });
+    const maxWeek = h('select', { 'aria-label': 'Most sessions a week' }, [1, 2, 3, 4, 5].map(n => h('option', { value: String(n), selected: n === p.maxPerWeek }, String(n))));
     const hint = h('div', { class: 'tiny faint' });
     const boxes = features.map(f => ({ f, box: h('input', { type: 'checkbox', checked: p.features.includes(f.id), 'aria-label': f.title }) }));
     const side = h('div');
@@ -85,7 +95,8 @@ function editPlan(p, features) {
     const current = () => ({
       ...p, name: name.value.trim(), detail: detail.value.trim(), pitch: pitch.value.trim(),
       monthlyPence: free ? 0 : toPence(monthly.value), annualPence: free ? 0 : toPence(annual.value),
-      credits: free ? 0 : Number(credits.value), featured: !free && featured.checked,
+      credits: free || ps ? 0 : Number(credits.value), featured: !free && featured.checked,
+      ...(ps ? { sessionPence: toPence(session.value), maxPerWeek: Number(maxWeek.value) } : {}),
       features: boxes.filter(b => b.box.checked).map(b => b.f.id),
     });
     const redraw = () => {
@@ -93,7 +104,7 @@ function editPlan(p, features) {
       hint.textContent = free ? '' : annualHint(c.monthlyPence, c.annualPence);
       fill(side, preview(c, features));
     };
-    for (const el of [name, detail, pitch, monthly, annual, credits, featured, ...boxes.map(b => b.box)]) el.addEventListener('input', redraw);
+    for (const el of [name, detail, pitch, monthly, annual, credits, featured, session, maxWeek, ...boxes.map(b => b.box)]) el.addEventListener('input', redraw);
     redraw();
 
     body.append(h('div', { class: 'pl-edit' },
@@ -101,7 +112,12 @@ function editPlan(p, features) {
         field('Name', name),
         field('Tagline', detail, 'One line under the name, e.g. “Programme + app messaging”.'),
         field('Pitch', pitch, 'Who it’s for, in a sentence or two. Shown on the plan’s page in the walkthrough.'),
-        free ? h('p', { class: 'small muted' }, 'The free plan is always free, with no session credits.') : [
+        free ? h('p', { class: 'small muted' }, 'The free plan is always free, with no session credits.') : ps ? [
+          h('div', { class: 'grid2' }, field('Price per session (£)', session), field('Most sessions a week', maxWeek)),
+          h('p', { class: 'tiny faint' }, 'Clients pick how many sessions a week and which days. Each month they pay for the sessions those days give, charged on the 1st; the sessions are that month’s credits. It must include 1:1 sessions.'),
+          h('label', { class: 'row gap4 pl-check' }, featured, 'Mark as “Most popular”'),
+          h('p', { class: 'tiny faint' }, 'Existing subscribers keep the price they joined on; new prices apply to new subscriptions.'),
+        ] : [
           h('div', { class: 'grid2' }, field('Monthly (£)', monthly), field('Annual (£)', annual)),
           hint,
           field('Session credits a month', credits, '1:1 sessions a client on this plan can book each calendar month.'),
@@ -116,10 +132,11 @@ function editPlan(p, features) {
 
     const save = button('Save', async () => {
       const c = current();
-      if (!free && (Number.isNaN(c.monthlyPence) || Number.isNaN(c.annualPence))) { fill(status, errorLine('Prices are in pounds, like 59 or 59.50.')); return; }
+      if (!free && (Number.isNaN(c.monthlyPence) || Number.isNaN(c.annualPence) || (ps && Number.isNaN(c.sessionPence)))) { fill(status, errorLine('Prices are in pounds, like 59 or 59.50.')); return; }
       const out = await busy(save, status, () => api('PUT', `/api/coach/plans/${p.id}`, {
         name: c.name, detail: c.detail, pitch: c.pitch, features: c.features,
-        ...(free ? {} : { monthlyPence: c.monthlyPence, annualPence: c.annualPence, credits: c.credits, featured: c.featured }),
+        ...(free ? {} : ps ? { sessionPence: c.sessionPence, maxPerWeek: c.maxPerWeek, featured: c.featured }
+          : { monthlyPence: c.monthlyPence, annualPence: c.annualPence, credits: c.credits, featured: c.featured }),
       }));
       if (out) close(out);
     }, { kind: 'primary' });

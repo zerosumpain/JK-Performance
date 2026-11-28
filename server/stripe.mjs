@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { fail } from './http.mjs';
-import { plansFor } from './plans.mjs';
+import { isPerSession, plansFor } from './plans.mjs';
 import { nowIso } from './store.mjs';
 import { londonDay } from './time.mjs';
 
@@ -59,7 +59,8 @@ export function formEncode(params, prefix = '', out = new URLSearchParams()) {
 export async function stripeApi(config, method, path, params = null, { idempotencyKey = null } = {}) {
   if (!config.stripe) fail(503, 'Card payments are not set up');
   const body = params ? formEncode(params).toString() : '';
-  const url = `${config.stripe.apiBase}${path}${method === 'GET' && body ? `?${body}` : ''}`;
+  const inQuery = method === 'GET' || method === 'DELETE';
+  const url = `${config.stripe.apiBase}${path}${inQuery && body ? `?${body}` : ''}`;
   let res, json;
   try {
     res = await config.fetchImpl(url, {
@@ -69,7 +70,7 @@ export async function stripeApi(config, method, path, params = null, { idempoten
         ...(method !== 'GET' ? { 'content-type': 'application/x-www-form-urlencoded' } : {}),
         ...(idempotencyKey ? { 'idempotency-key': idempotencyKey } : {}),
       },
-      body: method !== 'GET' && method !== 'DELETE' ? body : undefined,
+      body: inQuery ? undefined : body,
       signal: AbortSignal.timeout(10_000),
     });
     json = await res.json().catch(() => ({}));
@@ -148,7 +149,10 @@ export async function ensureCustomer(db, config, user) {
  */
 export async function ensurePrice(db, config, coachId, planId, interval) {
   const plan = plansFor(db, coachId).find(p => p.id === planId);
-  const amount = interval === 'year' ? plan?.annualPence : plan?.monthlyPence;
+  // Per session: a monthly Price of one session; the subscription's quantity is the month's sessions.
+  const perSession = isPerSession(plan);
+  if (perSession && interval !== 'month') fail(400, 'The Per session plan is monthly only');
+  const amount = perSession ? plan.sessionPence : interval === 'year' ? plan?.annualPence : plan?.monthlyPence;
   if (!coachId) fail(409, 'You need a coach before you can subscribe');
   if (!plan || planId === 'none' || !(amount > 0)) fail(400, 'That plan has no price to pay');
   const owner = coachId;
@@ -165,13 +169,27 @@ export async function ensurePrice(db, config, coachId, planId, interval) {
     }
     price = await stripeApi(config, 'POST', '/prices', {
       product: productId, currency: 'gbp', unit_amount: amount, recurring: { interval }, lookup_key: lookupKey,
-      nickname: `${plan.name} · ${interval === 'year' ? 'annual' : 'monthly'}`, metadata: { coachId: owner, plan: planId, interval },
+      nickname: perSession ? `${plan.name} · per session` : `${plan.name} · ${interval === 'year' ? 'annual' : 'monthly'}`, metadata: { coachId: owner, plan: planId, interval },
     }, { idempotencyKey: `jk-price-${lookupKey}` });
   }
   const productId = typeof price.product === 'string' ? price.product : price.product?.id;
   db.prepare('INSERT OR IGNORE INTO stripe_prices (coach_id, plan, interval, amount_pence, price_id, product_id, created_at) VALUES (?,?,?,?,?,?,?)')
     .run(owner, planId, interval, amount, price.id, productId, nowIso());
   return { priceId: price.id, amountPence: amount, plan };
+}
+
+/**
+ * The card a subscription already charges (Checkout saves it on the subscription), else the customer's default;
+ * null when there is none, and a plan switch then needs Checkout (409 checkout_required).
+ */
+export async function savedCard(config, subscriptionId, customerId) {
+  const idOf = v => (typeof v === 'string' ? v : v?.id ?? null);
+  const sub = await stripeApi(config, 'GET', `/subscriptions/${encodeURIComponent(subscriptionId)}`);
+  const own = idOf(sub.default_payment_method);
+  if (own) return own;
+  if (!customerId) return null;
+  const c = await stripeApi(config, 'GET', `/customers/${encodeURIComponent(customerId)}`);
+  return idOf(c.invoice_settings?.default_payment_method) ?? null;
 }
 
 /** The Checkout fields every session shares (docs/design/stripe.md "Checkout sessions"). */
@@ -190,6 +208,7 @@ const iso = unix => (Number.isFinite(unix) ? new Date(unix * 1000).toISOString()
 /** A subscription's period end: on the subscription in older API versions, on its item in newer ones. */
 export const periodEndOf = sub => iso(sub.current_period_end ?? sub.items?.data?.[0]?.current_period_end);
 export const priceOf = sub => sub.items?.data?.[0]?.price ?? null;
+export const itemOf = sub => sub.items?.data?.[0] ?? null;
 
 /** The plan and interval a Stripe subscription pays for: our Price row first, then the metadata we set. */
 export function planOfSubscription(db, sub) {
