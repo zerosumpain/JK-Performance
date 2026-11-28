@@ -165,3 +165,106 @@ Additions to the contract above; nothing in it changed.
 - Customer Portal: allow updating payment methods, viewing invoices and cancelling (at period end). Turn **off** switching plans and
   changing quantities in the portal: plan changes go through the app, which keeps the server's Price catalogue the only one.
 - Payment methods: cards on (Apple Pay and Google Pay come with them); Link and Bacs off. Tax off. Currency GBP.
+
+## Per-session plan (added 2026-11-28)
+
+John's decisions (2026-11-28): a fifth plan, **Per session**, priced per session and billed monthly by how many sessions fall in
+the month.
+
+- **The client picks** how many sessions a week (1 to the plan's `maxPerWeek`, at most 5) **and which weekdays** (exactly that many
+  distinct days). They can change both later; a change applies **from the 1st of the next month**.
+- **Sessions in a month = how many times their weekdays fall in that calendar month** (London dates). Tuesday + Thursday in
+  December 2026 = 5 + 5 = 10 sessions. The charge for a month = sessions × `sessionPence`.
+- **Charged in advance on the 1st** for that month. The first month is charged at sign-up for the session days left in the current
+  month, counting from the sign-up day (today counts). If that is 0 sessions, nothing is charged until the 1st.
+- **No refunds.** That month's sessions are that month's session credits (`creditsTotal`). A session the client cancels in time gives
+  the credit back to rebook within the month, as now. A no-show is lost. Credits do not roll over.
+- Monthly only (no annual). Payments off (testing): picked free through `POST /api/me/membership` like the other plans.
+
+### Plan object
+
+Plan id **`session`**, after `elite` in `/api/plans` (`PLAN_IDS` becomes five; `DEFAULT_PLANS` gains it). New fields on **every**
+plan: `pricing: 'monthly' | 'perSession'`. The `session` plan has `pricing:'perSession'`, `sessionPence` (default 4500),
+`maxPerWeek` (default 3, 1–5), `monthlyPence: 0`, `annualPence: 0`, `credits: 0` (credits come from the client's schedule),
+default features `['sessions', 'messaging', 'guides']`, name "Per session", detail "Pay for the sessions you book each month".
+`PUT /api/coach/plans/session` takes `sessionPence` (100–50,000) and `maxPerWeek` as well as the usual fields; the plan must include
+the `sessions` feature. Price changes go into `plan_price_events` too (with `session_pence`), and **existing subscribers keep their
+per-session price** like the other plans.
+
+### Quote
+
+`GET /api/plans/session-quote?perWeek=2&days=tue,thu[&start=YYYY-MM-DD]` (public; a signed-in client gets their coach's price,
+otherwise the main coach's):
+
+```jsonc
+{
+  "perWeek": 2, "days": ["tue", "thu"], "sessionPence": 4500,
+  "first": { "from": "2026-11-28", "to": "2026-11-30", "sessions": 0, "pence": 0 },     // charged now (sign-up → month end)
+  "months": [                                                                          // the next three whole months
+    { "month": "2026-12", "sessions": 10, "pence": 45000 },
+    { "month": "2027-01", "sessions": 8, "pence": 36000 },
+    { "month": "2027-02", "sessions": 8, "pence": 36000 }
+  ]
+}
+```
+
+Weekday codes: `mon tue wed thu fri sat sun`. 400 when `days` has repeats, unknown codes, or a length other than `perWeek`, or when
+`perWeek` is outside 1–`maxPerWeek`.
+
+### Subscribing and changing
+
+- `POST /api/me/checkout` `{plan:'session', interval:'month', perWeek, days, platform}` → `{url}`. Checkout in subscription mode
+  with one recurring Price per (coach, `sessionPence`) (monthly, unit amount = one session) at **quantity = next month's sessions**,
+  `subscription_data.billing_cycle_anchor` = the 1st of next month 00:00 London, `proration_behavior: none`, plus a **one-time line
+  item** for the first part-month (omitted when it is 0 sessions). Metadata carries `perWeek` and `days`.
+- `POST /api/me/subscription` `{plan:'session', perWeek, days}` on a live per-session subscription → bare Me; the new schedule is
+  stored as **pending from the 1st of next month**.
+- Switching between a monthly plan and Per session (either way) → the change happens **on the 1st of next month**: the server
+  schedules it (e.g. a Stripe subscription schedule, or ending the old subscription at the 1st and starting the new one on the saved
+  card). If the customer has no saved card, answer 409 `checkout_required` and the app sends them through checkout instead. The
+  server picks the mechanism; the API shape above does not change.
+- **Each month's quantity**: before Stripe drafts the 1st-of-month invoice, a clock sets every per-session subscription's quantity to
+  that month's sessions (applying any pending schedule change) with `proration_behavior: none`. Backstop: on `invoice.created` for a
+  `subscription_cycle` invoice, if the quantity is wrong, fix the draft before it finalises (Stripe drafts stay open about an hour).
+- Webhooks, the ledger, past_due, cancel at period end and the portal work as for the other plans. The ledger line reads
+  "Per session: 10 sessions, December 2026".
+
+### `/api/me` membership additions
+
+```jsonc
+"membership": {
+  "plan": "session", "planName": "Per session", "creditsLeft": 8, "creditsTotal": 10, "renewsOn": "2027-01-01",
+  "subscription": { … as before, "interval": "month" },
+  "sessionPlan": null | {
+    "perWeek": 2, "days": ["tue", "thu"], "sessionPence": 4500,
+    "thisMonth": { "month": "2026-12", "sessions": 10, "pence": 45000 },
+    "nextMonth": { "month": "2027-01", "sessions": 8, "pence": 36000 },
+    "pending": null | { "perWeek": 3, "days": ["mon", "wed", "fri"], "from": "2027-01-01" }
+  }
+}
+```
+
+`nextMonth` already reflects `pending`. Credits for a per-session client = the sessions in that month under the schedule in effect.
+
+### Business numbers
+
+MRR and revenue count a per-session client at what their schedule costs in that month (sessions × their price). The coach's client
+page and Billing show "2 a week · Tue, Thu · December: 10 sessions, £450".
+
+### Apps
+
+- The plan card for `pricing:'perSession'` shows "£45 / session" (no Monthly/Annual toggle effect; Annual hides it or shows it greyed
+  with "Monthly only").
+- Picking it opens a **schedule step**: sessions a week (stepper 1…`maxPerWeek`) and weekday chips (choose exactly that many), with a
+  live quote from `/api/plans/session-quote`: "December: 10 sessions · £450" and the first charge ("Today: £90 for 2 sessions this
+  month", or "Nothing to pay until 1 Dec"). Button "Subscribe — £45 / session".
+- Subscribed to Per session: the plan card shows the schedule and this/next month; "Change schedule" opens the same step and posts
+  `/api/me/subscription`; a pending change shows "From 1 Jan: 3 a week · Mon, Wed, Fri".
+- Switching flat ↔ Per session: the confirm text is "Your switch starts on 1 Jan." On 409 `checkout_required`, go to checkout.
+
+### Verification additions
+
+Server tests: session counting (months starting on each weekday, 28/29/30/31-day months, London dates), quote validation, checkout
+body (quantity, anchor, one-time part-month line, omitted at 0), pending schedule applied on the 1st by the clock, the
+`invoice.created` backstop, credits from the schedule, flat ↔ per-session switches incl. `checkout_required`, MRR. Apps: decode the
+new fields; screenshots (Android) of the plan card, schedule step with quote, subscribed and pending states.
