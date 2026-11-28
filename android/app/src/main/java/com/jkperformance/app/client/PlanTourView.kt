@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import com.jkperformance.app.net.APIClient
 import com.jkperformance.app.net.Feature
 import com.jkperformance.app.net.Plan
+import com.jkperformance.app.net.Payments
 import com.jkperformance.app.net.PlansResponse
 import com.jkperformance.app.net.isCancellation
 import com.jkperformance.app.net.readable
@@ -113,6 +114,8 @@ fun PlanTourView(onChoose: ((String) -> Unit)? = null, preview: Boolean = false)
         }
     }
     LaunchedEffect(Unit) { load() }
+    // Whether "Choose" leads to the testing picker or to Subscribe; the line under the buttons follows it.
+    LaunchedEffect(Unit) { if (!preview) runCatching { Payments.load() } }
 
     Column(Modifier.fillMaxSize().background(JKColors.bg)) {
         val r = reply
@@ -347,8 +350,10 @@ private fun ComparePage(reply: PlansResponse, choose: ((String) -> Unit)?) {
                 SecondaryButton("Choose ${p.name}", onClick = { choose(p.id) })
             }
         }
-        Text("Nothing is charged while payments are off.", style = JKType.caption, color = JKColors.textTertiary,
-            textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+        if (Payments.status?.enabled == false) {
+            Text("Nothing is charged while payments are off.", style = JKType.caption, color = JKColors.textTertiary,
+                textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+        }
     }
 }
 
