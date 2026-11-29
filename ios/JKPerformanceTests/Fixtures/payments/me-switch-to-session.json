@@ -1,0 +1,5 @@
+{"id": "u_sam", "name": "Sam Carter", "role": "client",
+ "membership": {"plan": "performance", "planName": "Performance", "renewsOn": "2026-12-28",
+   "subscription": {"status": "active", "interval": "month", "currentPeriodEnd": "2026-12-28T10:15:00.000Z", "cancelAtPeriodEnd": false},
+   "sessionPlan": null,
+   "switch": {"plan": "session", "planName": "Per session", "interval": "month", "from": "2027-01-01", "perWeek": 2, "days": ["tue", "thu"]}}}

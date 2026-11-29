@@ -4,9 +4,12 @@ import { runAction } from '../facts.mjs';
 import { day as dayParam, fail, num, oneOf, raw, str } from '../http.mjs';
 import { sendMessage } from '../messages.mjs';
 import { notifyCoach } from '../notifications.mjs';
-import { planOf } from '../plans.mjs';
+import { isPerSession, planOf } from '../plans.mjs';
+import { monthKey, monthName, scheduleLabel, sessionCredits, sessionPlanOut } from '../sessionplan.mjs';
 import { allActions } from '../registry.mjs';
 import { likeAny, matchScore } from '../search.mjs';
+import { escapeHtml, plainPage } from '../pages.mjs';
+import { LIVE, PLATFORMS, cardPaymentsInfo, checkoutBase, ensureCustomer, payLinkUrl, payTokenInvoice, stripeApi, stripeOn } from '../stripe.mjs';
 import { newId, nowIso, tx } from '../store.mjs';
 import { render } from '../templating.mjs';
 import { addDays, daysBetween, londonClock, londonDay, londonToUtc, monthBounds } from '../time.mjs';
@@ -14,8 +17,15 @@ import { addDays, daysBetween, londonClock, londonDay, londonToUtc, monthBounds 
 /**
  * F9 Invoices and the payments ledger, F10 Packages, credits and recurring
  * billing, F11 Dunning, and the discount maths of F12 (docs/design/desk-v2.md,
- * WP3). Billing is a RECORD of money handled outside the app: nothing here
- * charges a card, calls a payment provider or changes users.plan.
+ * WP3). Billing is a RECORD of money: nothing here changes users.plan. The
+ * one payment provider is Stripe (docs/design/stripe.md). A client can pay an
+ * issued invoice by card (Checkout, through the core server/stripe.mjs), and
+ * the webhook (server/payments.mjs, core) reaches the ledger through this
+ * feature's `stripeEvent` hook: a card payment on that invoice, and each paid
+ * subscription invoice as a ledger invoice issued and paid at once (source
+ * `stripe`). A hook rather than an import because features may not be
+ * imported by core code or by each other; it runs inside the webhook's
+ * transaction, so Stripe's event and the ledger rows commit together.
  *
  * Money is integer pence; days are London YYYY-MM-DD. Issued invoices are
  * immutable apart from their note: corrections are credit notes or a void.
@@ -221,9 +231,12 @@ function ensureSettings(db, coachId) {
   return db.prepare('SELECT * FROM billing_settings WHERE coach_id=?').get(coachId);
 }
 
+/** Settings as the desk reads them, with the read-only card payments row (Stripe on/off, test or live; never the key). */
+const settingsFor = (db, config, coachId) => ({ ...settingsOut(settingsRow(db, coachId)), cardPayments: cardPaymentsInfo(config) });
+
 function getSettings(_req, ctx) {
   requireCoach(ctx);
-  return { settings: settingsOut(settingsRow(ctx.db, ctx.user.id)) };
+  return { settings: settingsFor(ctx.db, ctx.config, ctx.user.id) };
 }
 
 function putSettings(_req, ctx) {
@@ -268,7 +281,7 @@ function putSettings(_req, ctx) {
         texts.receipt === DEFAULT_TEXTS.receipt ? '' : texts.receipt, texts.gentle === DEFAULT_TEXTS.gentle ? '' : texts.gentle,
         texts.firm === DEFAULT_TEXTS.firm ? '' : texts.firm, nowIso(), ctx.user.id);
   });
-  return { settings: settingsOut(settingsRow(ctx.db, ctx.user.id)) };
+  return { settings: settingsFor(ctx.db, ctx.config, ctx.user.id) };
 }
 
 // MARK: - Discounts (the maths; offers.mjs owns the screens and codes)
@@ -434,7 +447,8 @@ function retotal(db, invoiceId, today) {
     if (check.ok) discountPence = check.amountPence;
     else { dropped = check.reason; db.prepare('UPDATE invoices SET discount_id=NULL WHERE id=?').run(invoiceId); }
   }
-  const t = totalsOf(lines, discountPence, s.vat_rate_bp);
+  // A Stripe subscription invoice records what Stripe charged: no VAT on top.
+  const t = totalsOf(lines, discountPence, inv.source === 'stripe' ? 0 : s.vat_rate_bp);
   db.prepare('UPDATE invoices SET subtotal_pence=?, discount_pence=?, tax_pence=?, total_pence=? WHERE id=?').run(t.subtotal, t.discount, t.tax, t.total, invoiceId);
   return dropped;
 }
@@ -463,11 +477,22 @@ function takeNumber(db, coachId, issueDay) {
   return number;
 }
 
-/** The thread message for an issued invoice: "Invoice JK-2026-0012 · £120 due Fri 5 Dec. Pay by bank transfer to … (ref JK-2026-0012)". */
-function invoiceMessage(db, inv) {
+/**
+ * The thread message for an issued invoice: "Invoice JK-2026-0012 · £120 due Fri 5 Dec. Pay by bank transfer to … (ref JK-2026-0012)",
+ * then "Pay by card: <link>" when Stripe is on and something is owed (never for a demo client, who can't pay).
+ */
+export function invoiceMessage(db, config, inv) {
   const s = settingsRow(db, inv.coach_id);
   const details = s.payment_details.split(/\s*\n\s*/).filter(Boolean).join(' · ');
-  return `Invoice ${inv.number} · ${money(inv.total_pence)} due ${fmtDay(inv.due_on)}. Pay by bank transfer${details ? ` to ${details}` : ''} (ref ${inv.number}).`;
+  const base = `Invoice ${inv.number} · ${money(inv.total_pence)} due ${fmtDay(inv.due_on)}. Pay by bank transfer${details ? ` to ${details}` : ''} (ref ${inv.number}).`;
+  return payLinkFor(db, config, inv) ? `${base} Pay by card: ${payLinkUrl(config, inv.id)}` : base;
+}
+
+/** Can this invoice be paid by card right now? Stripe on, issued, something owed, a real client. */
+function payLinkFor(db, config, inv) {
+  if (!stripeOn(config) || inv.status !== 'issued') return false;
+  if (db.prepare('SELECT is_demo FROM users WHERE id=?').get(inv.client_id)?.is_demo) return false;
+  return outstandingOf(inv, creditedOf(db, inv.id)) > 0;
 }
 
 /**
@@ -505,7 +530,7 @@ export function issueInvoice(db, config, inv, { today, dueOn = null, send = fals
     invoiceId: inv.id, totalPence: issued.total_pence, dueOn: due, source: issued.source,
     ...(issued.discount_id && issued.discount_pence ? { discountId: issued.discount_id, discountPence: issued.discount_pence } : {}) });
   if (send && !zero) {
-    const out = sendMessage(db, config, { coachId: actingCoachId, clientId: inv.client_id, text: invoiceMessage(db, issued), via, now });
+    const out = sendMessage(db, config, { coachId: actingCoachId, clientId: inv.client_id, text: invoiceMessage(db, config, issued), via, now });
     if (out.message) db.prepare('UPDATE invoices SET sent_message_id=? WHERE id=?').run(out.message.id, inv.id);
   }
   return db.prepare('SELECT * FROM invoices WHERE id=?').get(inv.id);
@@ -576,14 +601,15 @@ function discountFrom(ctx, clientId, lines, invoiceId = null) {
   return d;
 }
 
-function detailOut(db, inv, today) {
+function detailOut(db, config, inv, today) {
   return {
     invoice: invoiceOut(db, inv, today),
     lines: linesOf(db, inv.id).map(lineOut),
     payments: db.prepare('SELECT * FROM payments WHERE invoice_id=? ORDER BY received_on, created_at').all(inv.id).map(paymentOut),
     creditNotes: db.prepare('SELECT c.*, (SELECT COALESCE(SUM(amount_pence),0) FROM refunds r WHERE r.credit_note_id=c.id AND r.voided_at IS NULL) refunded FROM credit_notes c WHERE invoice_id=? ORDER BY created_at').all(inv.id).map(creditOut),
     events: invoiceEvents(db, inv),
-    settings: settingsOut(settingsRow(db, inv.coach_id)),
+    settings: settingsFor(db, config, inv.coach_id),
+    payByCard: payLinkFor(db, config, inv),
   };
 }
 
@@ -601,7 +627,7 @@ function createInvoice(_req, ctx) {
 
 function getInvoice(_req, ctx) {
   requireCoach(ctx);
-  return detailOut(ctx.db, ownInvoice(ctx, ctx.params.id), todayOf(ctx));
+  return detailOut(ctx.db, ctx.config, ownInvoice(ctx, ctx.params.id), todayOf(ctx));
 }
 
 function updateInvoice(_req, ctx) {
@@ -719,24 +745,32 @@ function recordPayment(_req, ctx) {
     if (inv.client_id !== client.id) fail(400, 'That invoice is for another client');
     if (!['issued', 'paid'].includes(inv.status)) fail(409, 'Record payments against issued invoices only');
   }
-  const out = tx(ctx.db, () => {
+  const out = addPayment(ctx.db, ctx.config, { coachId: ctx.user.id, client, invoice: inv, amount, method, receivedOn, reference, note, sendReceipt, now });
+  return { payment: paymentOut(out.payment), invoice: out.invoice ? invoiceOut(ctx.db, out.invoice, todayOf(ctx)) : null, messageId: out.messageId };
+}
+
+/**
+ * Write one payment (optionally against an invoice, which is re-derived), emit payment.recorded and, with
+ * `sendReceipt`, send the receipt text into the thread. Used by the coach's route and by card payments.
+ */
+function addPayment(db, config, { coachId, client, invoice = null, amount, method, receivedOn, reference = '', note = '', sendReceipt = false, now = new Date() }) {
+  return tx(db, () => {
     const id = newId('py');
-    ctx.db.prepare('INSERT INTO payments (id, coach_id, client_id, invoice_id, amount_pence, method, received_on, reference, note, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)')
-      .run(id, ctx.user.id, client.id, inv?.id ?? null, amount, method, receivedOn, reference, note, now.toISOString());
-    emit(ctx.db, 'payment.recorded', { coachId: ctx.user.id, clientId: client.id, summary: `Payment ${money(amount)} · ${method}`, paymentId: id, amountPence: amount, method, invoiceId: inv?.id ?? null });
-    const fresh = inv ? rederive(ctx.db, inv.id, now) : null;
+    db.prepare('INSERT INTO payments (id, coach_id, client_id, invoice_id, amount_pence, method, received_on, reference, note, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)')
+      .run(id, coachId, client.id, invoice?.id ?? null, amount, method, receivedOn, reference, note, now.toISOString());
+    emit(db, 'payment.recorded', { coachId, clientId: client.id, summary: `Payment ${money(amount)} · ${method}`, paymentId: id, amountPence: amount, method, invoiceId: invoice?.id ?? null });
+    const fresh = invoice ? rederive(db, invoice.id, now) : null;
     let messageId = null;
     if (sendReceipt) {
-      const s = settingsOut(settingsRow(ctx.db, ctx.user.id));
-      const { text: body } = render(ctx.db, ctx.user.id, client, s.texts.receipt, { now, extra: {
+      const s = settingsOut(settingsRow(db, coachId));
+      const { text: body } = render(db, coachId, client, s.texts.receipt, { now, extra: {
         paymentAmount: money(amount), paymentDay: fmtDay(receivedOn), invoiceNumber: fresh?.number ?? 'your account', invoiceTotal: fresh ? money(fresh.total_pence) : '',
       } });
-      const sent = sendMessage(ctx.db, ctx.config, { coachId: ctx.user.id, clientId: client.id, text: body, via: 'coachAction', now });
+      const sent = sendMessage(db, config, { coachId, clientId: client.id, text: body, via: 'coachAction', now });
       messageId = sent.message?.id ?? null;
     }
-    return { payment: ctx.db.prepare('SELECT * FROM payments WHERE id=?').get(id), invoice: fresh, messageId };
+    return { payment: db.prepare('SELECT * FROM payments WHERE id=?').get(id), invoice: fresh, messageId };
   });
-  return { payment: paymentOut(out.payment), invoice: out.invoice ? invoiceOut(ctx.db, out.invoice, todayOf(ctx)) : null, messageId: out.messageId };
 }
 
 function listPayments(_req, ctx) {
@@ -977,6 +1011,9 @@ function clientBilling(_req, ctx) {
     schedules: db.prepare('SELECT * FROM billing_schedules WHERE client_id=? ORDER BY status=\'active\' DESC, next_on').all(client.id).map(s => scheduleOut(db, s, today)),
     ended: state?.ended_at ? { at: state.ended_at, keepChasing: !!state.keep_chasing } : null,
     plan: { id: client.plan, ...(() => { const p = planOf(db, client); return { name: p?.name, monthlyPence: p?.monthlyPence ?? 0 }; })() },
+    subscription: subscriptionFor(db, client.id),
+    // Per session: {perWeek, days, sessionPence, thisMonth, nextMonth, pending, label:"2 a week · Tue, Thu"} (server/sessionplan.mjs).
+    sessionPlan: (() => { const p = sessionPlanOut(db, client); return p ? { ...p, label: scheduleLabel(p.days) } : null; })(),
   };
 }
 
@@ -988,6 +1025,7 @@ function mine(_req, ctx) {
   return {
     balancePence: balanceOf(ctx.db, ctx.user.id),
     invoices: rows.map(i => ({
+      id: i.id, outstandingPence: outstandingOf(i, creditedOf(ctx.db, i.id)), payByCard: payLinkFor(ctx.db, ctx.config, i),
       number: i.number, issueOn: i.issue_on, dueOn: i.due_on, totalPence: i.total_pence, paidPence: i.paid_pence,
       status: displayStatus(i, today, creditedOf(ctx.db, i.id)),
       lines: linesOf(ctx.db, i.id).map(l => ({ description: l.description, quantity: l.quantity, unitPence: l.unit_pence, amountPence: l.amount_pence })),
@@ -1112,7 +1150,9 @@ function restatus(db, cpId, today) {
 /** Is this booking covered by the client's plan credits this month? (credit-using 1:1s, up to the plan's allowance, in booking order) */
 function coveredByPlan(db, client, booking) {
   if (!booking || !booking.uses_credit || booking.client_id !== client.id) return false;
-  const allowance = planOf(db, client)?.credits ?? 0;
+  const plan = planOf(db, client);
+  // Per session: the month's sessions under the client's schedule (server/sessionplan.mjs).
+  const allowance = isPerSession(plan) ? sessionCredits(db, client, londonDay(new Date(booking.start))) : plan?.credits ?? 0;
   if (!allowance) return false;
   const { first: mFirst, next } = monthBounds(londonDay(new Date(booking.start)));
   // Counted exactly as bookings.credits() counts: a forfeited late cancel keeps its plan credit (refunded cancels are deleted rows).
@@ -1618,6 +1658,128 @@ function getReminders(_req, ctx) {
   return { log: log.map(l => ({ step: l.step, outcome: l.outcome, messageId: l.message_id, at: l.at, kind: l.step === PAUSED_STEP ? 'paused' : l.step >= MANUAL_STEP ? 'manual' : steps[l.step]?.template ?? 'step' })), next, paused, steps };
 }
 
+// MARK: - Card payments (Stripe, docs/design/stripe.md)
+
+const DEMO_CANT_PAY = 'Demo accounts can\'t pay';
+
+/** A Checkout session (mode payment) for what is still owed on an issued invoice. Returns its URL. */
+async function invoiceCheckout(db, config, inv, client, platform) {
+  const owed = outstandingOf(inv, creditedOf(db, inv.id));
+  const customer = await ensureCustomer(db, config, client);
+  const metadata = { userId: client.id, coachId: inv.coach_id, invoiceId: inv.id };
+  const session = await stripeApi(config, 'POST', '/checkout/sessions', {
+    ...checkoutBase(config, { user: client, customer, kind: 'invoice', platform, metadata }),
+    mode: 'payment',
+    line_items: [{ quantity: 1, price_data: { currency: 'gbp', unit_amount: owed, product_data: { name: `Invoice ${inv.number}` } } }],
+    payment_intent_data: { metadata, description: `Invoice ${inv.number}` },
+  });
+  return session.url;
+}
+
+/** POST /api/billing/invoices/:id/checkout (the client, their own issued invoice). */
+async function clientCheckout(_req, ctx) {
+  if (ctx.user.is_demo) fail(403, DEMO_CANT_PAY);
+  if (ctx.user.role !== 'client') fail(403, 'Clients only');
+  if (!stripeOn(ctx.config)) fail(403, 'Card payments are off on this server');
+  const platform = oneOf(ctx.body.platform ?? 'web', 'platform', PLATFORMS);
+  if (platform === 'ios' && !ctx.config.stripe.iosPurchase) fail(403, 'Paying isn\'t available in the iPhone app');
+  const inv = ctx.db.prepare("SELECT * FROM invoices WHERE id=? AND client_id=? AND status IN ('issued','paid')").get(String(ctx.params.id), ctx.user.id);
+  if (!inv) fail(404, 'Not found');
+  if (outstandingOf(inv, creditedOf(ctx.db, inv.id)) <= 0) fail(409, 'Nothing is owed on this invoice');
+  return { url: await invoiceCheckout(ctx.db, ctx.config, inv, ctx.user, platform) };
+}
+
+/** GET /api/billing/invoices/:id/pay-link (coach): the link to send or paste ("Copy pay link"). */
+function payLinkRoute(_req, ctx) {
+  requireCoach(ctx);
+  if (ctx.user.is_demo) fail(403, DEMO_CANT_PAY);
+  if (!stripeOn(ctx.config)) fail(409, 'Card payments are off on this server');
+  const inv = ownInvoice(ctx, ctx.params.id);
+  if (!payLinkFor(ctx.db, ctx.config, inv)) fail(409, 'Nothing is owed on this invoice');
+  return { url: payLinkUrl(ctx.config, inv.id) };
+}
+
+/** GET /pay/i/:token (public): straight on to a fresh Checkout session, or a plain page saying why not. */
+async function payPage(_req, ctx) {
+  const page = (status, title, line) => plainPage(status, title, `<h1>${escapeHtml(title)}</h1><p>${escapeHtml(line)}</p>`);
+  const expired = () => page(410, 'Link expired', 'This payment link is no longer valid. Ask your coach for a new one.');
+  if (!stripeOn(ctx.config)) return page(404, 'Card payments are off', 'Ask your coach how to pay.');
+  const id = payTokenInvoice(ctx.config, ctx.params.token);
+  const inv = id ? ctx.db.prepare('SELECT * FROM invoices WHERE id=?').get(id) : null;
+  const client = inv ? ctx.db.prepare("SELECT * FROM users WHERE id=? AND role='client'").get(inv.client_id) : null;
+  if (!inv || !client || !['issued', 'paid'].includes(inv.status)) return expired();
+  if (client.is_demo) return page(403, DEMO_CANT_PAY, 'This invoice belongs to the demo.');
+  if (outstandingOf(inv, creditedOf(ctx.db, inv.id)) <= 0) return page(200, 'Already paid', `Invoice ${inv.number} is paid. Thank you.`);
+  try {
+    return raw(303, { location: await invoiceCheckout(ctx.db, ctx.config, inv, client, 'web'), 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' }, '');
+  } catch (e) {
+    if (e.status === 502 || e.status === 503) return page(502, 'Try again shortly', e.message);
+    throw e;
+  }
+}
+
+const unixDay = t => (Number.isFinite(t) ? londonDay(new Date(t * 1000)) : null);
+const longDay = d => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric' });
+const idOf = v => (typeof v === 'string' ? v : v?.id ?? null);
+
+/**
+ * The webhook, inside its transaction (server/payments.mjs). Synchronous:
+ * Stripe's objects were fetched before. Idempotent on the payment reference
+ * and on the ledger invoice's source_ref, beside the webhook's own event check.
+ */
+function stripeEvent(db, config, e) {
+  if (e.type === 'checkout.session.completed') cardPaymentFromCheckout(db, config, e);
+  if (e.type === 'invoice.paid') ledgerSubscriptionInvoice(db, config, e);
+}
+
+/** An invoice paid through Checkout: a card payment with the PaymentIntent as reference, and the receipt, as if recorded by hand. */
+function cardPaymentFromCheckout(db, config, { session }) {
+  const invoiceId = session?.metadata?.invoiceId;
+  if (session?.mode !== 'payment' || !invoiceId || session.payment_status !== 'paid' || !(session.amount_total > 0)) return;
+  const inv = db.prepare('SELECT * FROM invoices WHERE id=?').get(invoiceId);
+  const client = db.prepare("SELECT * FROM users WHERE id=? AND role='client'").get(inv?.client_id ?? session.metadata.userId);
+  if (!client) { console.warn(`Stripe checkout ${session.id}: invoice ${invoiceId} has no client here`); return; }
+  const reference = idOf(session.payment_intent) ?? session.id;
+  if (db.prepare("SELECT 1 FROM payments WHERE client_id=? AND method='card' AND reference=?").get(client.id, reference)) return;
+  const coachId = client.coach_id ?? inv?.coach_id;
+  if (!coachId) return;
+  // A voided invoice still had money taken: it goes on account, where the coach sees it and can refund.
+  const onInvoice = inv && ['issued', 'paid'].includes(inv.status) ? inv : null;
+  addPayment(db, config, { coachId, client, invoice: onInvoice, amount: session.amount_total, method: 'card', receivedOn: londonDay(), reference,
+    note: onInvoice ? 'Paid by card' : `Paid by card for ${inv?.number ?? 'an invoice'}`, sendReceipt: !!client.coach_id });
+}
+
+/** A paid subscription invoice: one ledger invoice, issued and paid at once, so revenue, LTV and the export include it. */
+function ledgerSubscriptionInvoice(db, config, { invoice, subscription, user }) {
+  if (!invoice || !user || !subscription || !(invoice.amount_paid > 0)) return;
+  if (db.prepare("SELECT 1 FROM invoices WHERE source='stripe' AND source_ref=?").get(invoice.id)) return;
+  if (!user.coach_id) { console.warn(`Stripe invoice ${invoice.id}: ${user.id} has no coach`); return; }
+  const lines = invoice.lines?.data ?? [];
+  const main = lines.find(l => !l.proration && l.period) ?? lines.find(l => l.period) ?? null;
+  const from = unixDay(main?.period?.start ?? invoice.period_start), to = unixDay(main?.period?.end ?? invoice.period_end);
+  const plan = planOf(db, { ...user, plan: subscription.plan });
+  const amount = invoice.amount_paid;
+  // Per session: "Per session: 10 sessions, December 2026" (sessions = what was billed ÷ the price of one).
+  const unit = isPerSession(plan) ? lines.find(l => l.price?.id === subscription.price_id)?.price?.unit_amount ?? lines.find(l => l.quantity > 0 && l.amount > 0)?.price?.unit_amount : null;
+  const sessions = unit ? Math.round((invoice.subtotal ?? amount) / unit) : null;
+  const description = sessions !== null && from
+    ? `${plan.name}: ${sessions} session${sessions === 1 ? '' : 's'}, ${monthName(monthKey(from))}`
+    : `${plan.name} membership${from && to && from !== to ? `, ${longDay(from)} – ${longDay(to)}` : ''}`;
+  const today = londonDay();
+  const now = new Date();
+  const { invoice: draft } = createDraft(db, { coachId: user.coach_id, clientId: user.id, today, source: 'stripe', sourceRef: invoice.id,
+    lines: [{ description, quantity: 1, unit_pence: amount, amount_pence: amount, kind: 'plan', ref: plan.id }] });
+  const issued = issueInvoice(db, config, draft, { today, dueOn: today, send: false, now, actingCoachId: user.coach_id });
+  const reference = idOf(invoice.payment_intent) ?? idOf(invoice.payments?.data?.[0]?.payment?.payment_intent) ?? idOf(invoice.charge) ?? invoice.id;
+  addPayment(db, config, { coachId: user.coach_id, client: user, invoice: issued, amount, method: 'card', receivedOn: today, reference, note: 'Stripe subscription', now });
+}
+
+/** The client's card subscription as the desk shows it (null if they never subscribed). */
+function subscriptionFor(db, clientId) {
+  const s = db.prepare(`SELECT * FROM stripe_subscriptions WHERE user_id=? ORDER BY status IN ('active','trialing','past_due') DESC, updated_at DESC LIMIT 1`).get(clientId);
+  return s ? { id: s.id, plan: s.plan, status: s.status, interval: s.interval, currentPeriodEnd: s.current_period_end, cancelAtPeriodEnd: !!s.cancel_at_period_end, live: LIVE.includes(s.status) } : null;
+}
+
 // MARK: - Facts, variables and hooks
 
 const ids = list => JSON.stringify(list);
@@ -1721,6 +1883,12 @@ function needs(db, coach, clients, today) {
   const out = [];
   const idsList = clients.map(c => c.id);
   if (!idsList.length) return out;
+  // A card subscription Stripe could not charge (past_due): one need until it is paid or ends.
+  for (const s of db.prepare(`SELECT * FROM stripe_subscriptions WHERE status='past_due' AND user_id ${IN} ORDER BY updated_at`).all(ids(idsList))) {
+    if (out.some(o => o.clientId === s.user_id)) continue;
+    out.push({ clientId: s.user_id, kind: 'cardFailed', text: 'Card payment failed', at: s.updated_at, rank: 6, iconKey: 'payments',
+      action: { label: 'Billing', path: `/clients/${s.user_id}/billing` } });
+  }
   for (const inv of db.prepare(`SELECT i.* FROM invoices i WHERE i.client_id ${IN} AND i.status='issued' AND i.due_on<=? ORDER BY i.due_on`).all(ids(idsList), addDays(today, -14))) {
     if (out.some(o => o.clientId === inv.client_id)) continue;
     const due = outstandingOf(inv, creditedOf(db, inv.id));
@@ -2075,6 +2243,9 @@ export const feature = {
     r.add('PATCH', '/api/billing/schedules/:id', patchSchedule);
     r.add('DELETE', '/api/billing/schedules/:id', deleteSchedule);
     r.add('GET', '/api/coach/clients/:id/billing', clientBilling);
+    r.add('POST', '/api/billing/invoices/:id/checkout', clientCheckout);
+    r.add('GET', '/api/billing/invoices/:id/pay-link', payLinkRoute);
+    r.add('GET', '/pay/i/:token', payPage, { public: true });
   },
   clocks: [
     { id: 'billing.recurring', everyMs: 15 * 60_000, run: (db, config, now) => runRecurring(db, config, now) },
@@ -2142,7 +2313,7 @@ export const feature = {
       value: variableValue((db, client) => String(db.prepare("SELECT COALESCE(SUM(sessions_total - sessions_used),0) n FROM client_packages WHERE client_id=? AND status='active'").get(client.id).n)),
     },
   },
-  needs, inbox, search, forecast, timeline, exportFor, badges, renewals, offboarding,
+  needs, inbox, search, forecast, timeline, exportFor, badges, renewals, offboarding, stripeEvent,
   demo: {
     // No demo.tables: older tests build the demo before createApp has run feature schemas, so the foundation's wipe would hit
     // missing tables. The builder creates the tables if needed and clears the demo accounts' rows itself (children first).

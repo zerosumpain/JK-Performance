@@ -19,6 +19,10 @@ export function loadConfig(env = process.env) {
     // Testing: no plan required for services, and plans are picked without payment.
     gateServices: env.GATE_SERVICES === 'true',
     payments: env.PAYMENTS === 'on',
+    // Stripe (docs/design/stripe.md): the only payment provider. Off without a key. All calls go through fetchImpl.
+    stripe: env.STRIPE_SECRET_KEY
+      ? { secretKey: env.STRIPE_SECRET_KEY.trim(), webhookSecret: env.STRIPE_WEBHOOK_SECRET?.trim() || null, iosPurchase: env.IOS_PURCHASE !== 'off', apiBase: 'https://api.stripe.com/v1' }
+      : null,
     demoCode: code('DEMO_CODE', env.DEMO_CODE),
     demoCoachCode: code('DEMO_COACH_CODE', env.DEMO_COACH_CODE),
     // One Apple key (.p8) signs push notifications and Sign in with Apple's
@@ -60,6 +64,11 @@ export function loadConfig(env = process.env) {
   for (const k of ['dailyCalls', 'dailyAudioSeconds', 'clientDailyNotes', 'clientDailyAudioSeconds']) {
     if (!Number.isFinite(config.ai[k]) || config.ai[k] < 0) throw new Error(`AI_${k.replace(/[A-Z]/g, c => `_${c}`).toUpperCase()} must be a number`);
   }
+  if (config.stripe) {
+    if (!/^(sk|rk)_(test|live)_/.test(config.stripe.secretKey)) throw new Error('STRIPE_SECRET_KEY must start sk_test_, sk_live_, rk_test_ or rk_live_');
+    if (!config.stripe.webhookSecret?.startsWith('whsec_')) throw new Error('STRIPE_WEBHOOK_SECRET (whsec_…) is required with STRIPE_SECRET_KEY');
+  }
+  if (config.payments && !config.stripe) throw new Error('PAYMENTS=on needs STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET');
   if (!config.supportEmail.includes('@')) throw new Error('SUPPORT_EMAIL is required (shown on /privacy and /support)');
   return config;
 }

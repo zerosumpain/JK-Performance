@@ -1,0 +1,6 @@
+{"plans": [
+  {"id": "none", "name": "Free", "detail": "Guides from JK", "monthlyPence": 0, "annualPence": 0, "credits": 0, "pricing": "monthly", "features": ["guides"]},
+  {"id": "elite", "name": "Elite", "detail": "The full service", "monthlyPence": 14900, "annualPence": 149000, "credits": 4, "pricing": "monthly", "featured": true, "features": ["programme", "messaging", "sessions", "guides"]},
+  {"id": "session", "name": "Per session", "detail": "Pay for the sessions you book each month", "monthlyPence": 0, "annualPence": 0, "credits": 0,
+   "pricing": "perSession", "sessionPence": 4500, "maxPerWeek": 3, "features": ["sessions", "messaging", "guides"]}
+], "features": [{"id": "sessions", "title": "Sessions", "detail": "Book sessions"}]}

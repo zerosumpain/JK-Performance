@@ -25,6 +25,21 @@ const html = (title, body) => raw(200, {
   'x-content-type-options': 'nosniff',
 }, shell(title, body));
 
+/**
+ * A short page in the same style that is never cached: the payment pages (/pay/…). `script` is one inline
+ * script (the hand-back to the app); the CSP allows nothing else.
+ */
+export const plainPage = (status, title, body, { script = null } = {}) => raw(status, {
+  'content-type': 'text/html; charset=utf-8',
+  'cache-control': 'no-store',
+  'content-security-policy': `default-src 'none'; style-src 'unsafe-inline'; img-src 'self'${script ? "; script-src 'unsafe-inline'" : ''}`,
+  'x-content-type-options': 'nosniff',
+  'x-robots-tag': 'noindex',
+  'referrer-policy': 'no-referrer',
+}, shell(title, `${body}${script ? `<script>${script}</script>` : ''}`));
+
+export const escapeHtml = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
 // The landing page carries our own fonts (/desk/fonts) and no script at all.
 const home = (_req, ctx) => raw(200, {
   'content-type': 'text/html; charset=utf-8',
@@ -40,7 +55,7 @@ const ios = c => html('iPhone', `
 <p><a class="btn" href="/#client">Back</a></p>`);
 
 const privacy = c => html('Privacy', `
-<p class="eyebrow">Last updated 21 November 2026</p><h1>Privacy</h1>
+<p class="eyebrow">Last updated 28 November 2026</p><h1>Privacy</h1>
 <p>This explains what the JK Performance app stores about you, why, who can see it, and how to get it or delete it.</p>
 <h2>Who we are</h2>
 <p>JK Performance is a coaching service. The app's data is held on a server we run in the United Kingdom, reached through Cloudflare's network. Encrypted backups are kept on a second machine we run and with our backup storage provider. Contact: <a href="mailto:${c.supportEmail}">${c.supportEmail}</a>.</p>
@@ -50,6 +65,7 @@ const privacy = c => html('Privacy', `
 <li><b>Training:</b> the plans your coach writes, the sets you log, your habits, food entries, weekly check-ins (including any pain or injury you mention), bookings and messages.</li>
 <li><b>Progress:</b> body measurements you enter and progress photos you upload.</li>
 <li><b>Apple Health (only if you connect it):</b> daily steps, sleep, resting heart rate, active energy, body weight and distance, and your workouts (type, time, duration, energy, distance and average heart rate). Wearables like WHOOP, Oura and Garmin reach us only through Apple Health.</li>
+<li><b>Payments (only if you pay by card):</b> card payments are taken by Stripe, our payment provider. We keep your Stripe customer and subscription identifiers, your plan and what you have paid; your card details go to Stripe and never reach us.</li>
 <li><b>Notifications (only if you turn them on):</b> a token from Apple that lets us send notifications to your phone. Notifications go through Apple's push service and show the sender's name and the start of a message.</li>
 </ul>
 <h2>Why, and the legal basis</h2>
@@ -57,7 +73,7 @@ const privacy = c => html('Privacy', `
 <h2>Who can see it</h2>
 <p>You and your coach, with one exception: your Apple Health data is seen by your coach only if you choose to share it (Account › Apple Health), and stops being visible to them the moment you turn sharing off. You can also disconnect Apple Health there, which deletes everything synced from it. Progress photos are private to you and your coach. If you subscribe your calendar to the app's feed, that private link shows your sessions to whoever holds it; you can stop it in the app. Other members see only your first name, initial and distance on a challenge leaderboard you choose to join. We do not sell data, show adverts, or use third-party analytics or trackers in the app. Apple Health data is never used for advertising or shared with anyone else.</p>
 <h2>How long we keep it</h2>
-<p>For as long as you have an account. When you delete your account, everything is erased from the live system immediately, and we ask Apple to end the app's Sign in with Apple link; encrypted backups age out within 90 days.</p>
+<p>For as long as you have an account. When you delete your account, everything is erased from the live system immediately, any card subscription is cancelled, and we ask Apple to end the app's Sign in with Apple link; encrypted backups age out within 90 days.</p>
 <h2>Your rights</h2>
 <p>In the app, under Account: <b>Export my data</b> downloads everything we hold about you as a file; <b>Delete account</b> erases it. You can also ask us to correct anything, or contact us about any other right under UK GDPR. You may complain to the Information Commissioner's Office (ico.org.uk).</p>`);
 

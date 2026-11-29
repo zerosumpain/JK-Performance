@@ -7,6 +7,7 @@ import { drainEvents, emitDayStarted, pruneEvents } from './events.mjs';
 import { sendDeferred } from './messages.mjs';
 import { pruneNotifications, pushDueNotifications } from './notifications.mjs';
 import { FOUNDATION_VARIABLES, RESERVED_EXACT, RESERVED_NAMESPACES, FEATURES, installFeatures, setSchemaRunner } from './registry.mjs';
+import { runSessionPlans } from './payments.mjs';
 import { deliverDue } from './reports.mjs';
 import { addColumn, tx } from './store.mjs';
 import { londonClock, londonDay } from './time.mjs';
@@ -23,9 +24,9 @@ import { londonClock, londonDay } from './time.mjs';
 
 const KEYS = new Set(['name', 'namespaces', 'exact', 'schema', 'routes', 'clocks', 'on', 'emits', 'actions', 'facts', 'variables',
   'needs', 'inbox', 'search', 'forecast', 'diary', 'timeline', 'exportFor', 'messageExtras', 'quiet', 'badges', 'meFeatures',
-  'renewals', 'offboarding', 'publicOffers', 'demo']);
+  'renewals', 'offboarding', 'publicOffers', 'stripeEvent', 'demo']);
 const HOOKS = ['schema', 'routes', 'needs', 'inbox', 'search', 'forecast', 'diary', 'timeline', 'exportFor', 'messageExtras', 'quiet', 'badges',
-  'meFeatures', 'renewals', 'offboarding', 'publicOffers'];
+  'meFeatures', 'renewals', 'offboarding', 'publicOffers', 'stripeEvent'];
 const FILE = /^[a-z0-9-]+\.mjs$/;
 const NAMESPACE = /^[a-z][a-zA-Z0-9]*$/;
 const ID = /^[a-z][a-zA-Z0-9]*\.[a-zA-Z0-9.]+$/;
@@ -58,6 +59,8 @@ export function validateFeatures(list) {
     names.add(name);
     for (const key of Object.keys(f)) if (!KEYS.has(key)) bad(name, `unknown key "${key}"`);
     for (const key of HOOKS) if (f[key] !== undefined && typeof f[key] !== 'function') bad(name, `${key} must be a function`);
+    // payments.mjs calls it inside the webhook's transaction, where nothing may be awaited.
+    if (isAsync(f.stripeEvent)) bad(name, 'stripeEvent must be a synchronous function');
     const namespaces = f.namespaces ?? [];
     const exact = f.exact ?? [];
     if (!Array.isArray(namespaces) || namespaces.some(n => !NAMESPACE.test(n))) bad(name, 'namespaces must be a list of lower-case words');
@@ -161,6 +164,8 @@ function foundationClocks(config) {
     { id: 'core.dayStarted', everyMs: 60_000, run: (db, cfg, now) => emitDayStarted(db, now) },
     { id: 'core.deferred', everyMs: 60_000, run: (db, cfg, now) => sendDeferred(db, cfg, now) },
     { id: 'core.urgentPush', everyMs: 60_000, run: (db, cfg, now) => pushDueNotifications(db, cfg, now) },
+    // Per session plans: pending schedules, switches due on the 1st, and next month's quantity on a month's last day (payments.mjs).
+    { id: 'core.sessionPlans', everyMs: 10 * 60_000, run: (db, cfg, now) => runSessionPlans(db, cfg, now) },
     { id: 'core.prune', everyMs: 24 * 3_600_000, run: (db, cfg, now) => ({ events: pruneEvents(db, now), notifications: pruneNotifications(db, now) }) },
   ];
   if (config.demoCode || config.demoCoachCode) {

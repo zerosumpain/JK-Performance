@@ -35,6 +35,11 @@ targets:
         UIRequiresFullScreen: true
         # The API origin (docs/API.md). APIClient reads it at launch.
         JKAPIBaseURL: 'https://jk.strangeramblings.com'
+        # The server's payment done/cancelled pages send jkperformance://billing?status=…
+        # back to the app (docs/design/stripe.md, Apps).
+        CFBundleURLTypes:
+          - CFBundleURLName: com.jkperformance.app
+            CFBundleURLSchemes: [jkperformance]
         NSHealthShareUsageDescription: 'JK Performance reads your steps, sleep, heart rate, active energy, weight, distance and workouts so your habits, progress and challenges fill in automatically and, if you choose to share, your coach can see your activity and recovery.'
         NSMicrophoneUsageDescription: 'JK Performance uses the microphone to record voice notes for your coach and letters.'
         NSCameraUsageDescription: 'JK Performance films the form-check clips you choose to send to your coach.'

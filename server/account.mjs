@@ -5,11 +5,13 @@ import { credits } from './bookings.mjs';
 import { emit } from './events.mjs';
 import { fail, num, oneOf, raw, str } from './http.mjs';
 import { hooks } from './registry.mjs';
-import { PLAN_IDS, planOf } from './plans.mjs';
+import { PLAN_IDS, isPerSession, planOf } from './plans.mjs';
+import { nextMonthFirst, parseDaysText, parseSchedule, saveSchedule, sessionPlanOut } from './sessionplan.mjs';
 import { erasePhotos } from './progress.mjs';
 import { eraseMedia, mediaForExport } from './media.mjs';
 import { coachSettings, featuresOf, preferencesOf, replyLineFor } from './settings.mjs';
 import { createDraftGoal, hash, nowIso, tx } from './store.mjs';
+import { cancelForDeletion, currentSubscription, renewsOnOf, subscriptionOut } from './stripe.mjs';
 import { londonDay, monthBounds } from './time.mjs';
 
 /** The client's coach as the apps show them: portrait and signature (media ids, with fetch paths) and the reply lines. */
@@ -27,10 +29,18 @@ function coachOut(db, client, coach) {
 export function meOut(db, user) {
   const coach = user.coach_id ? db.prepare('SELECT id, name FROM users WHERE id=?').get(user.coach_id) : null;
   const plan = user.role === 'client' ? planOf(db, user) : null;
+  // Subscribed through Stripe: renewsOn is the end of the paid period (docs/design/stripe.md).
+  const sub = user.role === 'client' ? currentSubscription(db, user.id) : null;
   return {
     id: user.id, name: user.name, email: user.email, role: user.role, isDemo: !!user.is_demo, createdAt: user.created_at,
     membership: user.role === 'client'
-      ? { plan: plan.id, planName: plan.name, since: user.plan_since, renewsOn: plan.id === 'none' ? null : monthBounds(londonDay()).next, ...credits(db, user) }
+      ? {
+        plan: plan.id, planName: plan.name, since: user.plan_since,
+        renewsOn: plan.id === 'none' ? null : renewsOnOf(sub) ?? monthBounds(londonDay()).next,
+        ...credits(db, user), subscription: subscriptionOut(sub),
+        // Per session (docs/design/stripe.md): the schedule, this and next month, a pending change; and a plan switch due on the 1st.
+        sessionPlan: sessionPlanOut(db, user), switch: switchOut(db, user),
+      }
       : null,
     coach: coach ? coachOut(db, user, coach) : null,
     // What the app may show: plan features, the coach's toggles, and whether macro targets are set (see settings.mjs).
@@ -43,6 +53,15 @@ export function meOut(db, user) {
     onboarded: user.role !== 'client' || !!user.onboarded_at,
     profile: user.role === 'client' ? profileOf(user) : null,
   };
+}
+
+/** Me's `membership.switch`: a flat ↔ Per session change waiting for the 1st (payments.mjs), or null. */
+function switchOut(db, user) {
+  const s = db.prepare('SELECT * FROM plan_switches WHERE user_id=?').get(user.id);
+  if (!s) return null;
+  const days = parseDaysText(s.days);
+  return { plan: s.to_plan, planName: planOf(db, { ...user, plan: s.to_plan }).name, interval: s.interval, from: s.starts_on,
+    ...(s.days ? { perWeek: days.length, days } : {}) };
 }
 
 // MARK: - First-run questions
@@ -186,6 +205,8 @@ async function deleteMe(_req, ctx) {
   if (u.role === 'coach' && ctx.db.prepare('SELECT 1 FROM users WHERE coach_id=? LIMIT 1').get(u.id)) {
     fail(409, 'A coach with clients cannot delete their account here; contact support');
   }
+  // A live card subscription is cancelled first, so nothing is charged after the account goes (best effort, like Apple below).
+  const subscriptionCancelled = await cancelForDeletion(ctx.db, ctx.config, u);
   erasePhotos(ctx.db, ctx.config, u.id);
   eraseMedia(ctx.db, ctx.config, u.id);
   tx(ctx.db, () => {
@@ -194,7 +215,7 @@ async function deleteMe(_req, ctx) {
   });
   // The account is gone either way; Apple is told so the app no longer shows as signed in with Apple.
   const appleRevoked = await revokeApple(ctx.config, u.apple_refresh, u.apple_refresh_client || undefined);
-  return { ok: true, appleRevoked };
+  return { ok: true, appleRevoked, subscriptionCancelled };
 }
 
 /** Everything stored about the caller, as one JSON file (UK GDPR subject access / portability). */
@@ -223,6 +244,10 @@ function exportMe(_req, ctx) {
     classes: all('SELECT b.title, b.start, b.end FROM class_attendees a JOIN bookings b ON b.id=a.booking_id WHERE a.user_id=?', user.id),
     measurements: all('SELECT date, kind, value FROM measurements WHERE user_id=? ORDER BY date', user.id),
     photos: all('SELECT id, date, bytes FROM photos WHERE user_id=?', user.id).map(p => ({ ...p, note: 'Download each from /api/photos/<id> while signed in' })),
+    payments: {
+      stripeCustomer: !!user.stripe_customer_id,
+      subscriptions: all('SELECT plan, interval, status, current_period_end, cancel_at_period_end, created_at, updated_at FROM stripe_subscriptions WHERE user_id=? ORDER BY created_at', user.id),
+    },
     healthSharing: { sharedWithCoach: !!user.health_share, since: user.health_share_at },
     healthSamples: all('SELECT kind, date, start, end, value FROM health_samples WHERE user_id=? ORDER BY start', user.id),
     healthActivities: all('SELECT type, date, start, end, minutes, kcal, distance_km, avg_hr, source FROM health_activities WHERE user_id=? ORDER BY start', user.id),
@@ -256,11 +281,18 @@ function featureExports(db, user) {
   return out;
 }
 
-/** Testing only: pick a plan with no payment. Refused once real payments are on. */
+/** Testing only: pick a plan with no payment. Refused once real payments are on (then it is Stripe, payments.mjs). */
 function setMembership(_req, ctx) {
-  if (ctx.config.payments) fail(403, 'Choose a plan through the App Store');
+  if (ctx.config.payments) fail(403, 'Plans are paid for by card: subscribe in Membership');
   if (ctx.user.role !== 'client') fail(403, 'Clients only');
   const plan = oneOf(ctx.body.plan, 'plan', PLAN_IDS);
+  const target = planOf(ctx.db, { ...ctx.user, plan });
+  // Per session takes the schedule; on it already, a new schedule applies from the 1st of next month.
+  const schedule = isPerSession(target) ? parseSchedule(ctx.body.perWeek, ctx.body.days, target.maxPerWeek) : null;
+  if (schedule) {
+    const already = isPerSession(planOf(ctx.db, ctx.user));
+    tx(ctx.db, () => saveSchedule(ctx.db, ctx.user.id, already ? { days: schedule.days, pendingFrom: nextMonthFirst(londonDay()) } : { days: schedule.days, startedOn: londonDay() }));
+  }
   if (plan !== ctx.user.plan) {
     tx(ctx.db, () => {
       recordPlan(ctx.db, ctx.user.id, plan);

@@ -156,7 +156,9 @@ private fun PlanSettingsCard(p: Plan, members: Int?, destination: @Composable ()
             Glyph(IconKey.chevron, JKType.caption, JKColors.textTertiary)
         }
         Text(p.detail, style = JKType.caption, color = JKColors.textTertiary)
-        if (!p.isFree) {
+        if (p.isPerSession) {
+            PriceLabel(p.sessionPence ?: 0, period = "session")
+        } else if (!p.isFree) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 PriceLabel(p.monthlyPence)
                 AnnualPriceLine(p.monthlyPence, p.annualPence)
@@ -164,6 +166,7 @@ private fun PlanSettingsCard(p: Plan, members: Int?, destination: @Composable ()
         }
         val facts = buildList {
             if (p.isFree) add("Always free")
+            if (p.isPerSession) add("Up to ${p.maxPerWeek ?: 3} a week, billed monthly")
             if (p.credits > 0) add(if (p.credits == 1) "1 session a month" else "${p.credits} sessions a month")
             add(if (p.featureIds.size == 1) "1 feature" else "${p.featureIds.size} features")
             if (members != null) add(if (members == 1) "1 member" else "$members members")
@@ -192,21 +195,27 @@ fun PlanEditorView(plan: Plan, catalogue: List<Feature>, onSaved: (PlansResponse
     val nav = LocalNav.current
     val scope = rememberCoroutineScope()
     val free = plan.isFree
+    val perSession = plan.isPerSession
     var name by remember { mutableStateOf(plan.name) }
     var detail by remember { mutableStateOf(plan.detail) }
     var pitch by remember { mutableStateOf(plan.pitch.orEmpty()) }
     var monthly by remember { mutableStateOf(poundsText(plan.monthlyPence)) }
     var annual by remember { mutableStateOf(poundsText(plan.annualPence)) }
     var credits by remember { mutableIntStateOf(plan.credits) }
+    var sessionPrice by remember { mutableStateOf(poundsText(plan.sessionPence ?: 4500)) }
+    var maxPerWeek by remember { mutableIntStateOf((plan.maxPerWeek ?: 3).coerceIn(1, 5)) }
     var featured by remember { mutableStateOf(plan.isFeatured) }
     var features by remember { mutableStateOf(plan.featureIds.toSet()) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    val monthlyPence = if (free) 0 else penceOf(monthly)
-    val annualPence = if (free) 0 else penceOf(annual)
+    val monthlyPence = if (free || perSession) 0 else penceOf(monthly)
+    val annualPence = if (free || perSession) 0 else penceOf(annual)
+    val sessionPence = if (perSession) penceOf(sessionPrice) else null
     val problem = when {
         name.isBlank() -> "Give the plan a name."
+        perSession && (sessionPence == null || sessionPence !in 100..50_000) -> "A session costs between £1 and £500."
+        perSession && "sessions" !in features -> "Per session needs the 1:1 sessions feature."
         monthlyPence == null -> "The monthly price isn't a number."
         annualPence == null -> "The annual price isn't a number."
         features.isEmpty() -> "A plan needs at least one feature."
@@ -221,9 +230,11 @@ fun PlanEditorView(plan: Plan, catalogue: List<Feature>, onSaved: (PlansResponse
             pitch = pitch.trim(),
             monthlyPence = monthlyPence ?: 0,
             annualPence = annualPence ?: 0,
-            credits = if (free) 0 else credits,
+            credits = if (free || perSession) 0 else credits,
             featured = !free && featured,
             features = catalogue.map { it.id }.filter { it in features },
+            sessionPence = sessionPence,
+            maxPerWeek = if (perSession) maxPerWeek else null,
         )
         scope.launch {
             saving = true
@@ -255,6 +266,30 @@ fun PlanEditorView(plan: Plan, catalogue: List<Feature>, onSaved: (PlansResponse
 
             if (free) {
                 Text("The free plan is always free.", style = JKType.caption, color = JKColors.textSecondary)
+            } else if (perSession) {
+                Label("Price")
+                Column(Modifier.jkSurface(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    JKField("Per session (£)", sessionPrice, { sessionPrice = it }, prompt = "45", keyboard = KeyboardType.Decimal)
+                    CoachStepper(
+                        label = if (maxPerWeek == 1) "Up to 1 session a week" else "Up to $maxPerWeek sessions a week",
+                        value = maxPerWeek, range = 1..5, onValueChange = { maxPerWeek = it },
+                    )
+                    Text(
+                        "Clients pick their weekdays and pay on the 1st for the sessions that month; credits follow their schedule.",
+                        style = JKType.caption, color = JKColors.textTertiary,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Most popular", style = JKType.callout, color = JKColors.text)
+                            Text("One plan at a time wears the badge", style = JKType.caption, color = JKColors.textTertiary)
+                        }
+                        CoachSwitch(featured) { featured = it }
+                    }
+                }
+                Text(
+                    "Existing subscribers keep the price they joined on; new prices apply to new subscriptions.",
+                    style = JKType.caption, color = JKColors.textTertiary,
+                )
             } else {
                 Label("Price")
                 Column(Modifier.jkSurface(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -283,8 +318,7 @@ fun PlanEditorView(plan: Plan, catalogue: List<Feature>, onSaved: (PlansResponse
                     }
                 }
                 Text(
-                    "Clients see the new price straight away. Nobody is charged while payments are off; " +
-                        "once App Store billing is on, change the price in App Store Connect too.",
+                    "Existing subscribers keep the price they joined on; new prices apply to new subscriptions.",
                     style = JKType.caption, color = JKColors.textTertiary,
                 )
             }

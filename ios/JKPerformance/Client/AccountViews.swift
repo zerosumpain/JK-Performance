@@ -701,27 +701,65 @@ struct ActivityRow: View {
 
 // MARK: - Membership
 
-/// Plan picker from /api/plans. Testing only: choosing a plan POSTs
-/// /api/me/membership and takes no payment (real billing will need StoreKit).
+/// Plans from /api/plans, paid for through Stripe (docs/design/stripe.md,
+/// Apps). GET /api/payments decides the screen: payments off keeps the
+/// testing picker (POST /api/me/membership, no charge); otherwise Subscribe
+/// opens Stripe Checkout in an in-app browser, and a live subscription can
+/// switch plan, cancel, resume or open the Customer Portal. With purchasing
+/// hidden on iOS only the current plan and "Manage billing" remain.
+///
+/// The Per session plan (stripe.md, Per-session plan) adds a schedule step:
+/// sessions a week and which weekdays, with a live quote. Changing the
+/// schedule, or switching between it and a monthly plan, starts on the 1st.
 struct MembershipView: View {
-    enum Billing: String, CaseIterable { case monthly = "Monthly", annual = "Annual" }
+    /// The plans and what payments allow, loaded together.
+    struct Ready {
+        let plans: [Plan]
+        let payments: PaymentsStatus
+    }
+
+    /// A Stripe page in the in-app browser.
+    struct BrowserPage: Identifiable {
+        let url: URL
+        var id: String { url.absoluteString }
+    }
 
     @Environment(AppSession.self) private var session
-    @State private var billing: Billing = .monthly
+    @State private var interval: BillingInterval = .month
+    @State private var intervalSet = false
     @State private var plans: [Plan]?
+    @State private var payments: PaymentsStatus?
     @State private var picked: String?
     @State private var error: String?
     @State private var saving = false
     @State private var saveError: String?
     @State private var touring = false
     @State private var featureNames: [String: String] = [:]
+    @State private var browser: BrowserPage?
+    /// The billing link that closed the browser, read when the sheet has gone.
+    @State private var returned: BillingReturn?
+    /// `billingSignature` when Checkout opened; the poll waits for it to change.
+    @State private var checkoutBefore: String?
+    @State private var confirming = false
+    @State private var notice: String?
+    @State private var confirmSwitch = false
+    @State private var confirmCancel = false
+    /// The Per session schedule being chosen.
+    @State private var choice = SessionChoice(perWeek: 2, days: [])
+    /// Subscribed to Per session: "Change schedule" is open.
+    @State private var editingSchedule = false
 
-    /// `preselected`: a plan chosen in the walkthrough, picked ready to switch.
+    /// `preselected`: a plan chosen in the walkthrough, picked ready to subscribe or switch.
     init(preselected: String? = nil) {
         _picked = State(initialValue: preselected)
     }
 
-    private var current: String { session.me?.membership?.plan ?? "none" }
+    private var membership: Membership? { session.me?.membership }
+    private var current: String { membership?.plan ?? "none" }
+    private var ready: Ready? {
+        guard let plans, let payments else { return nil }
+        return Ready(plans: plans, payments: payments)
+    }
 
     var body: some View {
         ScrollView {
@@ -729,74 +767,216 @@ struct MembershipView: View {
                 VStack(spacing: 6) {
                     Monogram(size: 44)
                     Text("Membership").jkText(.display)
-                    Text("Testing build: switching plans takes no payment.").font(.jkCaption).foregroundStyle(JK.textTertiary)
+                    if payments?.enabled == false {
+                        Text("Testing build: switching plans takes no payment.").font(.jkCaption).foregroundStyle(JK.textTertiary)
+                    }
                 }
                 .foregroundStyle(JK.text)
 
-                current(plans)
-
-                Segmented(options: Billing.allCases, selection: $billing) { $0.rawValue }
-
-                tourRow
-
-                Loadable(value: plans, error: error, retry: load) { list in
-                    ForEach(list) { p in
-                        planCard(p)
+                Loadable(value: ready, error: error, retry: load) { r in
+                    switch MembershipStage.of(r.payments, membership) {
+                    case .testing: testing(r.plans)
+                    case .join: join(r.plans)
+                    case .subscribed: subscribed(r.plans)
+                    case .manageOnly: manageOnly(r.plans)
+                    case .askJK: askJK(r.plans)
                     }
                 }
-
-                if let m = session.me?.membership, m.isActive {
-                    VStack(spacing: 10) {
-                        if let renews = m.renewsOn {
-                            HStack { Text("Renews"); Spacer(); Text(Fmt.dayMonth(renews)) }
-                        }
-                        if let left = m.creditsLeft, let total = m.creditsTotal {
-                            HStack { Text("Session credits"); Spacer(); Text("\(left) of \(total)") }
-                        }
-                    }
-                    .font(.jkCaption)
-                    .foregroundStyle(JK.textSecondary)
-                    .jkCard()
-                }
-
-                if let saveError { ErrorBanner(message: saveError) }
-                Button {
-                    Task { await choose() }
-                } label: {
-                    if saving {
-                        ProgressView().tint(JK.onPrimary)
-                    } else {
-                        Text(buttonTitle)
-                    }
-                }
-                .buttonStyle(PrimaryButtonStyle())
-                .disabled(saving || (picked ?? current) == current)
-                Text("No charge is made while payments are off. Billing through the App Store comes later.")
-                    .font(.jkCaption)
-                    .foregroundStyle(JK.textTertiary)
-                    .multilineTextAlignment(.center)
             }
             .padding(16)
         }
         .jkScreen()
+        .jkRefreshable {
+            await session.refreshMe()
+            await load()
+        }
         .navigationTitle("Membership")
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
         .fullScreenCover(isPresented: $touring) {
             PlanTourView(mode: .client) { chosen in picked = chosen }
         }
+        .sheet(item: $browser, onDismiss: browserClosed) { page in
+            SafariSheet(url: page.url) { browser = nil }
+                .ignoresSafeArea()
+        }
+        .onChange(of: BillingLinks.shared.arrival) { _, arrival in
+            guard let arrival else { return }
+            if browser != nil {
+                // The done page sent us back: close the browser; browserClosed picks it up.
+                returned = arrival.status
+                browser = nil
+            } else if arrival.status == .success, let before = checkoutBefore {
+                Task { await confirmPayment(since: before) }
+            }
+        }
+        .confirmationDialog(switchTitle, isPresented: $confirmSwitch, titleVisibility: .visible) {
+            Button("Switch plan") { Task { await switchPlan() } }
+            Button("Not now", role: .cancel) {}
+        } message: {
+            Text(switchMessage)
+        }
+        .confirmationDialog("Cancel your membership?", isPresented: $confirmCancel, titleVisibility: .visible) {
+            Button("Cancel membership", role: .destructive) { Task { await cancel() } }
+            Button("Keep membership", role: .cancel) {}
+        } message: {
+            Text(cancelMessage)
+        }
     }
 
+    // MARK: States
+
+    /// 2. Payments off: the testing picker, as before; Per session carries its schedule.
+    @ViewBuilder
+    private func testing(_ plans: [Plan]) -> some View {
+        current(plans)
+        Segmented(options: BillingInterval.allCases, selection: $interval) { $0.label }
+        tourRow
+        ForEach(plans) { p in planCard(p) }
+        if let p = pickedSessionPlan(plans) {
+            SessionScheduleStep(plan: p, choice: $choice, startsNow: false)
+        }
+        details
+        if let saveError { ErrorBanner(message: saveError) }
+        Button {
+            Task { await choose() }
+        } label: {
+            busyLabel(testingTitle(plans))
+        }
+        .buttonStyle(PrimaryButtonStyle())
+        .disabled(saving || !canChoose(plans))
+        footnote("No charge is made while payments are off.")
+    }
+
+    /// 3. No live subscription: choose a plan (and a schedule), then Stripe Checkout.
+    @ViewBuilder
+    private func join(_ plans: [Plan]) -> some View {
+        current(plans)
+        confirmingCard
+        Segmented(options: BillingInterval.allCases, selection: $interval) { $0.label }
+        tourRow
+        ForEach(plans.filter { !$0.isFree }) { p in planCard(p) }
+        if let p = pickedSessionPlan(plans) {
+            SessionScheduleStep(plan: p, choice: $choice)
+        }
+        details
+        messages
+        Button {
+            Task { await subscribe() }
+        } label: {
+            busyLabel(subscribeTitle(plans))
+        }
+        .buttonStyle(PrimaryButtonStyle())
+        .disabled(saving || confirming || !canSubscribe(plans))
+        footnote("You pay by card through Stripe. Cancel any time from here.")
+    }
+
+    /// 4 and 5. A live subscription: renews or ends, switch, cancel or keep, billing.
+    @ViewBuilder
+    private func subscribed(_ plans: [Plan]) -> some View {
+        pastDueBanner
+        current(plans)
+        pendingSwitch(canKeep: true)
+        confirmingCard
+        details
+        if membership?.liveSubscription?.isCancelling == true {
+            messages
+            Button {
+                Task { await resume() }
+            } label: {
+                busyLabel("Keep membership")
+            }
+            .buttonStyle(PrimaryButtonStyle())
+            .disabled(saving)
+            manageBillingButton
+        } else if editingSchedule, let p = currentSessionPlan(plans) {
+            SessionScheduleStep(plan: p, choice: $choice, startsNow: false)
+            messages
+            Button {
+                Task { await saveSchedule(p) }
+            } label: {
+                busyLabel("Save schedule")
+            }
+            .buttonStyle(PrimaryButtonStyle())
+            .disabled(saving || !choice.isComplete || choice.matches(membership?.sessionPlan))
+            Button("Not now") { editingSchedule = false }
+                .buttonStyle(TextButtonStyle())
+        } else {
+            if currentSessionPlan(plans) != nil {
+                Button("Change schedule") {
+                    choice = SessionChoice(membership?.sessionPlan, limit: currentSessionPlan(plans)?.weeklyLimit ?? 3)
+                    picked = nil
+                    editingSchedule = true
+                }
+                .buttonStyle(SecondaryButtonStyle())
+            }
+            Segmented(options: BillingInterval.allCases, selection: $interval) { $0.label }
+            tourRow
+            ForEach(plans.filter { !$0.isFree }) { p in planCard(p) }
+            if let p = pickedSessionPlan(plans), currentSessionPlan(plans) == nil {
+                SessionScheduleStep(plan: p, choice: $choice, startsNow: false)
+            }
+            messages
+            Button {
+                confirmSwitch = true
+            } label: {
+                busyLabel(switchButtonTitle(plans))
+            }
+            .buttonStyle(PrimaryButtonStyle())
+            .disabled(saving || confirming || switchTarget(plans) == nil)
+            manageBillingButton
+            Button("Cancel membership") { confirmCancel = true }
+                .buttonStyle(TextButtonStyle())
+                .disabled(saving)
+        }
+    }
+
+    /// 6. Purchasing hidden on iOS, with a plan: the plan and "Manage billing" only.
+    @ViewBuilder
+    private func manageOnly(_ plans: [Plan]) -> some View {
+        pastDueBanner
+        current(plans)
+        pendingSwitch(canKeep: false)
+        details
+        messages
+        if membership?.subscription != nil { manageBillingButton }
+    }
+
+    /// 6. Purchasing hidden on iOS, no plan: no price and no link out.
+    @ViewBuilder
+    private func askJK(_ plans: [Plan]) -> some View {
+        current(plans)
+        Text("Ask JK how to join")
+            .font(.jkCallout)
+            .foregroundStyle(JK.textSecondary)
+            .multilineTextAlignment(.center)
+    }
+
+    // MARK: Parts
+
     /// Your plan, JK's rhythm for it in one quiet line, and what it includes.
+    /// On Per session: the schedule, this month and next, and a pending change.
     @ViewBuilder
     private func current(_ plans: [Plan]?) -> some View {
         VStack(alignment: .leading, spacing: JK.Space.s) {
-            Text(session.me?.membership?.displayName ?? "No plan").font(.jkHeadline).foregroundStyle(JK.text)
+            Text(membership?.displayName ?? "No plan").font(.jkHeadline).foregroundStyle(JK.text)
             Text(Self.rhythm(current)).jkText(.quoteSmall).foregroundStyle(JK.text)
             if let plan = plans?.first(where: { $0.id == current }), !plan.featureIds.isEmpty {
                 Text(plan.featureIds.compactMap { featureNames[$0] }.joined(separator: " · "))
                     .font(.jkCaption).foregroundStyle(JK.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            if let s = membership?.sessionPlan {
+                Divider().overlay(JK.hairline)
+                Text(SessionText.schedule(perWeek: s.perWeek, days: s.days))
+                    .font(.jkCallout.weight(.semibold)).foregroundStyle(JK.text)
+                ForEach([s.thisMonth, s.nextMonth].compactMap { $0 }, id: \.self) { m in
+                    Text(SessionText.month(m, pounds: Fmt.pounds))
+                        .font(.jkCaption).monospacedDigit().foregroundStyle(JK.textSecondary)
+                }
+                if let pending = s.pending {
+                    Text(SessionText.pending(pending)).font(.jkCaption).foregroundStyle(JK.text)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -809,8 +989,108 @@ struct MembershipView: View {
         case "elite": return "A weekly letter from JK, with a voice or video note"
         case "performance": return "A weekly written letter from JK"
         case "foundation": return "Messages with JK, any day"
+        case "session": return "Sessions with JK, on the days you choose"
         default: return "Guides from JK"
         }
+    }
+
+    /// "Renews 28 Dec" (or "Ends 28 Dec" when cancelling) and session credits.
+    @ViewBuilder
+    private var details: some View {
+        if let m = membership, m.isActive {
+            VStack(spacing: 10) {
+                if let line = period(m) {
+                    HStack { Text(line.label); Spacer(); Text(line.day) }
+                }
+                if let left = m.creditsLeft, let total = m.creditsTotal {
+                    HStack { Text("Session credits"); Spacer(); Text("\(left) of \(total)") }
+                }
+            }
+            .font(.jkCaption)
+            .foregroundStyle(JK.textSecondary)
+            .jkCard()
+        }
+    }
+
+    private func period(_ m: Membership) -> (label: String, day: String)? {
+        if let s = m.liveSubscription, let end = s.currentPeriodEnd {
+            return (s.isCancelling ? "Ends" : "Renews", Fmt.dayMonth(end))
+        }
+        if let renews = m.renewsOn { return ("Renews", Fmt.dayMonth(renews)) }
+        return nil
+    }
+
+    /// 5. The last card payment failed.
+    @ViewBuilder
+    private var pastDueBanner: some View {
+        if membership?.subscription?.isPastDue == true {
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Your last payment failed", systemImage: "exclamationmark.circle")
+                    .font(.jkCallout.weight(.semibold))
+                    .foregroundStyle(JK.text)
+                Text("Update your card to keep your membership.").font(.jkCaption).foregroundStyle(JK.textSecondary)
+                Button("Update card") { Task { await openPortal() } }
+                    .font(.jkCaption.weight(.semibold))
+                    .buttonStyle(SmallPillStyle())
+                    .disabled(saving)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .jkCard()
+        }
+    }
+
+    /// A monthly plan <-> Per session switch waiting for the 1st, and calling it off.
+    @ViewBuilder
+    private func pendingSwitch(canKeep: Bool) -> some View {
+        if let s = membership?.`switch` {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(SessionText.switchLine(s)).font(.jkCallout.weight(.semibold)).foregroundStyle(JK.text)
+                Text("Until then you stay on \(membership?.displayName ?? "your plan").")
+                    .font(.jkCaption).foregroundStyle(JK.textSecondary)
+                if canKeep {
+                    Button("Keep current plan") { Task { await keepCurrentPlan() } }
+                        .font(.jkCaption.weight(.semibold))
+                        .buttonStyle(SmallPillStyle())
+                        .disabled(saving)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .jkCard()
+        }
+    }
+
+    @ViewBuilder
+    private var confirmingCard: some View {
+        if confirming { LoadingCard(text: "Confirming your payment…") }
+    }
+
+    @ViewBuilder
+    private var messages: some View {
+        if let notice { ErrorBanner(message: notice) }
+        if let saveError { ErrorBanner(message: saveError) }
+    }
+
+    private var manageBillingButton: some View {
+        Button("Manage billing") { Task { await openPortal() } }
+            .buttonStyle(SecondaryButtonStyle())
+            .disabled(saving)
+    }
+
+    private func busyLabel(_ title: String) -> some View {
+        ZStack {
+            if saving {
+                ProgressView().tint(JK.onPrimary)
+            } else {
+                Text(title)
+            }
+        }
+    }
+
+    private func footnote(_ text: String) -> some View {
+        Text(text)
+            .font(.jkCaption)
+            .foregroundStyle(JK.textTertiary)
+            .multilineTextAlignment(.center)
     }
 
     private var tourRow: some View {
@@ -831,16 +1111,16 @@ struct MembershipView: View {
         .buttonStyle(.plain)
     }
 
-    private var buttonTitle: String {
-        let target = picked ?? current
-        if target == current { return "Current plan" }
-        let name = plans?.first { $0.id == target }?.name ?? Fmt.planName(target)
-        return "Switch to \(name) (test, no charge)"
-    }
+    /// Per session under Annual: greyed, "Monthly only", not pickable.
+    private func monthlyOnly(_ p: Plan) -> Bool { p.isPerSession && interval == .year }
 
     private func planCard(_ p: Plan) -> some View {
-        let selected = (picked ?? current) == p.id
+        let unavailable = monthlyOnly(p)
+        let selected = !unavailable && (picked ?? current) == p.id
         return Button {
+            if p.isPerSession && picked != p.id && p.id != current {
+                choice = SessionChoice(membership?.sessionPlan, limit: p.weeklyLimit)
+            }
             picked = p.id
         } label: {
             HStack(alignment: .top) {
@@ -857,16 +1137,20 @@ struct MembershipView: View {
                         }
                     }
                     Text(p.detail).font(.jkCaption).foregroundStyle(JK.textTertiary).multilineTextAlignment(.leading)
-                    if p.credits > 0 {
+                    if p.isPerSession {
+                        Text("1 to \(p.weeklyLimit) a week, on the days you choose").font(.jkCaption).foregroundStyle(JK.textTertiary)
+                    } else if p.credits > 0 {
                         Text("\(p.credits) session credits / month").font(.jkCaption).foregroundStyle(JK.textTertiary)
                     }
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 0) {
-                    let pence = billing == .monthly ? p.monthlyPence : p.annualPence
+                    let pence = planPence(p)
                     Text(pence == 0 ? "Free" : Fmt.pounds(pence)).font(.jkHeadline.weight(.semibold))
-                    if pence > 0 {
-                        Text(billing == .monthly ? "/ month" : "/ year").font(.jkCaption).foregroundStyle(JK.textTertiary)
+                    if unavailable {
+                        Text("Monthly only").font(.jkCaption).foregroundStyle(JK.textTertiary)
+                    } else if pence > 0 {
+                        Text(p.isPerSession ? "/ session" : interval.per).font(.jkCaption).foregroundStyle(JK.textTertiary)
                     }
                 }
             }
@@ -875,32 +1159,307 @@ struct MembershipView: View {
             .background(JK.surface, in: RoundedRectangle(cornerRadius: JK.corner, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: JK.corner, style: .continuous)
                 .stroke(selected ? JK.text : JK.hairline, lineWidth: selected ? 1.5 : 1))
+            .opacity(unavailable ? 0.45 : 1)
         }
         .buttonStyle(.plain)
+        .disabled(unavailable)
     }
+
+    // MARK: Plans and titles
+
+    private func planPence(_ p: Plan) -> Int { p.isPerSession ? (p.sessionPence ?? 0) : interval.pence(p) }
+
+    private func name(_ id: String, _ plans: [Plan]?) -> String {
+        plans?.first { $0.id == id }?.name ?? Fmt.planName(id)
+    }
+
+    /// "£99 / month", "£45 / session".
+    private func price(_ p: Plan) -> String {
+        "\(Fmt.pounds(planPence(p))) \(p.isPerSession ? "/ session" : interval.per)"
+    }
+
+    /// The Per session plan, when it is the one picked (and Monthly is showing).
+    private func pickedSessionPlan(_ plans: [Plan]) -> Plan? {
+        guard let p = plans.first(where: { $0.id == (picked ?? current) }), p.isPerSession, !monthlyOnly(p) else { return nil }
+        return p
+    }
+
+    /// The Per session plan, when the client is on it.
+    private func currentSessionPlan(_ plans: [Plan]) -> Plan? {
+        guard let p = plans.first(where: { $0.id == current }), p.isPerSession || membership?.sessionPlan != nil else { return nil }
+        return p
+    }
+
+    private func testingTitle(_ plans: [Plan]) -> String {
+        let target = picked ?? current
+        if target == current {
+            return pickedSessionPlan(plans) != nil && canChoose(plans) ? "Save schedule (test, no charge)" : "Current plan"
+        }
+        return "Switch to \(name(target, plans)) (test, no charge)"
+    }
+
+    /// Payments off: another plan, or a new schedule on Per session.
+    private func canChoose(_ plans: [Plan]) -> Bool {
+        let target = picked ?? current
+        if pickedSessionPlan(plans) != nil {
+            return choice.isComplete && (target != current || !choice.matches(membership?.sessionPlan))
+        }
+        if let p = plans.first(where: { $0.id == target }), monthlyOnly(p) { return false }
+        return target != current
+    }
+
+    /// The paid plan picked to subscribe to.
+    private func pickedPaid(in plans: [Plan]) -> Plan? {
+        guard let picked else { return nil }
+        return plans.first { $0.id == picked && !$0.isFree && !monthlyOnly($0) }
+    }
+
+    private func canSubscribe(_ plans: [Plan]) -> Bool {
+        guard let p = pickedPaid(in: plans) else { return false }
+        return !p.isPerSession || choice.isComplete
+    }
+
+    private func subscribeTitle(_ plans: [Plan]) -> String {
+        guard let p = pickedPaid(in: plans) else { return "Choose a plan" }
+        if p.isPerSession && !choice.isComplete { return "Choose your days" }
+        return "Subscribe — \(price(p))"
+    }
+
+    /// The plan to switch to: another monthly plan or interval, or between a
+    /// monthly plan and Per session (with a full schedule). A new schedule on
+    /// Per session is "Change schedule", not a switch.
+    private func switchTarget(_ plans: [Plan]) -> Plan? {
+        guard let sub = membership?.liveSubscription else { return nil }
+        let target = picked ?? current
+        guard let p = plans.first(where: { $0.id == target && !$0.isFree }), !monthlyOnly(p) else { return nil }
+        if p.isPerSession {
+            return target != current && choice.isComplete ? p : nil
+        }
+        return target != current || interval.rawValue != sub.interval ? p : nil
+    }
+
+    /// A switch between a monthly plan and Per session: it starts on the 1st.
+    private func crosses(_ p: Plan) -> Bool {
+        let onSession = membership?.sessionPlan != nil || plans?.first { $0.id == current }?.isPerSession == true
+        return p.isPerSession != onSession
+    }
+
+    private func switchButtonTitle(_ plans: [Plan]) -> String {
+        if switchTarget(plans) != nil { return switchTitle }
+        if pickedSessionPlan(plans) != nil, currentSessionPlan(plans) == nil { return "Choose your days" }
+        return "Current plan"
+    }
+
+    /// "Switch to Elite — £149 / month".
+    private var switchTitle: String {
+        guard let plans, let p = switchTarget(plans) else { return "Switch plan" }
+        return "Switch to \(p.name) — \(price(p))"
+    }
+
+    private var switchMessage: String {
+        if let plans, let p = switchTarget(plans), crosses(p) {
+            return "Your switch starts on \(SessionText.dayMonth(SessionText.firstOfNextMonth()))."
+        }
+        return "You pay or are credited the difference for the rest of this billing period."
+    }
+
+    private var cancelMessage: String {
+        let plan = membership?.displayName ?? "your plan"
+        if let end = membership?.liveSubscription?.currentPeriodEnd {
+            return "You keep \(plan) until \(Fmt.dayMonth(end)). No more payments are taken."
+        }
+        return "You keep \(plan) until the end of this billing period. No more payments are taken."
+    }
+
+    // MARK: Actions
 
     private func load() async {
         do {
+            async let paymentsReply = PaymentsStatus.load()
             let reply: PlansResponse = try await APIClient.shared.get("/api/plans")
+            let status = try await paymentsReply
             plans = reply.plans
             featureNames = Dictionary((reply.features ?? []).map { ($0.id, $0.title) }, uniquingKeysWith: { a, _ in a })
+            payments = status
             error = nil
+            if !intervalSet {
+                intervalSet = true
+                if let live = membership?.liveSubscription, let i = BillingInterval(rawValue: live.interval) { interval = i }
+                let limit = reply.plans.first { $0.isPerSession }?.weeklyLimit ?? 3
+                choice = SessionChoice(membership?.sessionPlan, limit: limit)
+            }
         } catch {
             if !error.isCancellation { self.error = error.readable }
         }
     }
 
+    /// Payments off: the free testing switch, with the schedule for Per session.
     private func choose() async {
-        guard let target = picked, target != current else { return }
+        guard let plans, canChoose(plans) else { return }
+        let target = picked ?? current
+        let perSession = pickedSessionPlan(plans) != nil
         saving = true
         defer { saving = false }
         do {
-            let fresh: Me = try await APIClient.shared.send("POST", "/api/me/membership", body: ["plan": target])
+            let input = MembershipInput(plan: target, perWeek: perSession ? choice.perWeek : nil,
+                                        days: perSession ? choice.days : nil)
+            let fresh: Me = try await APIClient.shared.send("POST", "/api/me/membership", body: input)
             session.update(fresh)
             picked = nil
             saveError = nil
         } catch {
             saveError = error.readable
         }
+    }
+
+    private func subscribe() async {
+        guard let plans, let plan = pickedPaid(in: plans), canSubscribe(plans) else { return }
+        await checkout(plan)
+    }
+
+    /// POST /api/me/checkout, then Stripe Checkout in the in-app browser.
+    private func checkout(_ plan: Plan) async {
+        saving = true
+        defer { saving = false }
+        do {
+            let input = plan.isPerSession
+                ? CheckoutInput(plan: plan.id, interval: .month, perWeek: choice.perWeek, days: choice.days)
+                : CheckoutInput(plan: plan.id, interval: interval)
+            let link: PaymentLink = try await APIClient.shared.send("POST", "/api/me/checkout", body: input)
+            guard let url = link.httpsURL else {
+                saveError = "The payment page couldn't be opened. Try again."
+                return
+            }
+            saveError = nil
+            notice = nil
+            checkoutBefore = membership?.billingSignature ?? ""
+            browser = BrowserPage(url: url)
+        } catch {
+            saveError = error.readable
+            // 409: already subscribed (another device). Show the subscribed screen.
+            if (error as? APIError)?.status == 409 { await session.refreshMe() }
+        }
+    }
+
+    /// POST /api/me/billing-portal: card, receipts and cancelling at Stripe.
+    private func openPortal() async {
+        saving = true
+        defer { saving = false }
+        do {
+            let link: PaymentLink = try await APIClient.shared.send(
+                "POST", "/api/me/billing-portal", body: PlatformInput())
+            guard let url = link.httpsURL else {
+                saveError = "The billing page couldn't be opened. Try again."
+                return
+            }
+            saveError = nil
+            browser = BrowserPage(url: url)
+        } catch {
+            saveError = error.readable
+        }
+    }
+
+    /// The browser has gone: back from Checkout (poll until the plan changes),
+    /// cancelled, or closed by hand (refresh once).
+    private func browserClosed() {
+        let status = returned
+        returned = nil
+        Task {
+            if status == .success, let before = checkoutBefore {
+                await confirmPayment(since: before)
+            } else {
+                if status == .cancelled { checkoutBefore = nil }
+                await session.refreshMe()
+            }
+        }
+    }
+
+    /// The webhook sets the plan a moment after Checkout: re-read /api/me
+    /// every 2 s for up to 30 s until it changes.
+    private func confirmPayment(since before: String) async {
+        guard !confirming else { return }
+        confirming = true
+        defer {
+            confirming = false
+            checkoutBefore = nil
+        }
+        let deadline = Date().addingTimeInterval(30)
+        while true {
+            await session.refreshMe()
+            if (membership?.billingSignature ?? "") != before {
+                picked = nil
+                notice = nil
+                return
+            }
+            if Date() >= deadline {
+                notice = "Your payment is still being confirmed. Pull down to refresh in a minute."
+                return
+            }
+            try? await Task.sleep(for: .seconds(2))
+        }
+    }
+
+    /// POST /api/me/subscription (a bare Me back). A switch to or from Per
+    /// session without a saved card answers 409 `checkout_required`: then
+    /// `fallback` goes through Checkout instead.
+    @discardableResult
+    private func changeSubscription(_ input: SubscriptionInput, fallback: Plan? = nil) async -> Bool {
+        saving = true
+        do {
+            let reply: MeReply = try await APIClient.shared.send("POST", "/api/me/subscription", body: input)
+            saving = false
+            session.update(reply.me)
+            picked = nil
+            saveError = nil
+            return true
+        } catch {
+            saving = false
+            if let fallback, (error as? APIError)?.isCheckoutRequired == true {
+                saveError = nil
+                await checkout(fallback)
+            } else {
+                saveError = error.readable
+            }
+            return false
+        }
+    }
+
+    private func switchPlan() async {
+        guard let plans, let p = switchTarget(plans) else { return }
+        let input = p.isPerSession
+            ? SubscriptionInput(plan: p.id, perWeek: choice.perWeek, days: choice.days, platform: "ios")
+            : SubscriptionInput(plan: p.id, interval: interval, platform: "ios")
+        await changeSubscription(input, fallback: crosses(p) ? p : nil)
+    }
+
+    /// Calls a waiting switch off: the current plan again, with its interval or schedule.
+    private func keepCurrentPlan() async {
+        guard let sub = membership?.liveSubscription else { return }
+        if membership?.sessionPlan != nil {
+            // No schedule: the server calls the switch off and leaves the schedule (and any pending change) alone.
+            await changeSubscription(SubscriptionInput(plan: current))
+        } else {
+            await changeSubscription(SubscriptionInput(plan: current, interval: BillingInterval(rawValue: sub.interval) ?? .month))
+        }
+    }
+
+    /// A new Per session schedule, from the 1st of next month.
+    private func saveSchedule(_ p: Plan) async {
+        guard choice.isComplete else { return }
+        if await changeSubscription(SubscriptionInput(plan: p.id, perWeek: choice.perWeek, days: choice.days)) {
+            editingSchedule = false
+        }
+    }
+
+    /// Cancel at the end of the period: `plan: "none"`.
+    private func cancel() async {
+        let i = membership?.liveSubscription.flatMap { BillingInterval(rawValue: $0.interval) } ?? interval
+        await changeSubscription(SubscriptionInput(plan: "none", interval: i))
+    }
+
+    /// The same plan and interval while cancelling resumes.
+    private func resume() async {
+        guard let sub = membership?.liveSubscription, let i = BillingInterval(rawValue: sub.interval) else { return }
+        await changeSubscription(SubscriptionInput(plan: current, interval: i))
     }
 }

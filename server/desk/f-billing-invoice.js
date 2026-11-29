@@ -8,7 +8,7 @@
  */
 import { addDays, api, busy, button, confirmBox, errorLine, field, fill, firstName, fmtDay, fmtRelative, go, h, hashQuery, icon, link, route, setCrumbs, sheet, todayLondon, toast } from './core.js';
 import { dateField, menu, pageHead, skeleton, timeline } from './ui.js';
-import { clientChip, creditNoteSheet, enc, lineEditor, methodLabel, money, previewTotals, recordPaymentSheet, statusPill, totalsPanel } from './f-billing-common.js';
+import { clientChip, copyText, creditNoteSheet, enc, lineEditor, methodLabel, money, previewTotals, recordPaymentSheet, statusPill, totalsPanel } from './f-billing-common.js';
 
 // The paper prints in the light theme, whatever the desk shows (no new colours: the light tokens).
 let themeBeforePrint = undefined;
@@ -76,6 +76,8 @@ function draw(el, d, view) {
   } else if (i.status === 'issued') {
     primary.push(h('button', { type: 'button', class: 'btn', onclick: () => remindSheet(i, again) }, icon('schedule_send', 16), 'Remind'),
       h('button', { type: 'button', class: 'btn primary', onclick: async () => { if (await recordPaymentSheet({ client: i.client, invoice: i })) again(); } }, icon('payments', 16), 'Record payment'));
+    // Card payments (Stripe): the link the invoice message carries, to paste anywhere else.
+    if (d.payByCard) more.push({ label: 'Copy pay link', icon: 'link', onclick: () => api('GET', `/api/billing/invoices/${enc(i.id)}/pay-link`).then(r => copyText(r.url, 'Pay link copied')).catch(err => toast(err.message, { error: true })) }, 'sep');
     more.push({ label: 'Credit note', icon: 'undo', onclick: async () => { if (await creditNoteSheet({ client: i.client, invoice: i })) again(); } },
       { label: 'Duplicate', icon: 'content_copy', onclick: duplicate }, { label: 'Print or save PDF', icon: 'print', kbd: '⌘P', onclick: () => print() },
       'sep', { label: 'Void', icon: 'block', danger: true, disabled: i.paidPence > 0, detail: i.paidPence > 0 ? 'Has payments' : null, onclick: () => voidIt() });
@@ -128,6 +130,7 @@ function draw(el, d, view) {
           state.code ? h('button', { type: 'button', class: 'btn small text', onclick: () => { codeIn.value = ''; state.code = ''; state.discountChanged = true; markDirty(); fill(codeStatus); } }, 'Remove') : null), codeStatus) : null,
         h('div', { class: 'bl-paper-pay' }, h('div', { class: 'bl-paper-kicker' }, 'How to pay'),
           h('div', null, s.paymentDetails ? `Bank transfer to ${s.paymentDetails}` : 'Bank details go here (Billing › Settings).'),
+          d.payByCard ? h('div', { class: 'small' }, 'Or by card, from the link in the invoice message.') : null,
           i.number ? h('div', { class: 'small' }, `Reference: ${i.number}`) : null),
         draft ? field('Note', h('textarea', { rows: '2', maxlength: '1000', placeholder: 'A line for the client', oninput: e => { state.note = e.target.value; markDirty(); } }, state.note))
           : i.note ? h('p', { class: 'bl-paper-note' }, i.note) : null),
@@ -142,7 +145,7 @@ function draw(el, d, view) {
       h('div', { class: 'spread' }, statusPill(i.displayStatus, { detail: i.daysOverdue ? `${i.daysOverdue} days` : null }), clientChip(i.client)),
       h('div', { class: 'bl-side-big t-num' }, money(draft ? previewTotals(state.lines, i.discountPence, s.vatRateBp).total : i.status === 'issued' ? i.outstandingPence : i.totalPence)),
       h('div', { class: 'small muted' }, draft ? 'Draft total' : i.status === 'issued' ? (i.paidPence ? `left to pay of ${money(i.totalPence)}` : `due ${fmtDay(i.dueOn)}`) : i.status === 'paid' ? `paid ${i.paidAt ? fmtRelative(i.paidAt) : ''}` : 'void'),
-      i.source !== 'manual' ? h('div', { class: 'small faint' }, { recurring: 'Raised by a recurring schedule', package: 'Raised for a package', campaign: 'Raised by a campaign enrolment', policy: 'Raised by the cancellation policy: confirm or delete' }[i.source] ?? '') : null),
+      i.source !== 'manual' ? h('div', { class: 'small faint' }, { recurring: 'Raised by a recurring schedule', package: 'Raised for a package', campaign: 'Raised by a campaign enrolment', policy: 'Raised by the cancellation policy: confirm or delete', stripe: 'Card subscription, paid through Stripe' }[i.source] ?? '') : null),
     i.status === 'issued' ? remindersCard(i, again) : null,
     d.payments.length ? h('section', { class: 'bl-side-card' }, h('h3', null, 'Payments'), h('ul', { class: 'bl-mini' }, d.payments.map(p => h('li', null,
       h('div', { class: 'grow' }, h('div', null, fmtDay(p.receivedOn)), h('div', { class: 'small muted' }, `${methodLabel(p.method)}${p.reference ? ` · ${p.reference}` : ''}`)),

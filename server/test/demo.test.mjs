@@ -57,7 +57,9 @@ test('Sam\'s Today reads like the design; the demo coach gets a portrait from a 
   const sam = db.prepare("SELECT * FROM users WHERE apple_sub='demo-client'").get();
   const t = todayFor(db, { dataDir }, sam);
   assert.equal(t.goal.title, 'Down to 75 kg by March');
-  assert.equal(t.goal.remainingLabel, '4.8 kg to go');
+  // Sam's weigh-ins carry day-seeded noise, so the 7-day average (and what is left) moves by 0.1 kg from day to day.
+  assert.ok(t.goal.remaining >= 4.5 && t.goal.remaining <= 5.2, `remaining ${t.goal.remaining}`);
+  assert.equal(t.goal.remainingLabel, `${t.goal.remaining} kg to go`);
   // Plan. Act. Review.: the board's three habits and the letter from Sunday's session.
   assert.deepEqual(t.habits.map(h => h.name), ['Protein at every meal', 'A walk after lunch', 'Lights out by eleven']);
   assert.deepEqual(t.habits.map(h => h.iconKey), ['protein', 'steps', 'sleep']);

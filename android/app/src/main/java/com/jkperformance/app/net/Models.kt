@@ -81,9 +81,116 @@ data class Membership(
     var creditsLeft: Int? = null,
     var creditsTotal: Int? = null,
     var creditsResetOn: String? = null,
+    /** The Stripe subscription behind the plan (docs/design/stripe.md); null when there is none or payments are off. */
+    var subscription: Subscription? = null,
+    /** The Per session plan's weekly schedule and what it costs; null on any other plan. */
+    var sessionPlan: SessionPlan? = null,
+    /** A monthly plan ↔ Per session switch waiting for the 1st; posting the current plan again calls it off. */
+    var switch: PlanSwitch? = null,
 ) {
     val isActive: Boolean get() = plan != "none"
     val displayName: String get() = planName ?: Fmt.planName(plan)
+}
+
+/**
+ * `membership.sessionPlan` (docs/design/stripe.md, "Per-session plan"): the
+ * client's sessions a week and weekdays, this month's and next month's
+ * charge, and a change waiting for the 1st (`nextMonth` already includes it).
+ */
+@Serializable
+data class SessionPlan(
+    var perWeek: Int,
+    /** Weekday codes: mon tue wed thu fri sat sun. */
+    var days: List<String> = emptyList(),
+    var sessionPence: Int = 0,
+    var thisMonth: MonthCharge? = null,
+    var nextMonth: MonthCharge? = null,
+    var pending: PendingSchedule? = null,
+)
+
+/** One month's sessions under a schedule, and their price. */
+@Serializable
+data class MonthCharge(
+    /** "2026-12". */
+    var month: String,
+    var sessions: Int,
+    var pence: Int,
+)
+
+/** `membership.switch`: the plan (and for Per session, the schedule) that takes over on `from`. */
+@Serializable
+data class PlanSwitch(
+    var plan: String,
+    var planName: String? = null,
+    /** "month" or "year". */
+    var interval: String = "month",
+    /** "2027-01-01". */
+    var from: String,
+    var perWeek: Int? = null,
+    var days: List<String>? = null,
+) {
+    /** "Per session · 2 a week · Tue, Thu" or "Performance, monthly". */
+    val summary: String
+        get() {
+            val name = planName ?: Fmt.planName(plan)
+            val w = perWeek
+            val d = days
+            return if (w != null && !d.isNullOrEmpty()) "$name · ${Weekdays.schedule(w, d)}"
+            else "$name, ${if (interval == "year") "annually" else "monthly"}"
+        }
+}
+
+/** A schedule change that starts on `from` (the 1st of next month). */
+@Serializable
+data class PendingSchedule(
+    var perWeek: Int,
+    var days: List<String> = emptyList(),
+    /** "2027-01-01". */
+    var from: String,
+)
+
+/** `GET /api/plans/session-quote`: what a schedule costs now and in the next three months. */
+@Serializable
+data class SessionQuote(
+    var perWeek: Int,
+    var days: List<String> = emptyList(),
+    var sessionPence: Int,
+    /** Charged at sign-up: the session days left this month, today included. */
+    var first: FirstCharge,
+    var months: List<MonthCharge> = emptyList(),
+) {
+    @Serializable
+    data class FirstCharge(var from: String, var to: String, var sessions: Int, var pence: Int)
+}
+
+/** Weekday codes as the server writes them, in calendar order, and their short names. */
+object Weekdays {
+    val codes = listOf("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
+    fun short(code: String): String = code.take(1).uppercase() + code.drop(1)
+
+    /** "Tue, Thu", in week order whatever order they were chosen in. */
+    fun list(days: List<String>): String = days.sortedBy { codes.indexOf(it) }.joinToString(", ") { short(it) }
+
+    /** "2 a week · Tue, Thu". */
+    fun schedule(perWeek: Int, days: List<String>): String = "$perWeek a week · ${list(days)}"
+}
+
+/** `membership.subscription`: the app's copy of the client's Stripe subscription. */
+@Serializable
+data class Subscription(
+    /** Stripe's status: active, trialing, past_due, canceled, unpaid, incomplete, incomplete_expired. */
+    var status: String,
+    /** "month" or "year". */
+    var interval: String = "month",
+    /** ISO instant; `membership.renewsOn` carries the same day. */
+    var currentPeriodEnd: String? = null,
+    /** Cancelled in the app or the portal: it runs to the period end, then the plan goes. */
+    var cancelAtPeriodEnd: Boolean = false,
+) {
+    /** Still paying for a plan: Membership shows switch, cancel and Manage billing. */
+    val isLive: Boolean get() = status in setOf("active", "trialing", "past_due")
+    val isPastDue: Boolean get() = status == "past_due"
 }
 
 @Serializable
@@ -150,8 +257,15 @@ data class Plan(
     /** Feature ids, in catalogue order. */
     var features: List<String>? = null,
     var updatedAt: Instant? = null,
+    /** "monthly", or "perSession" for the Per session plan (billed by the sessions in each month). */
+    var pricing: String = "monthly",
+    /** Per session only: the price of one session. */
+    var sessionPence: Int? = null,
+    /** Per session only: the most sessions a week a client may pick (1–5). */
+    var maxPerWeek: Int? = null,
 ) {
     val isFree: Boolean get() = id == "none"
+    val isPerSession: Boolean get() = pricing == "perSession"
     val isFeatured: Boolean get() = featured == true
     val featureIds: List<String> get() = features.orEmpty()
 }
@@ -182,6 +296,9 @@ data class PlanInput(
     var credits: Int,
     var featured: Boolean,
     var features: List<String>,
+    /** Per session only; left out for the other plans. */
+    var sessionPence: Int? = null,
+    var maxPerWeek: Int? = null,
 )
 
 @Serializable

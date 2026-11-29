@@ -1,0 +1,7 @@
+{"id": "u_sam", "name": "Sam Carter", "role": "client",
+ "membership": {"plan": "session", "planName": "Per session", "creditsLeft": 8, "creditsTotal": 10, "renewsOn": "2027-01-01",
+   "subscription": {"status": "active", "interval": "month", "currentPeriodEnd": "2027-01-01T00:00:00Z", "cancelAtPeriodEnd": false},
+   "sessionPlan": {"perWeek": 2, "days": ["tue", "thu"], "sessionPence": 4500,
+     "thisMonth": {"month": "2026-12", "sessions": 10, "pence": 45000},
+     "nextMonth": {"month": "2027-01", "sessions": 13, "pence": 58500},
+     "pending": {"perWeek": 3, "days": ["mon", "wed", "fri"], "from": "2027-01-01"}}}}

@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import com.jkperformance.app.net.APIClient
 import com.jkperformance.app.net.Feature
 import com.jkperformance.app.net.Plan
+import com.jkperformance.app.net.Payments
 import com.jkperformance.app.net.PlansResponse
 import com.jkperformance.app.net.isCancellation
 import com.jkperformance.app.net.readable
@@ -74,7 +75,8 @@ private fun tourPages(reply: PlansResponse): List<TourPage> {
     paid.forEachIndexed { i, plan ->
         val section = i + 1
         pages += TourPage.PlanIntro(plan, section)
-        val previous = if (i == 0) free else paid[i - 1]
+        // Per session isn't a step up from Elite: it is told against the free plan.
+        val previous = if (i == 0 || plan.isPerSession) free else paid[i - 1]
         val before = previous?.featureIds.orEmpty()
         val carried = plan.featureIds.filter { it in before }
         if (previous != null && carried.isNotEmpty()) pages += TourPage.Carried(plan, previous, carried, section)
@@ -113,6 +115,8 @@ fun PlanTourView(onChoose: ((String) -> Unit)? = null, preview: Boolean = false)
         }
     }
     LaunchedEffect(Unit) { load() }
+    // Whether "Choose" leads to the testing picker or to Subscribe; the line under the buttons follows it.
+    LaunchedEffect(Unit) { if (!preview) runCatching { Payments.load() } }
 
     Column(Modifier.fillMaxSize().background(JKColors.bg)) {
         val r = reply
@@ -274,7 +278,7 @@ fun PlanSummaryCard(plan: Plan, modifier: Modifier = Modifier, compact: Boolean 
             }
             Text(plan.detail, style = JKType.caption, color = JKColors.textTertiary)
         }
-        PriceLabel(plan.monthlyPence)
+        PlanPrice(plan)
         if (onClick != null && !compact) Glyph(IconKey.chevron, JKType.caption, JKColors.textTertiary)
     }
 }
@@ -290,8 +294,19 @@ private fun PlanIntroPage(plan: Plan) {
         Text(plan.detail, style = JKType.callout, color = JKColors.textSecondary)
     }
     Column(Modifier.jkSurface(padding = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        PriceLabel(plan.monthlyPence, big = true)
-        AnnualPriceLine(plan.monthlyPence, plan.annualPence)
+        if (plan.isPerSession) {
+            PriceLabel(plan.sessionPence ?: 0, period = "session", big = true)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Glyph(IconKey.week, JKType.callout, JKColors.textSecondary)
+                Text(
+                    "1 to ${plan.maxPerWeek ?: 3} sessions a week, on days you choose. Billed monthly for that month's sessions.",
+                    style = JKType.callout, color = JKColors.text,
+                )
+            }
+        } else {
+            PriceLabel(plan.monthlyPence, big = true)
+            AnnualPriceLine(plan.monthlyPence, plan.annualPence)
+        }
         if (plan.credits > 0) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Glyph(IconKey.week, JKType.callout, JKColors.textSecondary)
@@ -338,8 +353,12 @@ private fun ComparePage(reply: PlansResponse, choose: ((String) -> Unit)?) {
         reply.features.forEach { f ->
             CompareRow(label = f.title, cells = paid.map { p -> { CompareMark(f.id in p.featureIds, "${f.title} in ${p.name}") } })
         }
-        CompareRow(label = "Sessions a month", cells = paid.map { p -> { CompareText(if (p.credits > 0) "${p.credits}" else "–") } })
-        CompareRow(label = "Per month", cells = paid.map { p -> { CompareText(Price.label(p.monthlyPence), strong = true) } }, last = true)
+        CompareRow(label = "Sessions a month", cells = paid.map { p ->
+            { CompareText(if (p.isPerSession) "Your pick" else if (p.credits > 0) "${p.credits}" else "–") }
+        })
+        CompareRow(label = "Per month", cells = paid.map { p ->
+            { CompareText(if (p.isPerSession) "${Fmt.pounds(p.sessionPence ?: 0)}/session" else Price.label(p.monthlyPence), strong = true) }
+        }, last = true)
     }
     if (choose != null) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -347,8 +366,10 @@ private fun ComparePage(reply: PlansResponse, choose: ((String) -> Unit)?) {
                 SecondaryButton("Choose ${p.name}", onClick = { choose(p.id) })
             }
         }
-        Text("Nothing is charged while payments are off.", style = JKType.caption, color = JKColors.textTertiary,
-            textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+        if (Payments.status?.enabled == false) {
+            Text("Nothing is charged while payments are off.", style = JKType.caption, color = JKColors.textTertiary,
+                textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+        }
     }
 }
 
@@ -550,4 +571,10 @@ private fun SampleLine(values: List<Double>) {
         drawPath(path, JKColors.text, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
         drawCircle(JKColors.text, 3.5.dp.toPx(), Offset(size.width, y(values.last())))
     }
+}
+
+/** A plan's price: "£59 / month", or "£45 / session" for Per session. */
+@Composable
+private fun PlanPrice(plan: Plan) {
+    if (plan.isPerSession) PriceLabel(plan.sessionPence ?: 0, period = "session") else PriceLabel(plan.monthlyPence)
 }

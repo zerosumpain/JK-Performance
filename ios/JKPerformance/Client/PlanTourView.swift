@@ -28,6 +28,8 @@ struct PlanTourView: View {
     @State private var error: String?
     @State private var index = 0
     @State private var choosing: String?
+    /// GET /api/payments: what the compare page says about paying.
+    @State private var payments: PaymentsStatus?
 
     init(mode: Mode, initial: PlansResponse? = nil, onChoose: ((String) -> Void)? = nil) {
         self.mode = mode
@@ -68,6 +70,17 @@ struct PlanTourView: View {
         .task {
             if data == nil { await load() }
         }
+        .task {
+            if mode == .client { payments = try? await PaymentsStatus.load() }
+        }
+    }
+
+    /// Payments off: no charge. On: card through Stripe. Purchasing hidden on
+    /// iOS: nothing about paying (stripe.md, Apps, state 6).
+    static func paymentNote(_ payments: PaymentsStatus?) -> String? {
+        guard let payments else { return nil }
+        if !payments.enabled { return "No charge is made while payments are off." }
+        return payments.canPurchase ? "You pay by card through Stripe. Cancel any time." : nil
     }
 
     private func load() async {
@@ -299,7 +312,7 @@ struct PlanTourView: View {
             .foregroundStyle(JK.text)
             .accessibilityAddTraits(.isHeader)
         VStack(alignment: .leading, spacing: 8) {
-            PriceLabel(pence: plan.monthlyPence, font: .title.weight(.semibold))
+            PriceLabel(plan: plan, font: .title.weight(.semibold))
             if plan.annualPence > 0 {
                 HStack(spacing: 8) {
                     Text("or").font(.jkCaption).foregroundStyle(JK.textTertiary)
@@ -315,7 +328,13 @@ struct PlanTourView: View {
             .font(.jkBody)
             .foregroundStyle(JK.text)
             .fixedSize(horizontal: false, vertical: true)
-        if plan.credits > 0 {
+        if plan.isPerSession {
+            Label("1 to \(plan.weeklyLimit) sessions a week, on the days you choose. Billed monthly for the sessions in that month.",
+                  systemImage: "calendar")
+                .font(.jkCallout.weight(.medium))
+                .foregroundStyle(JK.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        } else if plan.credits > 0 {
             Label(plan.credits == 1 ? "1 session a month" : "\(plan.credits) sessions a month", systemImage: "calendar")
                 .font(.jkCallout.weight(.medium))
                 .foregroundStyle(JK.textSecondary)
@@ -408,8 +427,8 @@ struct PlanTourView: View {
         if mode == .preview {
             Text("Your clients choose their plan here. In this preview the buttons do nothing.")
                 .font(.jkCaption).foregroundStyle(JK.textTertiary)
-        } else {
-            Text("No charge is made while payments are off.")
+        } else if let note = Self.paymentNote(payments) {
+            Text(note)
                 .font(.jkCaption).foregroundStyle(JK.textTertiary)
         }
     }
@@ -471,9 +490,12 @@ struct TourContent {
             sections.append(TourSection(id: plan.id, title: plan.name, number: number, firstPage: pages.count))
             pages.append(.plan(plan))
             owner.append(number)
-            let before = Set(previous?.featureIds ?? [])
+            // Per session is not a step up from Elite: it builds on the free plan
+            // and the ladder of monthly plans carries on past it.
+            let base = plan.isPerSession ? free : previous
+            let before = Set(base?.featureIds ?? [])
             let carried = plan.featureIds.filter { before.contains($0) }.map { Self.feature($0, in: catalogue) }
-            if let prior = previous, !carried.isEmpty {
+            if let prior = base, !carried.isEmpty {
                 pages.append(.carried(plan: plan, previous: prior, features: carried))
                 owner.append(number)
             }
@@ -481,7 +503,7 @@ struct TourContent {
                 pages.append(.feature(plan: plan, feature: Self.feature(id, in: catalogue)))
                 owner.append(number)
             }
-            previous = plan
+            if !plan.isPerSession { previous = plan }
         }
         let compare = sections.count
         sections.append(TourSection(id: "compare", title: "Compare", number: compare, firstPage: pages.count))
@@ -548,21 +570,24 @@ struct CompareTable: View {
             GridRow {
                 rowLabel("Sessions a month")
                 ForEach(plans) { p in
-                    Text(p.credits > 0 ? "\(p.credits)" : "–")
+                    Text(p.isPerSession ? "You pick" : p.credits > 0 ? "\(p.credits)" : "–")
                         .font(.jkCaption.weight(.semibold))
                         .foregroundStyle(JK.text)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
                         .frame(maxWidth: .infinity)
-                        .accessibilityLabel(p.credits > 0 ? "\(p.name): \(p.credits) sessions a month" : "\(p.name): no sessions")
+                        .accessibilityLabel(p.isPerSession ? "\(p.name): 1 to \(p.weeklyLimit) sessions a week, you choose"
+                            : p.credits > 0 ? "\(p.name): \(p.credits) sessions a month" : "\(p.name): no sessions")
                 }
             }
             GridRow {
                 rowLabel("Price")
                 ForEach(plans) { p in
                     VStack(spacing: 0) {
-                        Text(Fmt.pounds(p.monthlyPence))
+                        Text(Fmt.pounds(p.isPerSession ? (p.sessionPence ?? 0) : p.monthlyPence))
                             .font(.jkCaption.weight(.semibold))
                             .foregroundStyle(JK.text)
-                        Text("/ month")
+                        Text(p.isPerSession ? "/ session" : "/ month")
                             .font(.jkMicro)
                             .foregroundStyle(JK.textTertiary)
                     }

@@ -37,6 +37,26 @@ export const methodLabel = m => (METHODS.find(x => x[0] === m) ?? [m, m])[1];
 export const KIND_LABEL = { plan: 'Plan', session: 'Session', package: 'Package', campaign: 'Campaign', kit: 'Kit', custom: 'Custom' };
 export const INTERVAL_LABEL = { week: 'week', fourWeeks: '4 weeks', month: 'month' };
 export const money = p => fmtMoney(p ?? 0);
+
+/** Copy text, with a fallback for the plain-http preview (no async clipboard there). */
+export async function copyText(text, done = 'Copied') {
+  try { await navigator.clipboard.writeText(text); }
+  catch {
+    const t = h('textarea', { class: 'bl-copybuf', 'aria-hidden': 'true' }, text);
+    document.body.append(t); t.select();
+    try { document.execCommand('copy'); } finally { t.remove(); }
+  }
+  toast(done);
+}
+
+/** A client's card subscription in one line: "Active · renews Sun 28 Dec", "Card failed · annual · renews …" (Stripe, docs/design/stripe.md). */
+export const SUB_STATUS = { active: ['Active', 'ok'], trialing: ['Trial', 'ok'], past_due: ['Card failed', 'urgent'], unpaid: ['Unpaid', 'urgent'], canceled: ['Ended', 'quiet'],
+  incomplete: ['Awaiting payment', 'attention'], incomplete_expired: ['Not completed', 'quiet'], paused: ['Paused', 'attention'] };
+export function subscriptionLine(s) {
+  const day = s.currentPeriodEnd ? fmtDay(new Date(s.currentPeriodEnd).toLocaleDateString('en-CA', { timeZone: 'Europe/London' })) : null;
+  const when = !s.live || !day ? null : s.cancelAtPeriodEnd ? `ends ${day}` : `renews ${day}`;
+  return [SUB_STATUS[s.status]?.[0] ?? s.status, s.interval === 'year' ? 'annual' : null, when].filter(Boolean).join(' · ');
+}
 export const enc = encodeURIComponent;
 
 /** A big serif money figure with an optional tone and caption. */

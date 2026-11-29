@@ -1,0 +1,4 @@
+{"id": "u_sam", "name": "Sam Carter", "email": "sam@example.com", "role": "client",
+ "membership": {"plan": "performance", "planName": "Performance", "since": "2026-10-28", "renewsOn": "2026-12-28",
+   "creditsLeft": 2, "creditsTotal": 2,
+   "subscription": {"status": "active", "interval": "month", "currentPeriodEnd": "2026-12-28T10:15:00.000Z", "cancelAtPeriodEnd": false}}}
