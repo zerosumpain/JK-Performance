@@ -142,7 +142,7 @@ const androidConfig = (_req, ctx) => ({ google: ctx.config.googleClientIds.lengt
 // MARK: - APK download (private link while testing)
 
 const apkDir = config => join(config.dataDir, 'android');
-function apkInfo(config) {
+export function apkInfo(config) {
   const file = join(apkDir(config), 'jk-performance.apk');
   if (!existsSync(file)) return null;
   let meta = {};
