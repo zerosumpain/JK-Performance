@@ -48,10 +48,10 @@ export const del = <T>(path: string) => request<T>('DELETE', path);
 export const messageOf = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong. Try again.');
 
 /**
- * The last good answer for a few screens, so today's workout opens in a
+ * The last good answer for a few screens, so this week's workouts open in a
  * basement. One file; wiped on sign-out.
  */
-const CACHE = 'cache.json', KEEP = 20;
+const CACHE = 'cache.json', KEEP = 60;
 type Entry = { at: number; data: unknown };
 let cache: Record<string, Entry> | null = null;
 const loadCache = () => { try { return (cache ??= JSON.parse(readFile(CACHE) ?? '{}') as Record<string, Entry>); } catch { return (cache = {}); } };

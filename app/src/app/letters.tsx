@@ -4,7 +4,7 @@ import { useLoad } from '@/lib/load';
 import { Bar, Body, Card, Loaded, Page, Row } from '@/ui/kit';
 
 export default function Letters() {
-  const list = useLoad<{ reports: { id: string; weekEnd: string; headline?: string | null; readAt: string | null }[] }>('/api/reports');
+  const list = useLoad<{ reports: { id: string; weekEnd: string; headline?: string | null; readAt: string | null }[] }>('/api/reports', { keep: true });
   return (
     <Page refreshing={list.refreshing} onRefresh={() => { void list.refresh(); }}>
       <Bar title="Notes from JK" />

@@ -14,7 +14,7 @@ type Letter = { id: string; week: string; weekEnd: string; headline?: string | n
 
 export default function LetterScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const letter = useLoad<Letter>(`/api/reports/${encodeURIComponent(id)}`);
+  const letter = useLoad<Letter>(`/api/reports/${encodeURIComponent(id)}`, { keep: true });
   useInView(useCallback(() => stopVoice, []));
   return (
     <Page>

@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState, type ReactNode } from 'react';
 import { AppState, FlatList, KeyboardAvoidingView, Linking, Platform, Text, TextInput, View } from 'react-native';
-import { get, messageOf, OfflineError, post } from '@/lib/api';
+import { cached, get, messageOf, OfflineError, post, remember } from '@/lib/api';
 import { when } from '@/lib/format';
 import { useInView } from '@/lib/in-view';
 import type { Message, Role } from '@/lib/types';
@@ -15,24 +15,27 @@ const linkName = (url: string) => (/\/plan\//.test(url) ? 'Open your plan' : /\/
 
 /** One conversation. Checks for new messages every 15 seconds while it's open. */
 export function Thread({ mine, clientId, header, onRead, top = 0, bottom = 0 }: { onRead?: () => void; mine: Role; clientId?: string; header?: ReactNode; top?: number; bottom?: number }) {
-  const [messages, setMessages] = useState<Message[] | null>(null), [error, setError] = useState<string | null>(null);
+  const [messages, setMessages] = useState<Message[] | null>(() => cached<Message[]>(`messages:${clientId ?? 'me'}`)), [error, setError] = useState<string | null>(null);
   const [text, setText] = useState(''), [sending, setSending] = useState(false);
-  const last = useRef<string | null>(null), read = useRef(onRead);
+  const last = useRef<string | null>(null), loaded = useRef(false), read = useRef(onRead);
   read.current = onRead;
   const q = clientId ? `clientId=${encodeURIComponent(clientId)}` : '';
 
-  const add = useCallback((more: Message[]) => setMessages(old => {
-    const all = new Map((old ?? []).map(m => [m.id, m]));
+  const add = useCallback((more: Message[], replace = false) => setMessages(old => {
+    const all = new Map((replace ? [] : old ?? []).map(m => [m.id, m]));
     for (const m of more) all.set(m.id, m);
     const list = [...all.values()].sort((a, b) => a.at.localeCompare(b.at));
     last.current = list.at(-1)?.at ?? null;
+    if (more.length || replace) remember(`messages:${clientId ?? 'me'}`, list.slice(-60));
     return list;
-  }), []);
+  }), [clientId]);
   const load = useCallback(async () => {
     try {
-      const after = last.current ? `after=${encodeURIComponent(last.current)}` : '';
+      const all = !loaded.current;
+      const after = !all && last.current ? `after=${encodeURIComponent(last.current)}` : '';
       const query = [q, after].filter(Boolean).join('&');
-      add((await get<{ messages: Message[] }>(`/api/messages${query ? `?${query}` : ''}`)).messages);
+      add((await get<{ messages: Message[] }>(`/api/messages${query ? `?${query}` : ''}`)).messages, all);
+      loaded.current = true;
       setError(null);
       read.current?.();
     } catch (e) { setError(messageOf(e)); }

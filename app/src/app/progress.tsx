@@ -6,17 +6,19 @@ import { dayShort, plusDays, signed } from '@/lib/format';
 import { useLoad } from '@/lib/load';
 import type { Progress as Data } from '@/lib/types';
 import { Bar, Body, Button, Card, Field, Label, Loaded, Note, Page, Row, Serif, Small, useAction } from '@/ui/kit';
+import { Status } from '@/ui/status';
 import { c, gap, type } from '@/ui/theme';
 
 const NAMES: Record<string, [string, string]> = { bodyFat: ['Body fat', '%'], waist: ['Waist', ' cm'], restingHr: ['Resting heart rate', ' bpm'] };
 
 export default function Progress() {
-  const p = useLoad<Data>('/api/progress?range=3m');
+  const p = useLoad<Data>('/api/progress?range=3m', { keep: true });
   const [kg, setKg] = useState(''), act = useAction(), value = Number(kg.replace(',', '.'));
   const save = () => act.run(async () => { p.setData(await post<Data>('/api/measurements', { date: plusDays(0), kind: 'weight', value })); setKg(''); });
   return (
     <Page refreshing={p.refreshing} onRefresh={() => { void p.refresh(); }}>
       <Bar title="Progress" />
+      <Status updates={false} offline={p.offline && !!p.data} />
       <Loaded from={p}>{d => (
         <>
           <Card style={{ gap: gap.m }}>

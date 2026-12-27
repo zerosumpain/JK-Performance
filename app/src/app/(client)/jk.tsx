@@ -13,7 +13,7 @@ import { c, gap, type } from '@/ui/theme';
 /** Everything between you and JK: the next session, and the conversation. */
 export default function JK() {
   const me = useMe(), inset = useSafeAreaInsets();
-  const bookings = useLoad<{ bookings: Booking[] }>(`/api/bookings?from=${plusDays(0)}&to=${plusDays(60)}`);
+  const bookings = useLoad<{ bookings: Booking[] }>(`/api/bookings?from=${plusDays(0)}&to=${plusDays(60)}`, { keep: 'bookings' });
   const next = bookings.data?.bookings.filter(b => b.joined && +new Date(b.end) > Date.now()).sort((a, b) => a.start.localeCompare(b.start))[0];
   return (
     <Thread mine="client" onRead={() => setUnread(0)} top={inset.top + gap.l} header={

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Linking, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { cached, get, messageOf, OfflineError, remember } from '@/lib/api';
 import { clock, plain } from '@/lib/format';
+import { workoutPath } from '@/lib/keep-workouts';
 import { outbox, save as saveWrite, useOutboxError } from '@/lib/outbox';
 import type { Workout, WorkoutItem } from '@/lib/types';
 import { countLabel, defaults, isDone, nextSet, prescription, setPath, withPending, withSet } from '@/lib/workout';
@@ -13,7 +14,7 @@ import { c, gap, type } from '@/ui/theme';
 /** One exercise at a time. Everything here works with no signal. */
 export default function WorkoutScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const path = `/api/workouts/${encodeURIComponent(id)}`;
+  const path = workoutPath(id);
   const [workout, setWorkout] = useState<Workout | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [page, setPage] = useState(0);
@@ -36,7 +37,7 @@ export default function WorkoutScreen() {
       // A set saved while this was loading isn't in the answer: ask again.
       do { seen = edits.current; w = await get<Workout>(path); if (seen !== edits.current) await outbox.flush(); } while (seen !== edits.current);
       remember(path, w); show(w, !saved); setError(null);
-    } catch (e) { if (!(saved && e instanceof OfflineError)) setError(messageOf(e)); }
+    } catch (e) { if (!(e instanceof OfflineError)) setError(messageOf(e)); else if (!saved) setError("No signal, and this workout isn't saved on your phone. The ones from a week either side of today are."); }
   }, [path, show]);
   useEffect(() => { void load(); }, [load]);
 
