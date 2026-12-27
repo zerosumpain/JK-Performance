@@ -57,7 +57,8 @@ jobs:
           if [ -n "$GOOGLE_SERVICES_JSON" ]; then echo "$GOOGLE_SERVICES_JSON" > google-services.json; else echo "::warning::No GOOGLE_SERVICES_JSON: push is off in this build"; fi
       - name: Build
         env:
-          JK_BUILD_NUMBER: ${{ github.run_number }}
+          # Must stay above the native app's build numbers (18 so far), or phones refuse it: run 1 is 1000.
+          JK_BUILD_NUMBER: ${{ github.run_number }}000
           JK_KEYSTORE_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
         run: |
           npx expo prebuild --platform android --no-install
