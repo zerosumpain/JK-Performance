@@ -4,8 +4,10 @@ import { get, messageOf, OfflineError, post } from '@/lib/api';
 import { when } from '@/lib/format';
 import { useInView } from '@/lib/in-view';
 import type { Message, Role } from '@/lib/types';
+import { stopVoice } from '@/lib/voice';
 import { Body, IconButton, Loading, Note, Problem } from './kit';
 import { c, gap, gutter, type } from './theme';
+import { VoiceNote } from './voice';
 
 const LINK = /(https?:\/\/[^\s]+)/g;
 /** Long links become a button with a plain name. */
@@ -38,7 +40,7 @@ export function Thread({ mine, clientId, header, onRead, top = 0, bottom = 0 }: 
   useInView(useCallback(() => {
     void load();
     const t = setInterval(() => { if (AppState.currentState === 'active') void load(); }, 15_000);
-    return () => clearInterval(t);
+    return () => { clearInterval(t); stopVoice(); };
   }, [load]));
 
   const send = async () => {
@@ -68,11 +70,13 @@ export function Thread({ mine, clientId, header, onRead, top = 0, bottom = 0 }: 
   );
 }
 function Bubble({ m, own }: { m: Message; own: boolean }) {
-  const said = m.voice ? (m.voice.transcript || m.text) : m.text;
+  // The server's text for a voice note is only its name and length, which the player shows.
+  const said = m.voice?.url ? m.voice.transcript ?? '' : m.text;
   return (
     <View style={{ alignSelf: own ? 'flex-end' : 'flex-start', maxWidth: '86%', gap: 4 }}>
-      <View style={{ borderRadius: 18, paddingHorizontal: gap.l, paddingVertical: gap.m, backgroundColor: own ? c.raised : c.surface, borderWidth: 1, borderColor: own ? c.border : c.hairline }}>
-        <Text style={type.body} selectable>{said.split(LINK).map((p, i) => (i % 2 ? <Text key={i} onPress={() => { void Linking.openURL(p); }} accessibilityRole="link" style={{ textDecorationLine: 'underline', fontWeight: '600' }}>{linkName(p)}</Text> : p))}</Text>
+      <View style={{ borderRadius: 18, paddingHorizontal: gap.l, paddingVertical: gap.m, backgroundColor: own ? c.raised : c.surface, borderWidth: 1, borderColor: own ? c.border : c.hairline, gap: gap.s }}>
+        {m.voice?.url ? <VoiceNote url={m.voice.url} seconds={m.voice.durationSec} /> : null}
+        {said ? <Text style={type.body} selectable>{said.split(LINK).map((p, i) => (i % 2 ? <Text key={i} onPress={() => { void Linking.openURL(p); }} accessibilityRole="link" style={{ textDecorationLine: 'underline', fontWeight: '600' }}>{linkName(p)}</Text> : p))}</Text> : null}
       </View>
       <Text style={[type.small, { alignSelf: own ? 'flex-end' : 'flex-start' }]}>{when(m.at)}</Text>
     </View>

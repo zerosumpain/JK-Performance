@@ -15,3 +15,5 @@ export const balance = (pence: number) => (pence < 0 ? `${money(-pence)} in cred
 /** The serif component treats *stars* as italics; words from people must not. */
 export const plain = (s: string | null | undefined) => (s ?? '').replace(/\*/g, '');
 export const signed = (n: number) => `${n > 0 ? '+' : ''}${n}`;
+/** 75 → 1:15 */
+export const clock = (seconds: number) => { const n = Math.max(0, Math.round(seconds)); return `${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}`; };

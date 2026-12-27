@@ -2,7 +2,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Linking, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { cached, get, messageOf, OfflineError, remember } from '@/lib/api';
-import { plain } from '@/lib/format';
+import { clock, plain } from '@/lib/format';
 import { outbox, save as saveWrite, useOutboxError } from '@/lib/outbox';
 import type { Workout, WorkoutItem } from '@/lib/types';
 import { countLabel, defaults, isDone, nextSet, prescription, setPath, withPending, withSet } from '@/lib/workout';
@@ -136,7 +136,7 @@ function Stepper({ label, value, onChange, step, decimal }: { label: string; val
 }
 function Rest({ from }: { from: number }) {
   const secs = Math.max(0, Math.floor((useNow() - from) / 1000));
-  return <Small style={{ textAlign: 'center' }}>{`Resting ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`}</Small>;
+  return <Small style={{ textAlign: 'center' }}>{`Resting ${clock(secs)}`}</Small>;
 }
 const FEELS = ['Easy', 'Steady', 'Hard', 'Very hard', 'Max'];
 function Finish({ workout, onBack, onDone }: { workout: Workout; onBack: () => void; onDone: (feel: number | null, note: string) => void }) {

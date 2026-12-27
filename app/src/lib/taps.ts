@@ -5,10 +5,11 @@ import { Platform } from 'react-native';
 import { pushData } from './push';
 
 /** Where tapping one of JK's notifications lands. */
-export function useNotificationTaps(ready: boolean) {
+export function useNotificationTaps(ready: boolean, coach: boolean) {
   useEffect(() => {
     if (!ready || Platform.OS === 'web') return;
     const open = (r: Notifications.NotificationResponse) => {
+      if (coach) { router.navigate('/coach'); return; }
       const { kind, id } = pushData(r.notification);
       if (kind === 'report' && id) router.navigate({ pathname: '/letter/[id]', params: { id } });
       else if (kind === 'form' && id) router.navigate({ pathname: '/form/[id]', params: { id } });
@@ -19,5 +20,5 @@ export function useNotificationTaps(ready: boolean) {
     if (last) { Notifications.clearLastNotificationResponse(); open(last); }
     const sub = Notifications.addNotificationResponseReceivedListener(open);
     return () => sub.remove();
-  }, [ready]);
+  }, [ready, coach]);
 }

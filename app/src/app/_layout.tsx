@@ -13,18 +13,21 @@ function Screens({ fonts }: { fonts: boolean }) {
   const { ready, me } = useSession();
   const show = ready && fonts;
   useEffect(() => { if (show) SplashScreen.hideAsync().catch(() => {}); }, [show]);
-  useNotificationTaps(show && !!me);
+  const coach = me?.role === 'coach';
+  useNotificationTaps(show && !!me, coach);
   if (!show) return null;
   return (
     <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: c.bg } }}>
       {/* No redirects: when a guard flips, the router opens the first screen still allowed. A <Redirect> here is lost on Android and leaves a blank screen. */}
       <Stack.Protected guard={!me}><Stack.Screen name="index" options={{ animation: 'fade' }} /></Stack.Protected>
-      <Stack.Protected guard={!!me}>
+      <Stack.Protected guard={!!me && !coach}>
         <Stack.Screen name="(client)" options={{ animation: 'fade' }} />
         <Stack.Screen name="workout/[id]" options={{ presentation: 'fullScreenModal', gestureEnabled: false }} />
         <Stack.Screen name="form/[id]" options={{ presentation: 'modal' }} />
-        {['settings', 'sessions', 'workouts', 'progress', 'letters', 'letter/[id]', 'guides', 'guide/[id]', 'invoices'].map(name => <Stack.Screen key={name} name={name} />)}
+        {['sessions', 'workouts', 'progress', 'letters', 'letter/[id]', 'guides', 'guide/[id]', 'invoices'].map(name => <Stack.Screen key={name} name={name} />)}
       </Stack.Protected>
+      <Stack.Protected guard={coach}><Stack.Screen name="coach" options={{ animation: 'fade' }} /></Stack.Protected>
+      <Stack.Protected guard={!!me}><Stack.Screen name="settings" /></Stack.Protected>
     </Stack>
   );
 }

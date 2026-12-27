@@ -40,11 +40,11 @@ export default function Settings() {
 
   return (
     <Page>
-      <Bar title="Settings" />
+      <Bar title="Settings" onBack={() => (router.canGoBack() ? router.back() : router.replace(me?.role === 'coach' ? '/coach' : '/today'))} />
       {said ? <Note icon="check">{said}</Note> : null}
       {act.error || health.error ? <Note icon="offline">{act.error ?? health.error!}</Note> : null}
       <Section title="You">
-        <Row first title={me?.name ?? ''} detail={me?.membership?.planName ?? (me?.role === 'coach' ? 'Coach' : null)} />
+        <Row first title={me?.name ?? ''} detail={me?.membership?.planName ?? (me?.role === 'coach' ? 'Trainer' : null)} />
       </Section>
       {me?.role === 'client' ? (
         <Section title="Yours">
@@ -55,7 +55,7 @@ export default function Settings() {
         </Section>
       ) : null}
       <Section title="Notifications">
-        {push === 'off' ? <Row first title="Turn on notifications" detail="When JK replies, or a session changes" onPress={() => { void act.run(async () => { await turnOnPush(); look(); }); }} />
+        {push === 'off' ? <Row first title="Turn on notifications" detail={me?.role === 'coach' ? 'When a client needs you' : 'When JK replies, or a session changes'} onPress={() => { void act.run(async () => { await turnOnPush(); look(); }); }} />
           : push === 'blocked' ? <Row first title="Notifications are off" detail="Turn them on in your phone's settings" onPress={() => { void Linking.openSettings(); }} />
           : <Row first title="Notifications" value={push === 'on' ? 'On' : 'Not on this device'} />}
       </Section>
