@@ -10,6 +10,7 @@ import { FEATURES, hooks } from './registry.mjs';
 import { searchRoutes } from './search.mjs';
 import { streamRoutes } from './stream.mjs';
 import { androidRoutes } from './android.mjs';
+import { updateRoutes } from './updates.mjs';
 import { autoflowRoutes } from './autoflows.mjs';
 import { sessionUser } from './auth.mjs';
 import { bookingRoutes } from './bookings.mjs';
@@ -67,7 +68,7 @@ export function createApp(db, config) {
   runFeatureSchemas(db);
   attachEvents(db, config);
   const router = createRouter();
-  for (const add of [pageRoutes, accountRoutes, trainingRoutes, dailyRoutes, healthRoutes, messageRoutes, bookingRoutes, progressRoutes, coachRoutes, reportRoutes, calendarRoutes, deskRoutes, pushRoutes, formRoutes, autoflowRoutes, androidRoutes, planRoutes, settingsRoutes, mediaRoutes, goalRoutes, todayRoutes, timelineRoutes, needsRoutes, parRoutes, paymentRoutes, sessionPlanRoutes]) add(router);
+  for (const add of [pageRoutes, accountRoutes, trainingRoutes, dailyRoutes, healthRoutes, messageRoutes, bookingRoutes, progressRoutes, coachRoutes, reportRoutes, calendarRoutes, deskRoutes, pushRoutes, formRoutes, autoflowRoutes, androidRoutes, planRoutes, settingsRoutes, mediaRoutes, goalRoutes, todayRoutes, timelineRoutes, needsRoutes, parRoutes, paymentRoutes, sessionPlanRoutes, updateRoutes]) add(router);
   // Foundation routes, then each feature's, in name order: existing routes always match first.
   for (const add of [foundationRoutes, factRoutes, notificationRoutes, streamRoutes, searchRoutes, aiRoutes]) add(router);
   for (const f of FEATURES) f.routes?.(router);

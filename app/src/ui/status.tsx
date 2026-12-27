@@ -1,0 +1,13 @@
+import { outbox, useOutboxError, useStillWaiting } from '@/lib/outbox';
+import { restart, useUpdateReady } from '@/lib/updates';
+import { Note } from './kit';
+
+/** Quiet lines at the top of a screen, only when there is something to say. */
+export function Status({ offline = false, updates = true }: { offline?: boolean; updates?: boolean }) {
+  const waiting = useStillWaiting(), refused = useOutboxError(), ready = useUpdateReady();
+  if (refused) return <Note icon="offline" action="OK" onPress={() => outbox.clearError()}>{refused}</Note>;
+  if (waiting) return <Note icon="update">{`${waiting === 1 ? '1 change is' : `${waiting} changes are`} saved on this phone and will send when you're back online.`}</Note>;
+  if (offline) return <Note icon="offline">No signal. Showing what was last saved.</Note>;
+  if (updates && ready) return <Note icon="update" action="Restart" onPress={() => { void restart(); }}>A new version is ready.</Note>;
+  return null;
+}

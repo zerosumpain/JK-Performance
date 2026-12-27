@@ -146,6 +146,8 @@ describe('surveys', () => {
   test('afterDays sends when a client reaches the day, and new clients skip recurring surveys for two weeks', async () => {
     const fresh = person('Nia New', { joined: '2026-11-20T09:00:00.000Z' });
     const after = (await w.ok('POST', '/api/insights/surveys?at=2026-11-20T09:00:00.000Z', { as: w.coach, body: { kind: 'pulse', cadence: 'afterDays', afterDays: 10, questions: ['How is it going?'], audience: { clientIds: [fresh.id, s1.id] } } })).survey;
+    // Made in November too: a survey made today would rightly skip someone whose day passed weeks ago.
+    w.db.prepare('UPDATE pulse_surveys SET created_at=? WHERE id=?').run('2026-11-20T09:00:00.000Z', after.id);
     const n = () => w.db.prepare('SELECT COUNT(*) n FROM form_requests WHERE form_id=? AND client_id=?').get(after.formId, fresh.id).n;
     const old = () => w.db.prepare('SELECT COUNT(*) n FROM form_requests WHERE form_id=? AND client_id=?').get(after.formId, s1.id).n;
     await w.tick('insights.pulse', new Date('2026-11-29T10:30:00.000Z'));

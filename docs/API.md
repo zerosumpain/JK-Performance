@@ -872,3 +872,12 @@ own file under [`docs/api/`](api/README.md), which also holds the shared convent
 
 Changes to existing endpoints made by the foundation: `GET /api/messages` takes `since=<iso>` and returns `updated` and `cursor`;
 `GET /api/me/export` adds `tags`, `outreach`, `heldMessages` and `features.<name>`; `GET /api/coach/needs-you` reasons can come from features.
+
+## Phone app updates (no sign-in)
+
+Expo Updates protocol 1; how to publish is in [`app-updates.md`](app-updates.md).
+
+| Method | Path | Headers | Reply |
+|---|---|---|---|
+| GET | `/api/updates/manifest` | `expo-platform: ios\|android`, `expo-runtime-version`, `expo-current-update-id?`, `expo-recent-failed-update-ids?` | `multipart/mixed` with one signed `manifest` or `directive`; 204 when there is nothing new, or this phone crashed on it |
+| GET | `/api/updates/assets/:name` | – | the file; the name is its SHA-256, so it is cached for good |
