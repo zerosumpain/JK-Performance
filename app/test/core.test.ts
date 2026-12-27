@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { daySample, sleepByNight } from '../src/lib/health-core';
 import { OutboxCore, type Write } from '../src/lib/outbox-core';
-import type { Workout } from '../src/lib/types';
+import { tickHabit, withTicks } from '../src/lib/habits';
+import type { Week, Workout } from '../src/lib/types';
 import { countLabel, defaults, isDone, nextSet, prescription, setPath, withPending } from '../src/lib/workout';
 
 const set = (n: number, reps: number): Write => ({ method: 'PUT', path: `/api/workouts/w/items/i/sets/${n}`, body: { load: '20', reps } });
@@ -78,4 +79,20 @@ test('two trackers recording the same night count once, on the day it ends', () 
 test('carries and holds are not counted in reps', () => {
   const label = (reps: string) => countLabel({ ...workout.items[0], reps });
   assert.deepEqual(['8-10', '40 m', '30 sec', '45s', '2 min', '8 each side'].map(label), ['Reps', 'Metres', 'Seconds', 'Seconds', 'Minutes', 'Reps']);
+});
+test('a habit ticked with no signal stays ticked, on its own day only', () => {
+  const week = (date: string) => ({ date, today: { habits: [
+    { id: 'walk', name: 'Walk', kind: 'check', doneToday: false, progress: 0.5, week: [true, false, null, null, null, null, null] },
+    { id: 'water', name: 'Water', kind: 'count', target: 8, value: 3, doneToday: false, week: [null, null, null, null, null, null, null] },
+  ] } }) as unknown as Week;
+  const wed = week('2026-12-23'), [walk, water] = wed.today!.habits!;
+  const box = phone().box();
+  for (const w of [tickHabit(walk, wed.date, true), tickHabit(water, wed.date, true)]) box.enqueue(w);
+  const [a, b] = withTicks(wed, box.writes).today!.habits!;
+  assert.deepEqual([a.doneToday, a.progress, a.week![2], b.doneToday, b.value], [true, 1, true, true, 8]);
+  assert.equal(withTicks(week('2026-12-24'), box.writes).today!.habits![0].doneToday, false);
+  box.enqueue(tickHabit(a, wed.date, false));
+  assert.equal(box.count(), 2);
+  const off = withTicks(wed, box.writes).today!.habits![0];
+  assert.deepEqual([off.doneToday, off.progress, off.week![2]], [false, 0.5, null]);
 });

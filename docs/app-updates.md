@@ -57,7 +57,7 @@ scripts/app-emulator.sh setup|start|adb|shot|stop       # a real Android phone, 
 - **Screens load with `useInView`** (`app/src/lib/in-view.ts`), never expo-router's `useFocusEffect`, and there are no
   `<Redirect>`s: both fail silently on Android when the sign-in guard opens a screen (expo-router 58.1.2). The browser
   preview does not show this, so check sign-in in the emulator.
-- **Offline** (`app/src/lib/outbox-core.ts`): sets and "finish workout" are kept on the phone and sent in order when
+- **Offline** (`app/src/lib/outbox-core.ts`): sets, "finish workout" and habit ticks are kept on the phone and sent in order when
   there is signal. Each is written to the phone before it is sent.
   Workouts a week either side of today are saved on the phone whenever Today loads (`app/src/lib/keep-workouts.ts`), with
   the other main screens. The conversation isn't fetched early, because fetching it marks it read.

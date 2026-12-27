@@ -1,22 +1,25 @@
 import { router } from 'expo-router';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { cached, put } from '@/lib/api';
+import { cached, remember } from '@/lib/api';
 import { plain } from '@/lib/format';
+import { tickHabit, withTicks } from '@/lib/habits';
 import { keepWorkouts } from '@/lib/keep-workouts';
 import { useLoad } from '@/lib/load';
+import { outbox, save, useOutboxCount } from '@/lib/outbox';
 import { useMe } from '@/lib/session';
 import { setUnread } from '@/lib/unread';
 import type { FormRequest, Week, WeekHabit } from '@/lib/types';
-import { Bars, Body, Button, Card, IconButton, Label, Loaded, Note, Page, Ring, Row, Serif, tick, useAction } from '@/ui/kit';
+import { Bars, Body, Button, Card, IconButton, Label, Loaded, Page, Ring, Row, Serif, tick } from '@/ui/kit';
 import { Status } from '@/ui/status';
 import { c, gap, type } from '@/ui/theme';
 
+const withWaiting = (w: Week) => withTicks(w, outbox.writes);
+
 export default function Today() {
   const me = useMe();
-  const week = useLoad<Week>('/api/week', { keep: true });
+  const week = useLoad<Week>('/api/week', { keep: true, edit: withWaiting });
   const forms = useLoad<{ requests: FormRequest[] }>('/api/form-requests', { keep: true });
-  const act = useAction();
   const waiting = forms.data?.requests.filter(f => !f.submittedAt) ?? [];
   const id = week.data?.today?.workout?.id;
   const fresh = !!week.data && !week.offline;
@@ -25,17 +28,18 @@ export default function Today() {
   const unread = week.data?.unread ?? 0;
   useEffect(() => setUnread(unread), [unread]);
 
-  const toggle = (h: WeekHabit) => act.run(async () => {
+  // Everything waiting has now been sent, or turned down: show what the server has.
+  const queued = useOutboxCount(), had = useRef(queued), { reload } = week;
+  useEffect(() => { if (had.current && !queued) void reload(); had.current = queued; }, [queued, reload]);
+
+  const toggle = (h: WeekHabit) => {
     const w = week.data;
     if (!w) return;
     tick();
-    const done = !h.doneToday, before = w;
-    week.setData({ ...w, today: { ...w.today, habits: w.today?.habits?.map(x => (x.id === h.id ? { ...x, doneToday: done, progress: done ? 1 : 0 } : x)) } });
-    try {
-      await put(`/api/habits/${encodeURIComponent(h.id)}/days/${w.date}`, h.kind === 'count' ? { value: done ? h.target ?? 1 : 0 } : { done });
-      await week.reload();
-    } catch (e) { week.setData(before); throw e; }
-  });
+    const change = tickHabit(h, w.date, !h.doneToday), next = withTicks(w, [change]);
+    save(change.method, change.path, change.body);
+    week.setData(next); remember('/api/week', next);
+  };
 
   return (
     <Page refreshing={week.refreshing} onRefresh={() => { void week.refresh(); }}>
@@ -55,8 +59,7 @@ export default function Today() {
           {w.today?.habits?.length ? (
             <View style={{ gap: gap.m }}>
               <Label>Habits</Label>
-              {act.error ? <Note icon="offline">{act.error}</Note> : null}
-              <Card style={{ paddingVertical: 4 }}>{w.today.habits.map((h, i) => <Habit key={h.id} habit={h} first={!i} onPress={() => { void toggle(h); }} />)}</Card>
+              <Card style={{ paddingVertical: 4 }}>{w.today.habits.map((h, i) => <Habit key={h.id} habit={h} first={!i} onPress={() => toggle(h)} />)}</Card>
             </View>
           ) : null}
           {w.plan || w.review ? (

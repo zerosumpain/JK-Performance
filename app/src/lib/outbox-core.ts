@@ -2,7 +2,7 @@
  * Writes that couldn't reach the server, kept until they can. Gyms are often
  * basements: a set logged with no signal must never be lost.
  *
- * Only idempotent writes go in (a set's PUT/DELETE, completing a workout), so
+ * Only idempotent writes go in (a set's PUT/DELETE, completing a workout, a habit's tick), so
  * a newer write to the same method and path replaces the older one and
  * re-sending is harmless. Kept per person: a different account signing in on
  * this phone drops them. No phone APIs here, so it can be tested on its own.
