@@ -7,3 +7,5 @@ scripts
 *.md
 node_modules
 data
+app
+android

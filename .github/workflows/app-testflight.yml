@@ -1,0 +1,61 @@
+name: Phone app to TestFlight
+# By hand only while the Expo app is on trial: Actions → this workflow → Run.
+# Logs are PUBLIC: nothing secret may be echoed.
+on:
+  workflow_dispatch:
+    inputs:
+      verify_only:
+        description: 'Archive and sign, but do not upload'
+        type: boolean
+        default: true
+permissions:
+  contents: read
+concurrency:
+  group: testflight
+  cancel-in-progress: false
+jobs:
+  testflight:
+    runs-on: macos-26
+    environment: testflight
+    timeout-minutes: 60
+    env:
+      VERIFY_ONLY: ${{ inputs.verify_only }}
+      APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+      BUNDLE_ID: ${{ vars.APPLE_BUNDLE_ID }}
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+      DISTRIBUTION_P12_BASE64: ${{ secrets.DISTRIBUTION_P12_BASE64 }}
+      DISTRIBUTION_P12_PASSWORD: ${{ secrets.DISTRIBUTION_P12_PASSWORD }}
+      # Build numbers must keep rising past the native app's uploads: run 1 is 1000.
+      JK_BUILD_NUMBER: ${{ github.run_number }}000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: app/package-lock.json }
+      - run: npm ci
+        working-directory: app
+      - name: Install certificate and API key
+        run: bash scripts/install-signing.sh
+      - name: Get the App Store profile from Apple
+        run: python3 scripts/asc-app-profile.py
+      - name: Archive and upload
+        working-directory: app
+        run: |
+          set -o pipefail
+          npm run check:native
+          npx expo prebuild --platform ios --no-install
+          (cd ios && pod install)
+          xcodebuild archive -workspace ios/JKPerformance.xcworkspace -scheme JKPerformance -configuration Release -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/JKPerformance.xcarchive" | tail -n 60
+          app=$(echo "$RUNNER_TEMP"/JKPerformance.xcarchive/Products/Applications/*.app)
+          codesign --verify --deep --strict "$app"
+          codesign -d --entitlements - --xml "$app" 2>/dev/null | plutil -extract aps-environment raw - | grep -qx production
+          if [ "$VERIFY_ONLY" != 'true' ]; then
+            xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/JKPerformance.xcarchive" -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" -exportPath "$RUNNER_TEMP/export" -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+          fi
+      - name: Remove signing material
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+          rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/certificate.p12"
+          if [ -n "${PROFILE_UUID:-}" ]; then rm -f "$HOME/Library/MobileDevice/Provisioning Profiles/$PROFILE_UUID.mobileprovision" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/$PROFILE_UUID.mobileprovision"; fi

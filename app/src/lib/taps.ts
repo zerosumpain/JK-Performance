@@ -1,0 +1,23 @@
+import * as Notifications from 'expo-notifications';
+import { router } from 'expo-router';
+import { useEffect } from 'react';
+import { Platform } from 'react-native';
+import { pushData } from './push';
+
+/** Where tapping one of JK's notifications lands. */
+export function useNotificationTaps(ready: boolean) {
+  useEffect(() => {
+    if (!ready || Platform.OS === 'web') return;
+    const open = (r: Notifications.NotificationResponse) => {
+      const { kind, id } = pushData(r.notification);
+      if (kind === 'report' && id) router.navigate({ pathname: '/letter/[id]', params: { id } });
+      else if (kind === 'form' && id) router.navigate({ pathname: '/form/[id]', params: { id } });
+      else if (kind === 'booking') router.navigate('/sessions');
+      else router.navigate(kind === 'message' ? '/jk' : '/today');
+    };
+    const last = Notifications.getLastNotificationResponse();
+    if (last) { Notifications.clearLastNotificationResponse(); open(last); }
+    const sub = Notifications.addNotificationResponseReceivedListener(open);
+    return () => sub.remove();
+  }, [ready]);
+}
