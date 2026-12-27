@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from 'react';
 import { useInView } from './in-view';
+import { useWhenBack } from './when-back';
 import { cached, get, messageOf, OfflineError, remember } from './api';
 
 /** GET a path whenever its screen comes into view. `keep` also saves it for when there's no signal: under its path, or under a name when the path has dates in it. */
@@ -24,6 +25,7 @@ export function useLoad<T>(path: string | null, { keep = false }: { keep?: boole
     }
   }, [path, name]);
   useInView(useCallback(() => { void reload(); }, [reload]));
+  useWhenBack(offline, reload);
   const refresh = useCallback(async () => { setRefreshing(true); await reload(); setRefreshing(false); }, [reload]);
   return { data, setData, error, offline, reload, refresh, refreshing };
 }

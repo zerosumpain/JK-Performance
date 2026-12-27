@@ -6,6 +6,7 @@ import { clock, plain } from '@/lib/format';
 import { workoutPath } from '@/lib/keep-workouts';
 import { outbox, save as saveWrite, useOutboxError } from '@/lib/outbox';
 import type { Workout, WorkoutItem } from '@/lib/types';
+import { useWhenBack } from '@/lib/when-back';
 import { countLabel, defaults, isDone, nextSet, prescription, setPath, withPending, withSet } from '@/lib/workout';
 import { Bar, Bars, Body, Button, Field, Label, Loading, Page, Problem, Serif, Small, tick, useNow } from '@/ui/kit';
 import { Status } from '@/ui/status';
@@ -16,7 +17,7 @@ export default function WorkoutScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const path = workoutPath(id);
   const [workout, setWorkout] = useState<Workout | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null), [stuck, setStuck] = useState(false);
   const [page, setPage] = useState(0);
   const [finishing, setFinishing] = useState(false);
   const [restFrom, setRestFrom] = useState<number | null>(null);
@@ -36,10 +37,11 @@ export default function WorkoutScreen() {
       let w: Workout, seen: number;
       // A set saved while this was loading isn't in the answer: ask again.
       do { seen = edits.current; w = await get<Workout>(path); if (seen !== edits.current) await outbox.flush(); } while (seen !== edits.current);
-      remember(path, w); show(w, !saved); setError(null);
-    } catch (e) { if (!(e instanceof OfflineError)) setError(messageOf(e)); else if (!saved) setError("No signal, and this workout isn't saved on your phone. The ones from a week either side of today are."); }
+      remember(path, w); show(w, !saved); setError(null); setStuck(false);
+    } catch (e) { setStuck(e instanceof OfflineError && !saved); if (!(e instanceof OfflineError)) setError(messageOf(e)); else if (!saved) setError("No signal, and this workout isn't saved on your phone. The ones from a week either side of today are."); }
   }, [path, show]);
   useEffect(() => { void load(); }, [load]);
+  useWhenBack(stuck, load);
 
   // The server turned a set down, so what's on screen is wrong: show what it has.
   useEffect(() => { if (refused) void load(); }, [refused, load]);
