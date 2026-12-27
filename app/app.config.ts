@@ -61,7 +61,8 @@ const config: ExpoConfig = {
     package: 'com.jkperformance.app',
     versionCode: Number(build),
     adaptiveIcon: { foregroundImage: './assets/android-foreground.png', monochromeImage: './assets/android-monochrome.png', backgroundColor: '#0A0A0A' },
-    predictiveBackGestureEnabled: true,
+    // Off: with it on, Back closes the app on Android 13 to 15 (React Native 0.88 only listens for it on 16).
+    predictiveBackGestureEnabled: false,
     allowBackup: false,
     ...(existsSync(firebase) ? { googleServicesFile: firebase } : {}),
     permissions: [

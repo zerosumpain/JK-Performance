@@ -1,12 +1,13 @@
 import { router } from 'expo-router';
 import { useEffect } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { cached, get, put, remember } from '@/lib/api';
+import { cached, put } from '@/lib/api';
 import { plain } from '@/lib/format';
+import { keepWorkouts } from '@/lib/keep-workouts';
 import { useLoad } from '@/lib/load';
 import { useMe } from '@/lib/session';
 import { setUnread } from '@/lib/unread';
-import type { FormRequest, Week, WeekHabit, Workout } from '@/lib/types';
+import type { FormRequest, Week, WeekHabit } from '@/lib/types';
 import { Bars, Body, Button, Card, IconButton, Label, Loaded, Note, Page, Ring, Row, Serif, tick, useAction } from '@/ui/kit';
 import { Status } from '@/ui/status';
 import { c, gap, type } from '@/ui/theme';
@@ -14,12 +15,12 @@ import { c, gap, type } from '@/ui/theme';
 export default function Today() {
   const me = useMe();
   const week = useLoad<Week>('/api/week', { keep: true });
-  const forms = useLoad<{ requests: FormRequest[] }>('/api/form-requests');
+  const forms = useLoad<{ requests: FormRequest[] }>('/api/form-requests', { keep: true });
   const act = useAction();
   const waiting = forms.data?.requests.filter(f => !f.submittedAt) ?? [];
   const id = week.data?.today?.workout?.id;
-  // Fetch today's workout while there's signal, so it opens in the gym without any.
-  useEffect(() => { if (id && !week.offline) { const p = `/api/workouts/${id}`; get<Workout>(p).then(w => remember(p, w), () => {}); } }, [id, week.offline]);
+  const fresh = !!week.data && !week.offline;
+  useEffect(() => { if (fresh && me) void keepWorkouts(me.id, id); }, [fresh, id, me]);
 
   const unread = week.data?.unread ?? 0;
   useEffect(() => setUnread(unread), [unread]);

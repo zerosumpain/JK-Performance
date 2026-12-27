@@ -2,14 +2,16 @@ import { useState } from 'react';
 import { Alert, Linking, Platform, Pressable, Text, View } from 'react-native';
 import { del, post } from '@/lib/api';
 import { dayLong, dayShort, isoDay, plusDays, time } from '@/lib/format';
+import { bookingsPath } from '@/lib/keep-workouts';
 import { useLoad } from '@/lib/load';
 import type { Booking, Slot } from '@/lib/types';
 import { Choices } from '@/ui/choices';
 import { Bar, Body, Button, Card, Label, Loaded, Note, Page, Small, useAction } from '@/ui/kit';
+import { Status } from '@/ui/status';
 import { c, gap, type } from '@/ui/theme';
 
 export default function Sessions() {
-  const list = useLoad<{ bookings: Booking[] }>(`/api/bookings?from=${plusDays(0)}&to=${plusDays(60)}`);
+  const list = useLoad<{ bookings: Booking[] }>(bookingsPath(), { keep: 'bookings' });
   const [booking, setBooking] = useState(false), [said, setSaid] = useState<string | null>(null);
   const act = useAction();
   const cancel = (b: Booking) => {
@@ -21,6 +23,7 @@ export default function Sessions() {
   return (
     <Page refreshing={list.refreshing} onRefresh={() => { void list.refresh(); }} footer={<Button title="Book a session" onPress={() => { setSaid(null); setBooking(true); }} />}>
       <Bar title="Sessions" />
+      <Status updates={false} offline={list.offline && !!list.data} />
       {said ? <Note icon="check">{said}</Note> : null}
       {act.error ? <Note icon="offline">{act.error}</Note> : null}
       <Loaded from={list}>{({ bookings }) => {

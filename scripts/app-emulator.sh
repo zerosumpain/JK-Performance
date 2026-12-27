@@ -32,6 +32,8 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends libpuls
 DOCKER
     ;;
   start)
+    # A phone that was stopped, not shut down, leaves locks that block the next start.
+    [ -n "$(docker ps -q --filter "name=^$name$")" ] || rm -rf "$tools"/user/avd/jk.avd/*.lock
     [ -d "$tools/user/avd/jk.avd" ] || { mkdir -p "$tools/user/avd"; echo no | avdmanager create avd -n jk -k 'system-images;android-35;google_apis;x86_64' -d pixel_7 >/dev/null; }
     docker rm -f $name >/dev/null 2>&1 || true
     docker run -d --name $name --network host --device /dev/kvm --user "$(id -u):$(id -g)" --group-add "$(stat -c %g /dev/kvm)" -e HOME="$tools/user" -e ANDROID_HOME="$tools/sdk" -e ANDROID_USER_HOME="$tools/user" -e ANDROID_AVD_HOME="$tools/user/avd" \

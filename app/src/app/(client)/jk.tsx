@@ -1,7 +1,8 @@
 import { router } from 'expo-router';
 import { Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { dayShort, plusDays, time } from '@/lib/format';
+import { dayShort, time } from '@/lib/format';
+import { bookingsPath } from '@/lib/keep-workouts';
 import { useLoad } from '@/lib/load';
 import { useMe } from '@/lib/session';
 import { setUnread } from '@/lib/unread';
@@ -13,7 +14,7 @@ import { c, gap, type } from '@/ui/theme';
 /** Everything between you and JK: the next session, and the conversation. */
 export default function JK() {
   const me = useMe(), inset = useSafeAreaInsets();
-  const bookings = useLoad<{ bookings: Booking[] }>(`/api/bookings?from=${plusDays(0)}&to=${plusDays(60)}`);
+  const bookings = useLoad<{ bookings: Booking[] }>(bookingsPath(), { keep: 'bookings' });
   const next = bookings.data?.bookings.filter(b => b.joined && +new Date(b.end) > Date.now()).sort((a, b) => a.start.localeCompare(b.start))[0];
   return (
     <Thread mine="client" onRead={() => setUnread(0)} top={inset.top + gap.l} header={

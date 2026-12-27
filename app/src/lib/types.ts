@@ -51,7 +51,7 @@ export type Review = {
 export type Message = {
   id: string; clientId: string; fromId: string; fromRole: Role; text: string; at: string; readAt: string | null; kind?: string;
   mediaUrl?: string | null; mediaKind?: string | null; reportId?: string | null;
-  voice?: { url: string; durationSec: number; transcript?: string | null } | null;
+  voice?: { url: string | null; durationSec: number | null; transcript?: string | null } | null;
 };
 export type Booking = {
   id: string; kind: 'inperson' | 'video' | 'group'; start: string; end: string; location?: string | null; title: string; purpose?: string | null;
