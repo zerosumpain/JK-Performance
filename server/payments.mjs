@@ -3,7 +3,7 @@ import { emit } from './events.mjs';
 import { fail, oneOf } from './http.mjs';
 import { notifyCoach } from './notifications.mjs';
 import { escapeHtml, plainPage } from './pages.mjs';
-import { PLAN_IDS, isPerSession, planOf } from './plans.mjs';
+import { PLAN_IDS, isPerSession, planOf, planOffer, soldOnPhones } from './plans.mjs';
 import { notify } from './push.mjs';
 import { hooks } from './registry.mjs';
 import {
@@ -11,7 +11,7 @@ import {
   sessionsBetween, sessionsForMonth, sessionsInMonth,
 } from './sessionplan.mjs';
 import {
-  DEAD, INTERVALS, LIVE, PLATFORMS, checkoutBase, currentSubscription, ensureCustomer, ensurePrice, itemOf, liveSubscription,
+  DEAD, INTERVALS, LIVE, PLATFORMS, checkoutBase, currentSubscription, ensureCustomer, ensurePrice, firstPaymentCoupon, itemOf, liveSubscription,
   paymentsOn, periodEndOf, planOfSubscription, savedCard, stripeApi, stripeOn, verifySignature,
 } from './stripe.mjs';
 import { afterCommit, nowIso, tx } from './store.mjs';
@@ -67,13 +67,19 @@ async function checkout(_req, ctx) {
   if (live(ctx.db, ctx.user.id)) fail(409, 'You already have a membership: change plan instead');
   const coachId = ctx.user.coach_id;
   const target = planOf(ctx.db, { ...ctx.user, plan });
+  if (!target.listed) fail(409, 'That plan isn\'t on sale any more');
+  if (platform !== 'web' && !soldOnPhones(target)) fail(403, 'That plan isn\'t sold in the app');
   const schedule = isPerSession(target) ? parseSchedule(b.perWeek, b.days, target.maxPerWeek) : null;
   const price = await ensurePrice(ctx.db, ctx.config, coachId, plan, interval);
   const customer = await ensureCustomer(ctx.db, ctx.config, ctx.user);
   const metadata = { userId: ctx.user.id, coachId, plan, interval };
-  const base = checkoutBase(ctx.config, { user: ctx.user, customer, kind: 'subscription', platform, metadata });
+  // An offer announced in the app comes off the first payment.
+  const offer = schedule ? null : planOffer(ctx.db, ctx.user, price.amountPence);
+  const base = checkoutBase(ctx.config, { user: ctx.user, customer, kind: 'subscription', platform,
+    metadata: offer ? { ...metadata, discountId: offer.id, cutPence: String(offer.cutPence) } : metadata });
   const body = schedule ? perSessionCheckout(base, metadata, price, schedule, target) : {
     ...base, mode: 'subscription', line_items: [{ price: price.priceId, quantity: 1 }], subscription_data: { metadata },
+    ...(offer ? { discounts: [{ coupon: await firstPaymentCoupon(ctx.config, offer) }] } : {}),
   };
   const session = await stripeApi(ctx.config, 'POST', '/checkout/sessions', body);
   return { url: session.url };
@@ -131,6 +137,8 @@ async function changeSubscription(_req, ctx) {
   const next = nextMonthFirst(today);
   const checkPlatform = () => {
     if (b.platform !== undefined && !purchasable(config, oneOf(b.platform, 'platform', PLATFORMS))) fail(403, 'Changing plan isn\'t available in the iPhone app');
+    if (b.platform !== undefined && b.platform !== 'web' && !soldOnPhones(target)) fail(403, 'That plan isn\'t sold in the app');
+    if (!target.listed) fail(409, 'That plan isn\'t on sale any more');
   };
   // Calling off a scheduled switch: the old subscription carries on.
   const dropSwitch = async () => {
@@ -213,7 +221,7 @@ export function mirror(db, sub) {
     ON CONFLICT (id) DO UPDATE SET plan=excluded.plan, interval=excluded.interval, price_id=excluded.price_id, status=excluded.status,
       current_period_end=excluded.current_period_end, cancel_at_period_end=excluded.cancel_at_period_end, item_id=excluded.item_id,
       quantity=excluded.quantity, updated_at=excluded.updated_at`)
-    .run(sub.id, user.id, sub.metadata?.coachId || user.coach_id, planId, INTERVALS.includes(interval) ? interval : 'month', priceId,
+    .run(sub.id, user.id, user.coach_id || sub.metadata?.coachId, planId, INTERVALS.includes(interval) ? interval : 'month', priceId,
       String(sub.status), periodEndOf(sub), sub.cancel_at_period_end ? 1 : 0, item?.id ?? null, item?.quantity ?? null, at, at);
   // A new Per session subscription brings its schedule in its metadata (Checkout, or a switch the clock started).
   if (planId === 'session' && sub.metadata?.days && scheduleRow(db, user.id)?.subscription_id !== sub.id && LIVE.includes(String(sub.status))) {
@@ -428,6 +436,7 @@ export function backToApp(ctx, status, { title, line }) {
 const DONE_LINE = {
   subscription: 'Payment received. Your membership starts as soon as Stripe confirms it, usually within a few seconds.',
   invoice: 'Payment received. Thank you.',
+  package: 'Payment received. Your sessions are added as soon as Stripe confirms it, usually within a few seconds.',
   portal: 'All done — back to the app.',
 };
 const done = (_req, ctx) => backToApp(ctx, 'success', { title: ctx.query.kind === 'portal' ? 'Billing updated' : 'Payment received', line: DONE_LINE[ctx.query.kind] ?? DONE_LINE.invoice });

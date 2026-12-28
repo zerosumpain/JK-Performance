@@ -12,8 +12,8 @@
  * More), and the list feeds registerBulkAction items to the table's bulk bar.
  */
 import {
-  COLOR, DAYS, MONTHS, addDays, api, apiBlob, avatar, busy, button, capabilities, card, chip, clientById, clients, confirmBox, dot,
-  emptyCard, errorLine, eyebrow, field, fill, firstName, fmtRelative, fmtShort, fmtTime, fmtWeekday, go, h, icon, link, loading, londonParts,
+  COLOR, DAYS, MAIN_TABS, MONTHS, addDays, api, apiBlob, avatar, busy, button, capabilities, card, chip, clientById, clients, confirmBox, dot,
+  emptyCard, errorLine, eyebrow, field, fill, firstName, fmtRelative, fmtShort, fmtTime, fmtWeekday, go, h, icon, isSimple, link, loading, londonParts,
   mondayOf, parseDay, q, route, segmented, setHashQuery, sheet, svgEl, switchRow, toast, todayLondon,
   planName, plans, registerClientAction, registerClientTab, registered, setCrumbs,
 } from './core.js';
@@ -126,11 +126,11 @@ route('/clients', async (el, _params, view) => {
   const note = h('div');
   const tableBox = h('div', { class: 'crm-table' }, skeleton('table', { rows: 8 }));
   el.append(
-    pageHead({ eyebrow: 'Clients', title: 'Clients', sub, actions: [
+    pageHead({ eyebrow: 'Clients', title: 'Clients', sub, actions: isSimple() ? [] : [
       link('/segments', { class: 'btn' }, icon('filter_alt', 18), 'Segments'),
       link('/retention', { class: 'btn' }, icon('monitor_heart', 18), 'Retention'),
     ] }),
-    kpis, viewsBar, note, tableBox);
+    ...(isSimple() ? [] : [kpis]), viewsBar, note, tableBox);
 
   let all, onboarding = new Map(), segments = [];
   try {
@@ -175,10 +175,11 @@ route('/clients', async (el, _params, view) => {
     const chipBtn = (on, label, n, onclick, extra = null) => h('button', { type: 'button', class: 'crm-view' + (on ? ' on' : ''), 'aria-pressed': String(on), onclick }, extra, label, n === null ? null : h('span', { class: 'crm-view-n t-num' }, String(n)));
     fill(viewsBar,
       chipBtn(current.type === 'all', 'All', all.length, () => pick({ type: 'all' })),
-      STAGE_ORDER.filter(s => counts[s] || current.id === s).map(s => chipBtn(current.type === 'stage' && current.id === s, STAGE[s].word, counts[s], () => pick({ type: 'stage', id: s }), h('span', { class: `dot bg-${STAGE[s].tone}`, 'aria-hidden': 'true' }))),
-      pinned.length ? h('span', { class: 'crm-views-sep', 'aria-hidden': 'true' }) : null,
-      pinned.map(s => chipBtn(current.type === 'segment' && current.id === s.id, s.name, s.count, () => pick({ type: 'segment', id: s.id }), icon('star', 14, { filled: true }))),
-      link('/segments', { class: 'crm-view ghost' }, icon('add', 14), 'Segment'));
+      STAGE_ORDER.filter(s => (counts[s] && (!isSimple() || !COACHING.has(s))) || current.id === s).map(s => chipBtn(current.type === 'stage' && current.id === s, (isSimple() && { churned: 'Stopped', alumni: 'Finished' }[s]) || STAGE[s].word, counts[s], () => pick({ type: 'stage', id: s }), h('span', { class: `dot bg-${STAGE[s].tone}`, 'aria-hidden': 'true' }))),
+      pinned.length && !isSimple() ? h('span', { class: 'crm-views-sep', 'aria-hidden': 'true' }) : null,
+      (isSimple() ? [] : pinned).map(s => chipBtn(current.type === 'segment' && current.id === s.id, s.name, s.count, () => pick({ type: 'segment', id: s.id }), icon('star', 14, { filled: true }))),
+      isSimple() ? null : link('/segments', { class: 'crm-view ghost' }, icon('add', 14), 'Segment'));
+    viewsBar.hidden = isSimple() && viewsBar.childElementCount < 2;
   };
   const pick = async v => {
     current = v;
@@ -206,9 +207,9 @@ route('/clients', async (el, _params, view) => {
     hasBalance ? { key: 'balancePence', label: 'Balance', align: 'right', sort: c => c.balancePence ?? 0, render: c => h('span', { class: 't-num small' + (c.balancePence > 0 ? ' tone-attention' : ' muted') }, c.balancePence ? `£${(c.balancePence / 100).toFixed(2)}` : '—') } : null,
     { key: 'tags', label: 'Tags', render: c => h('span', { class: 'crm-cell-tags', title: c.tags.map(t => t.name).join(', ') || null },
       c.tags.slice(0, 1).map(t => tagChip({ ...t, name: t.name.length > 14 ? `${t.name.slice(0, 13)}…` : t.name })), c.tags.length > 1 ? h('span', { class: 'tiny muted' }, `+${c.tags.length - 1}`) : null) },
-  ].filter(Boolean);
+  ].filter(c => c && !(isSimple() && ['stage', 'health', 'onboarding', 'tags'].includes(c.key)));
   const table = dataTable({
-    columns, rows: [], selectable: bulk.length > 0, label: 'Clients', initialSort: { key: 'health', dir: 1 },
+    columns, rows: [], selectable: bulk.length > 0, label: 'Clients', initialSort: isSimple() ? { key: 'name', dir: 1 } : { key: 'health', dir: 1 },
     bulkActions: bulk.map(a => ({ label: a.label, icon: a.icon, run: rows => a.run(rows.map(r => r.id)) })),
     onRow: c => go(`/clients/${enc(c.id)}`),
     empty: 'Nobody in this view.',
@@ -285,8 +286,10 @@ route('/clients/:id/:tab?', async (el, params, view) => {
     fill(head,
       clientHero({ id, who, detail, extra, ctx, reload: reloadExtra }),
       error ? errorLine(error) : null,
-      h('nav', { class: 'ui-tabs crm-tabs', 'aria-label': 'Client' }, tabList.map(t =>
-        link(`/clients/${enc(id)}/${t.key}`, { class: 'ui-tab' + (t.key === tab ? ' sel' : ''), 'aria-current': t.key === tab ? 'page' : null }, t.label))));
+      h('nav', { class: 'ui-tabs crm-tabs', 'aria-label': 'Client' }, tabList.filter(t => !isSimple() || MAIN_TABS.includes(t.key) || t.key === tab).map(t =>
+        link(`/clients/${enc(id)}/${t.key}`, { class: 'ui-tab' + (t.key === tab ? ' sel' : ''), 'aria-current': t.key === tab ? 'page' : null }, t.label)),
+      isSimple() ? h('button', { type: 'button', class: 'ui-tab', 'aria-haspopup': 'menu', onclick: e => menu(e.currentTarget, tabList.filter(t => !MAIN_TABS.includes(t.key) && t.key !== tab)
+        .map(t => ({ label: t.label, onclick: () => go(`/clients/${enc(id)}/${t.key}`) })), { label: `More about ${ctx.name}` }) }, 'More', icon('expand_more', 16)) : null));
   };
   drawHead(details.get(id) || null);
   el.append(head, body);
@@ -358,9 +361,9 @@ function clientHero({ id, who, detail, extra, ctx, reload }) {
   const stats = [
     'billing.balance' in facts ? stat('Balance', facts['billing.balance'] ? money(facts['billing.balance']) : '£0', facts['billing.balance'] > 0 ? 'attention' : null) : null,
     'billing.credits' in facts && facts['billing.credits'] !== null ? stat('Credits left', String(facts['billing.credits'])) : null,
-    'billing.ltv' in facts && facts['billing.ltv'] !== null ? stat('Lifetime value', money(facts['billing.ltv'])) : null,
+    !isSimple() && 'billing.ltv' in facts && facts['billing.ltv'] !== null ? stat('Lifetime value', money(facts['billing.ltv'])) : null,
     stat('Next session', nb ? `${fmtShort(londonParts(nb.start).day)} · ${fmtTime(nb.start)}` : crm?.nextSessionAt ? `${fmtShort(londonParts(crm.nextSessionAt).day)} · ${fmtTime(crm.nextSessionAt)}` : 'None booked'),
-    facts['campaign.name'] ? stat('Campaign', String(facts['campaign.name'])) : null,
+    !isSimple() && facts['campaign.name'] ? stat('Campaign', String(facts['campaign.name'])) : null,
     stat('Last active', crm?.lastActiveAt ? fmtRelative(crm.lastActiveAt) : '—', crm?.daysQuiet >= 7 ? 'attention' : null),
     stat('With you since', who.since ? `${MONTHS[Number(String(who.since).slice(5, 7)) - 1]} ${String(who.since).slice(0, 4)}` : '—'),
   ];
@@ -376,20 +379,21 @@ function clientHero({ id, who, detail, extra, ctx, reload }) {
     life.birthday ? `Birthday ${Number(life.birthday.slice(3))} ${MONTHS[Number(life.birthday.slice(0, 2)) - 1]}` : 'Add birthday') : null;
   // Actions: the first few as buttons, the rest under More.
   const acts = registered.clientActions();
-  const shown = acts.slice(0, MAIN_ACTIONS), rest = acts.slice(MAIN_ACTIONS);
+  const main = isSimple() ? 4 : MAIN_ACTIONS;
+  const shown = acts.slice(0, main), rest = acts.slice(main);
   const actBtn = (a, i) => h('button', { type: 'button', class: 'btn' + (i === 0 ? ' primary' : ''), 'data-action': a.id, onclick: () => a.run(who) }, a.icon ? icon(a.icon, 18) : null, a.label);
   return h('section', { class: 'crm-hero' + (stage ? ` stage-${stage}` : '') },
     h('div', { class: 'crm-hero-top' },
       h('div', { class: 'crm-hero-id' },
         avatar(who.initials || who.name, 72),
         h('div', { class: 'crm-hero-text' },
-          h('div', { class: 'ui-eyebrow' }, link('/clients', null, 'Clients')),
+          isSimple() ? null : h('div', { class: 'ui-eyebrow' }, link('/clients', null, 'Clients')),
           h('h1', { class: 'crm-hero-name' }, who.name || 'Client'),
-          h('div', { class: 'crm-hero-pills' }, stageBtn, h('span', { class: 'pill crm-plan' }, icon('workspace_premium', 14), planName(who.plan)), detail ? statusPills(detail) : null))),
-      ringBox),
-    h('div', { class: 'crm-hero-tagrow' }, tagsBox),
+          h('div', { class: 'crm-hero-pills' }, isSimple() ? null : stageBtn, h('span', { class: 'pill crm-plan' }, icon('workspace_premium', 14), planName(who.plan)), detail ? statusPills(detail) : null))),
+      isSimple() ? null : ringBox),
+    isSimple() ? null : h('div', { class: 'crm-hero-tagrow' }, tagsBox),
     h('div', { class: 'crm-stats' }, stats),
-    h('div', { class: 'crm-hero-states' }, consentChip, outreachChip, pauseChip, endedChip, bday),
+    h('div', { class: 'crm-hero-states' }, isSimple() ? [pauseChip, endedChip] : [consentChip, outreachChip, pauseChip, endedChip, bday]),
     h('div', { class: 'crm-hero-actions' }, shown.map(actBtn),
       rest.length ? h('button', { type: 'button', class: 'btn', 'aria-haspopup': 'menu', onclick: e => menu(e.currentTarget, rest.map(a => ({ label: a.label, icon: a.icon, onclick: () => a.run(who) })), { label: `More for ${first}` }) }, icon('more_horiz', 18), 'More') : null));
 }

@@ -9,8 +9,8 @@ import { monthKey, monthName, scheduleLabel, sessionCredits, sessionPlanOut } fr
 import { allActions } from '../registry.mjs';
 import { likeAny, matchScore } from '../search.mjs';
 import { escapeHtml, plainPage } from '../pages.mjs';
-import { LIVE, PLATFORMS, cardPaymentsInfo, checkoutBase, ensureCustomer, payLinkUrl, payTokenInvoice, stripeApi, stripeOn } from '../stripe.mjs';
-import { newId, nowIso, tx } from '../store.mjs';
+import { LIVE, PLATFORMS, cardPaymentsInfo, checkoutBase, ensureCustomer, payLinkUrl, payTokenInvoice, liveSubscription, paymentsOn, stripeApi, stripeOn } from '../stripe.mjs';
+import { addColumn, newId, nowIso, tx } from '../store.mjs';
 import { render } from '../templating.mjs';
 import { addDays, daysBetween, londonClock, londonDay, londonToUtc, monthBounds } from '../time.mjs';
 
@@ -184,6 +184,10 @@ function schema(db) {
       client_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
       coach_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       ended_at TEXT, keep_chasing INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS billing_takes (
+      request_id TEXT PRIMARY KEY, coach_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      invoice_id TEXT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE, at TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS dunning_log (
       invoice_id TEXT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
       coach_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -204,6 +208,10 @@ function schema(db) {
       client_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       invoice_id TEXT REFERENCES invoices(id) ON DELETE SET NULL, amount_pence INTEGER NOT NULL, at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS discount_redemptions_discount ON discount_redemptions(discount_id);`);
+  // Shown to clients on Plans and prices, to buy by card. Packs from before that stay private until the coach shows them.
+  addColumn(db, 'packages', 'listed', 'INTEGER NOT NULL DEFAULT 0');
+  // An offer announced in the app (news.mjs): Plans and prices takes it off by itself.
+  addColumn(db, 'discounts', 'in_app', 'INTEGER NOT NULL DEFAULT 0');
 }
 
 // MARK: - Settings
@@ -575,6 +583,50 @@ function listInvoices(_req, ctx) {
   return { invoices: out };
 }
 
+/**
+ * The phone app's "Take payment", in one go: what for (an open invoice, a pack, or a few words and an amount), then either
+ * record the money (`how`: a METHOD, with a receipt in their messages) or `how: 'link'`, which messages them the bill.
+ * All or nothing, and the same `requestId` never does it twice: a phone that lost signal can safely ask again.
+ */
+function takePayment(_req, ctx) {
+  requireCoach(ctx);
+  const b = ctx.body, { db, config } = ctx;
+  const requestId = str(b.requestId, 'requestId', { max: 80 });
+  const how = oneOf(b.how, 'how', [...METHODS, 'link']);
+  const today = todayOf(ctx), now = requestNow(ctx), coachId = ctx.user.id;
+  const id = tx(db, () => {
+    const before = db.prepare('SELECT * FROM billing_takes WHERE request_id=?').get(requestId);
+    if (before) { if (before.coach_id !== coachId) fail(404, 'Not found'); return before.invoice_id; }
+    let inv;
+    if (b.invoiceId) {
+      inv = ownInvoice(ctx, b.invoiceId);
+      if (inv.status !== 'issued') fail(409, inv.status === 'paid' ? 'That invoice is already paid' : 'That invoice can\'t be paid');
+    } else {
+      const client = clientFor(ctx, b.clientId);
+      if (b.packageId) {
+        const pkg = ownRow(ctx, 'packages', b.packageId);
+        if (!pkg.active) fail(409, 'That pack is switched off');
+        inv = sellPackage(db, config, { coachId, client, pkg, startsOn: today, today, now }).invoice;
+        if (!inv) fail(400, 'That pack is free. Give it from the website');
+      } else {
+        const amount = int(b.amountPence, 'amountPence', { min: 1, max: MAX_UNIT });
+        inv = createDraft(db, { coachId, clientId: client.id, lines: linesFrom([{ description: b.description, unitPence: amount }]), today }).invoice;
+      }
+      // Paid on the spot, so it's due today; a bill keeps the usual days to pay.
+      inv = issueInvoice(db, config, inv, { today, dueOn: how === 'link' ? null : today, now, actingCoachId: coachId });
+    }
+    const client = clientFor(ctx, inv.client_id);
+    const due = outstandingOf(inv, creditedOf(db, inv.id));
+    if (due <= 0) fail(409, 'Nothing is owed on that invoice');
+    if (how === 'link') {
+      const sent = sendMessage(db, config, { coachId, clientId: client.id, text: invoiceMessage(db, config, inv), via: 'coachAction', now });
+      if (sent.message) db.prepare('UPDATE invoices SET sent_message_id=? WHERE id=?').run(sent.message.id, inv.id);
+    } else addPayment(db, config, { coachId, client, invoice: inv, amount: due, method: how, receivedOn: today, sendReceipt: true, now });
+    db.prepare('INSERT INTO billing_takes (request_id, coach_id, invoice_id, at) VALUES (?,?,?,?)').run(requestId, coachId, inv.id, now.toISOString());
+    return inv.id;
+  });
+  return { invoice: invoiceOut(db, ownInvoice(ctx, id), today) };
+}
 function invoiceFields(ctx) {
   const b = ctx.body;
   return {
@@ -1039,7 +1091,7 @@ function packageCatalogueOut(db, p) {
   const sold = db.prepare('SELECT COUNT(*) n FROM client_packages WHERE package_id=?').get(p.id).n;
   const active = db.prepare("SELECT COUNT(*) n FROM client_packages cp JOIN users cu ON cu.id=cp.client_id AND cu.coach_id=? WHERE cp.package_id=? AND cp.status='active'").get(p.coach_id, p.id).n;
   return { id: p.id, name: p.name, description: p.description, sessions: p.sessions, pricePence: p.price_pence, validDays: p.valid_days, bookingKind: p.booking_kind,
-    active: !!p.active, sold, activeCount: active, unitPence: Math.round(p.price_pence / p.sessions), createdAt: p.created_at };
+    active: !!p.active, listed: !!p.listed, sold, activeCount: active, unitPence: Math.round(p.price_pence / p.sessions), createdAt: p.created_at };
 }
 
 function packageFields(ctx, cur = null) {
@@ -1053,6 +1105,7 @@ function packageFields(ctx, cur = null) {
     validDays: g('validDays', v => int(v, 'validDays', { min: 1, max: 1000 }), cur?.valid_days ?? 90),
     bookingKind: g('bookingKind', v => oneOf(v, 'bookingKind', BOOKING_KINDS), cur?.booking_kind ?? 'any'),
     active: g('active', v => bool(v, 'active'), cur ? !!cur.active : true),
+    listed: g('listed', v => bool(v, 'listed'), cur ? !!cur.listed : false),
   };
 }
 
@@ -1065,8 +1118,8 @@ function createPackage(_req, ctx) {
   requireCoach(ctx);
   const f = packageFields(ctx);
   const id = newId('pk');
-  ctx.db.prepare('INSERT INTO packages (id, coach_id, name, description, sessions, price_pence, valid_days, booking_kind, active, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)')
-    .run(id, ctx.user.id, f.name, f.description, f.sessions, f.pricePence, f.validDays, f.bookingKind, f.active ? 1 : 0, nowIso());
+  ctx.db.prepare('INSERT INTO packages (id, coach_id, name, description, sessions, price_pence, valid_days, booking_kind, active, listed, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+    .run(id, ctx.user.id, f.name, f.description, f.sessions, f.pricePence, f.validDays, f.bookingKind, f.active ? 1 : 0, f.listed ? 1 : 0, nowIso());
   return { package: packageCatalogueOut(ctx.db, ctx.db.prepare('SELECT * FROM packages WHERE id=?').get(id)) };
 }
 
@@ -1074,8 +1127,8 @@ function updatePackage(_req, ctx) {
   requireCoach(ctx);
   const p = ownRow(ctx, 'packages', ctx.params.id);
   const f = packageFields(ctx, p);
-  ctx.db.prepare('UPDATE packages SET name=?, description=?, sessions=?, price_pence=?, valid_days=?, booking_kind=?, active=? WHERE id=?')
-    .run(f.name, f.description, f.sessions, f.pricePence, f.validDays, f.bookingKind, f.active ? 1 : 0, p.id);
+  ctx.db.prepare('UPDATE packages SET name=?, description=?, sessions=?, price_pence=?, valid_days=?, booking_kind=?, active=?, listed=? WHERE id=?')
+    .run(f.name, f.description, f.sessions, f.pricePence, f.validDays, f.bookingKind, f.active ? 1 : 0, f.listed ? 1 : 0, p.id);
   return { package: packageCatalogueOut(ctx.db, ctx.db.prepare('SELECT * FROM packages WHERE id=?').get(p.id)) };
 }
 
@@ -1167,7 +1220,7 @@ function onBookingCreated(db, _config, e) {
   const client = db.prepare("SELECT * FROM users WHERE id=? AND role='client'").get(e.clientId);
   if (!client) return;
   const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(p.bookingId);
-  if (!booking || booking.cancelled_at) return;
+  if (!booking || booking.cancelled_at || booking.free) return;
   if (coveredByPlan(db, client, booking)) return;
   const today = londonDay(new Date(e.at));
   const kind = p.kind ?? booking.kind;
@@ -1728,7 +1781,7 @@ const idOf = v => (typeof v === 'string' ? v : v?.id ?? null);
  * and on the ledger invoice's source_ref, beside the webhook's own event check.
  */
 function stripeEvent(db, config, e) {
-  if (e.type === 'checkout.session.completed') cardPaymentFromCheckout(db, config, e);
+  if (e.type === 'checkout.session.completed') { cardPaymentFromCheckout(db, config, e); packageFromCheckout(db, config, e); planOfferFromCheckout(db, e); }
   if (e.type === 'invoice.paid') ledgerSubscriptionInvoice(db, config, e);
 }
 
@@ -1747,6 +1800,105 @@ function cardPaymentFromCheckout(db, config, { session }) {
   const onInvoice = inv && ['issued', 'paid'].includes(inv.status) ? inv : null;
   addPayment(db, config, { coachId, client, invoice: onInvoice, amount: session.amount_total, method: 'card', receivedOn: londonDay(), reference,
     note: onInvoice ? 'Paid by card' : `Paid by card for ${inv?.number ?? 'an invoice'}`, sendReceipt: !!client.coach_id });
+}
+
+/**
+ * GET /api/packages: the one-off session packs a client can buy (their coach's, on sale and shown in the app), and the ones they have.
+ * A coach gets their own list, as clients see it.
+ */
+function shopPackages(_req, ctx) {
+  const { db, user } = ctx;
+  const today = londonDay(requestNow(ctx));
+  const coachId = user.role === 'coach' ? user.id : user.coach_id;
+  return {
+    packages: db.prepare('SELECT * FROM packages WHERE coach_id=? AND active=1 AND listed=1 AND price_pence>0 ORDER BY price_pence, name').all(coachId).map(p => ({
+      id: p.id, name: p.name, description: p.description, sessions: p.sessions, pricePence: p.price_pence, unitPence: Math.round(p.price_pence / p.sessions),
+      validDays: p.valid_days, bookingKind: p.booking_kind, offer: offerPrice(inAppOffer(db, user, 'package', p.price_pence), p.price_pence) })),
+    mine: user.role !== 'client' ? [] : db.prepare("SELECT * FROM client_packages WHERE client_id=? AND status='active' AND expires_on>=? ORDER BY expires_on").all(user.id, today).map(p => ({
+      id: p.id, name: p.name, sessionsLeft: p.sessions_total - p.sessions_used, sessionsTotal: p.sessions_total, expiresOn: p.expires_on, boughtAt: p.created_at })),
+  };
+}
+
+/**
+ * POST /api/packages/:id/checkout (client): Checkout for one pack. Nothing is written until the money arrives, so a page left
+ * unpaid leaves no invoice to chase. The pack as it was offered travels in the metadata: a later edit doesn't change what was bought.
+ */
+async function packageCheckout(_req, ctx) {
+  const { db, config, user } = ctx;
+  if (user.is_demo) fail(403, DEMO_CANT_PAY);
+  if (user.role !== 'client') fail(403, 'Clients only');
+  if (!paymentsOn(config)) fail(403, 'Payments are off on this server');
+  const platform = oneOf(ctx.body.platform, 'platform', PLATFORMS);
+  if (platform === 'ios' && !config.stripe.iosPurchase) fail(403, 'Paying isn\'t available in the iPhone app');
+  const p = db.prepare('SELECT * FROM packages WHERE id=? AND coach_id=? AND active=1 AND listed=1 AND price_pence>0').get(String(ctx.params.id), user.coach_id);
+  if (!p) fail(404, 'That isn\'t on sale any more');
+  const customer = await ensureCustomer(db, config, user);
+  const offer = inAppOffer(db, user, 'package', p.price_pence);
+  const metadata = { userId: user.id, coachId: p.coach_id, ...(offer ? { discountId: offer.id, cutPence: String(offer.cutPence) } : {}), packageId: p.id, name: p.name, sessions: String(p.sessions), validDays: String(p.valid_days), bookingKind: p.booking_kind };
+  const session = await stripeApi(config, 'POST', '/checkout/sessions', {
+    ...checkoutBase(config, { user, customer, kind: 'package', platform, metadata }), mode: 'payment',
+    line_items: [{ quantity: 1, price_data: { currency: 'gbp', unit_amount: p.price_pence - (offer?.cutPence ?? 0), product_data: { name: p.name, ...(offer ? { description: offer.name } : {}) } } }],
+    payment_intent_data: { metadata, description: p.name },
+  });
+  return { url: session.url };
+}
+
+/** A pack paid for in Checkout: the sessions, and an invoice issued and paid at once, all in the webhook's transaction. */
+function packageFromCheckout(db, config, { session }) {
+  const m = session?.metadata;
+  if (session?.mode !== 'payment' || !m?.packageId || session.payment_status !== 'paid' || !(session.amount_total > 0)) return;
+  const client = db.prepare("SELECT * FROM users WHERE id=? AND role='client'").get(m.userId);
+  if (!client?.coach_id) { console.warn(`Stripe checkout ${session.id}: no client with a coach for pack ${m.packageId}`); return; }
+  const reference = idOf(session.payment_intent) ?? session.id;
+  if (db.prepare("SELECT 1 FROM payments WHERE client_id=? AND method='card' AND reference=?").get(client.id, reference)) return;
+  const known = db.prepare('SELECT id, description FROM packages WHERE id=?').get(m.packageId);
+  const pkg = { id: known?.id ?? null, name: m.name, description: known?.description ?? '', sessions: Number(m.sessions), valid_days: Number(m.validDays), booking_kind: m.bookingKind, price_pence: session.amount_total };
+  const today = londonDay(), now = new Date(), coachId = client.coach_id;
+  const { clientPackage, invoice: draft } = sellPackage(db, config, { coachId, client, pkg, startsOn: today, today, now });
+  const issued = issueInvoice(db, config, draft, { today, dueOn: today, send: false, now, actingCoachId: coachId });
+  redeemed(db, client, m, issued.id);
+  addPayment(db, config, { coachId, client, invoice: issued, amount: session.amount_total, method: 'card', receivedOn: today, reference, note: 'Bought in the app', sendReceipt: true, now });
+  notifyCoach(db, config, coachId, { clientId: client.id, kind: 'packageBought', title: `${client.name} bought ${pkg.name}`, body: `${money(session.amount_total)} by card`,
+    path: `/clients/${client.id}/billing`, icon: 'inventory_2', tone: 'data', dedupe: `packageBought:${clientPackage.id}` });
+}
+
+/**
+ * The best offer announced in the app that this client can still use on a first payment for a plan, or a pack, at this price:
+ * {id, name, endsOn, cutPence}, or null. At least £1 is left to pay.
+ */
+function inAppOffer(db, user, kind, pricePence) {
+  if (user?.role !== 'client' || !user.coach_id || !(pricePence > 100)) return null;
+  if (kind === 'plan' && liveSubscription(db, user.id)) return null;
+  const today = londonDay(), lines = [{ kind, amount_pence: pricePence }];
+  let best = null;
+  for (const d of db.prepare("SELECT * FROM discounts WHERE coach_id=? AND in_app=1 AND active=1 AND client_id IS NULL AND applies_to IN ('any', ?)").all(user.coach_id, kind)) {
+    const check = checkDiscount(db, d, { clientId: user.id, lines, today });
+    const cutPence = check.ok ? Math.min(check.amountPence, pricePence - 100) : 0;
+    if (cutPence > (best?.cutPence ?? 0)) best = { id: d.id, name: d.name, endsOn: d.ends_on, cutPence };
+  }
+  return best;
+}
+const offerPrice = (o, pricePence) => (o ? { name: o.name, endsOn: o.endsOn, pricePence: pricePence - o.cutPence } : null);
+
+/** An in-app offer that was used, counted once it is paid for, so each client gets it once. */
+function redeemed(db, client, m, invoiceId = null) {
+  const d = m?.discountId ? db.prepare('SELECT id FROM discounts WHERE id=? AND coach_id=?').get(m.discountId, client.coach_id) : null;
+  if (d) db.prepare('INSERT INTO discount_redemptions (id, discount_id, coach_id, client_id, invoice_id, amount_pence, at) VALUES (?,?,?,?,?,?,?)').run(newId('dr'), d.id, client.coach_id, client.id, invoiceId, Number(m.cutPence) || 0, nowIso());
+}
+function planOfferFromCheckout(db, { session }) {
+  const m = session?.metadata;
+  if (session?.mode !== 'subscription' || !m?.discountId) return;
+  const client = db.prepare("SELECT * FROM users WHERE id=? AND role='client'").get(m.userId);
+  if (client?.coach_id && !db.prepare('SELECT 1 FROM discount_redemptions WHERE discount_id=? AND client_id=?').get(m.discountId, client.id)) redeemed(db, client, m);
+}
+
+/** Someone with a pack in date is a client even on the free plan, also once every session is booked. */
+function memberBy(db, user) {
+  return !!db.prepare("SELECT 1 FROM client_packages WHERE client_id=? AND status IN ('active','used') AND expires_on>=?").get(user.id, londonDay());
+}
+/** Sessions left that could cover a booking of this kind. */
+function packSessions(db, clientId, kind) {
+  return db.prepare("SELECT COALESCE(SUM(sessions_total - sessions_used),0) n FROM client_packages WHERE client_id=? AND status='active' AND expires_on>=? AND booking_kind IN ('any', ?)").get(clientId, londonDay(), kind).n;
 }
 
 /** A paid subscription invoice: one ledger invoice, issued and paid at once, so revenue, LTV and the export include it. */
@@ -2078,7 +2230,7 @@ function buildDemo(db, { coach, byName, today, rng }) {
     ['video5', 'Video 5-pack', 'Five video check-ins', 5, 17500, 60, 'video'],
   ]) {
     const id = newId('pk');
-    db.prepare('INSERT INTO packages (id, coach_id, name, description, sessions, price_pence, valid_days, booking_kind, active, created_at) VALUES (?,?,?,?,?,?,?,?,1,?)')
+    db.prepare('INSERT INTO packages (id, coach_id, name, description, sessions, price_pence, valid_days, booking_kind, active, listed, created_at) VALUES (?,?,?,?,?,?,?,?,1,1,?)')
       .run(id, coach.id, name, desc, sessions, pricePence, valid, kind, at(addDays(today, -180)));
     pk[key] = { id, name, description: desc, sessions, price_pence: pricePence, valid_days: valid, booking_kind: kind };
   }
@@ -2229,9 +2381,12 @@ export const feature = {
     r.add('GET', '/api/billing/payments', listPayments);
     r.add('POST', '/api/billing/payments', recordPayment);
     r.add('DELETE', '/api/billing/payments/:id', deletePayment);
+    r.add('POST', '/api/billing/take', takePayment);
     r.add('POST', '/api/billing/credit-notes', createCreditNote);
     r.add('POST', '/api/billing/refunds', createRefund);
     r.add('DELETE', '/api/billing/refunds/:id', deleteRefund);
+    r.add('GET', '/api/packages', shopPackages);
+    r.add('POST', '/api/packages/:id/checkout', packageCheckout);
     r.add('GET', '/api/billing/packages', listPackages);
     r.add('POST', '/api/billing/packages', createPackage);
     r.add('PUT', '/api/billing/packages/:id', updatePackage);
@@ -2313,7 +2468,7 @@ export const feature = {
       value: variableValue((db, client) => String(db.prepare("SELECT COALESCE(SUM(sessions_total - sessions_used),0) n FROM client_packages WHERE client_id=? AND status='active'").get(client.id).n)),
     },
   },
-  needs, inbox, search, forecast, timeline, exportFor, badges, renewals, offboarding, stripeEvent,
+  needs, inbox, search, forecast, timeline, exportFor, badges, renewals, offboarding, stripeEvent, memberBy, packSessions, inAppOffer,
   demo: {
     // No demo.tables: older tests build the demo before createApp has run feature schemas, so the foundation's wipe would hit
     // missing tables. The builder creates the tables if needed and clears the demo accounts' rows itself (children first).

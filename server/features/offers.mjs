@@ -1,3 +1,4 @@
+import { advancedOn } from '../advanced.mjs';
 import { randomInt } from 'node:crypto';
 import { clientFor, initials, ownRow, requestNow, requireCoach } from '../access.mjs';
 import { emit } from '../events.mjs';
@@ -322,7 +323,8 @@ function voidReferral(_req, ctx) {
 function mine(_req, ctx) {
   if (ctx.user.role !== 'client' || !ctx.user.coach_id) return { active: false, code: null, link: null, rewardText: null };
   const s = settingsRow(ctx.db, ctx.user.coach_id);
-  if (!s.active) return { active: false, code: null, link: null, rewardText: null };
+  // No new invitations from a page the coach can't see; a reward already earned is still paid.
+  if (!s.active || !advancedOn(ctx.db, ctx.user.coach_id)) return { active: false, code: null, link: null, rewardText: null };
   const code = tx(ctx.db, () => codeFor(ctx.db, ctx.user.coach_id, ctx.user));
   return { active: true, code, link: referralLink(ctx.db, ctx.config, ctx.user.coach_id, code), rewardText: rewardText(s) };
 }
@@ -419,7 +421,7 @@ export function reward(db, config, referralId, now = new Date()) {
   emit(db, 'referral.rewarded', { coachId, clientId: referrer.id, summary: `Referral reward: ${text}`, referralId: r.id, rewardKind: s.reward_kind });
   if (s.notify_referrer) {
     const { text: body } = render(db, coachId, referrer, s.reward_text || DEFAULT_REWARD_TEXT, { now, extra: { refereeFirst, reward: text } });
-    sendMessage(db, config, { coachId, clientId: referrer.id, text: body, via: 'automation', now });
+    sendMessage(db, config, { coachId, clientId: referrer.id, text: body, via: 'referral', now });
   }
   return ref;
 }

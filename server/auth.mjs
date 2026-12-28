@@ -69,6 +69,9 @@ export async function verifyGoogleToken(token, audiences, opts) {
 
 /** The coach new sign-ups belong to: PRIMARY_COACH_EMAIL's account, else the first real coach. */
 export function primaryCoachId(db, config) {
+  // Handed over on the website (team.mjs): that wins over the server's setting.
+  const chosen = db.prepare("SELECT u.id FROM meta m JOIN users u ON u.id=m.value AND u.role='coach' AND u.is_demo=0 WHERE m.key='main_coach'").get();
+  if (chosen) return chosen.id;
   if (config.primaryCoachEmail) {
     const row = db.prepare("SELECT id FROM users WHERE role='coach' AND lower(email)=lower(?)").get(config.primaryCoachEmail);
     if (row) return row.id;
@@ -88,11 +91,13 @@ export function setUpClient(db, clientId, coachId) {
   }
 }
 
-const isCoachEmail = (config, email) => !!email && config.coachEmails.includes(email.toLowerCase());
+/** A coach email: COACH_EMAILS, or one the main coach added on the website (coach_emails, team.mjs). */
+export const isCoachEmail = (db, config, email) => !!email && (config.coachEmails.includes(email.toLowerCase())
+  || !!db.prepare('SELECT 1 FROM coach_emails WHERE email=?').get(email.toLowerCase()));
 
 /**
  * Find or create the account for an Apple or Google identity. Coaches come
- * from COACH_EMAILS. A Google sign-in whose verified email matches an existing
+ * from COACH_EMAILS and Settings › Coaches. A Google sign-in whose verified email matches an existing
  * account joins that account, so a person (or the coach) who signed in with
  * Apple on an iPhone gets the same account on Android. With `createClients:
  * false` (the web) an unknown non-coach identity gets null instead of an account.
@@ -108,13 +113,13 @@ export function upsertIdentityUser(db, config, provider, claims, fullName, { cre
   if (existing) {
     if (email && existing.email !== email && provider === 'apple') db.prepare('UPDATE users SET email=? WHERE id=?').run(email, existing.id);
     if (!existing.email && email) db.prepare('UPDATE users SET email=? WHERE id=?').run(email, existing.id);
-    if (existing.role === 'client' && isCoachEmail(config, email)) db.prepare("UPDATE users SET role='coach', coach_id=NULL WHERE id=?").run(existing.id);
+    if (existing.role === 'client' && isCoachEmail(db, config, email)) db.prepare("UPDATE users SET role='coach', coach_id=NULL WHERE id=?").run(existing.id);
     return db.prepare('SELECT * FROM users WHERE id=?').get(existing.id);
   }
   const given = typeof fullName?.givenName === 'string' ? fullName.givenName.trim() : '';
   const family = typeof fullName?.familyName === 'string' ? fullName.familyName.trim() : '';
   const name = (`${given} ${family}`.trim() || (email ? email.split('@')[0] : 'New client')).slice(0, 80);
-  const role = isCoachEmail(config, email) ? 'coach' : 'client';
+  const role = isCoachEmail(db, config, email) ? 'coach' : 'client';
   // The coach web app signs people in but never signs clients up: that happens in the app.
   if (role === 'client' && !createClients) return null;
   const id = newId('u');
@@ -139,22 +144,29 @@ export const upsertAppleUser = (db, config, claims, fullName) => upsertIdentityU
 // MARK: - Sessions
 
 /** A session token. `web` sessions (the coach desk in a browser) last 30 days, the app's 180. */
-export function issueSession(db, userId, kind = 'app') {
+export function issueSession(db, userId, kind = 'app', { second = false } = {}) {
   const token = secret();
-  db.prepare('INSERT INTO sessions (hash, user_id, expires_at, created_at, kind) VALUES (?,?,?,?,?)')
-    .run(hash(token), userId, Date.now() + sessionDays(kind) * 86_400_000, nowIso(), kind);
+  db.prepare('INSERT INTO sessions (hash, user_id, expires_at, created_at, kind, second_at) VALUES (?,?,?,?,?,?)')
+    .run(hash(token), userId, Date.now() + sessionDays(kind) * 86_400_000, nowIso(), kind, second ? nowIso() : null);
   return token;
 }
 
 const sessionDays = kind => (kind === 'web' ? WEB_SESSION_DAYS : SESSION_DAYS);
 
-/** The signed-in user for a request, sliding the session's expiry; null when absent or expired. */
-export function sessionUser(db, req) {
+/** Coaches need the second step (second.mjs). The demo coach has only made-up clients and a shared code, so it doesn't. */
+export const needsSecond = (config, user) => !!config?.secondStep && user.role === 'coach' && !user.is_demo;
+
+/**
+ * The signed-in user for a request, sliding the session's expiry; null when absent or expired, or when a coach's
+ * session never passed the second step (signed in before it existed, or while still a client).
+ */
+export function sessionUser(db, req, config) {
   const header = req.headers.authorization ?? '';
   const m = /^Bearer ([A-Za-z0-9_-]{20,})$/.exec(header);
   if (!m) return null;
-  const row = db.prepare('SELECT s.hash, s.expires_at, s.kind session_kind, u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.hash = ?').get(hash(m[1]));
+  const row = db.prepare('SELECT s.hash, s.expires_at, s.kind session_kind, s.second_at, u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.hash = ?').get(hash(m[1]));
   if (!row || row.expires_at < Date.now()) return null;
+  if (needsSecond(config, row) && !row.second_at) return null;
   const days = sessionDays(row.session_kind);
   if (row.expires_at - Date.now() < (days - 1) * 86_400_000) {
     db.prepare('UPDATE sessions SET expires_at=? WHERE hash=?').run(Date.now() + days * 86_400_000, row.hash);

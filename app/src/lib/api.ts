@@ -9,6 +9,9 @@ export class ApiError extends Error { constructor(readonly status: number, messa
 /** No answer: no signal, too slow, or the server is down. Worth trying again. */
 export class OfflineError extends Error { constructor() { super("Can't reach JK Performance. Check your signal and try again."); } }
 
+/** What someone who hasn't bought anything yet reads where a plan or a pack is needed; `Problem` adds the way to the prices. */
+export const MEMBERS_ONLY = 'This opens when you have a membership or a session pack.';
+
 let token: string | null = null;
 let onSignedOut = () => {};
 let onReached = () => {};
@@ -36,7 +39,8 @@ export async function request<T>(method: string, path: string, body?: unknown, {
     // Only if this session is still the current one: a late 401 must not sign out the next person.
     if (res.status === 401 && sentWith && sentWith === token) onSignedOut();
     if (res.status >= 502 && res.status <= 504) throw new OfflineError();
-    throw new ApiError(res.status, (data as { error?: string } | null)?.error ?? 'Something went wrong. Try again.');
+    const why = (data as { error?: string } | null)?.error;
+    throw new ApiError(res.status, why === 'membership_required' ? MEMBERS_ONLY : why ?? 'Something went wrong. Try again.');
   }
   if (!quiet) onReached();
   return data as T;

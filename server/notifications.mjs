@@ -1,4 +1,5 @@
 import { initials, requireCoach } from './access.mjs';
+import { ADVANCED_KINDS, advancedOn } from './advanced.mjs';
 import { fail, instant, num } from './http.mjs';
 import { notify } from './push.mjs';
 import { afterCommit, coachPref, newId, nowIso, tx } from './store.mjs';
@@ -73,6 +74,7 @@ export function notifyCoach(db, config, coachId, { clientId = null, kind, title,
   // Settings › Notifications can switch any kind off (notify.prefs[kind] === false); default on.
   const prefs = coachPref(db, coachId, 'notify.prefs', {});
   if (prefs && typeof prefs === 'object' && prefs[kind] === false) return null;
+  if (ADVANCED_KINDS.has(kind) && !advancedOn(db, coachId)) return null;
   return tx(db, () => {
     if (dedupe && db.prepare('SELECT 1 FROM coach_notifications WHERE coach_id=? AND dedupe=? AND created_at>?')
       .get(coachId, dedupe, new Date(now.getTime() - DEDUPE_MS).toISOString())) return null;

@@ -1,4 +1,5 @@
 import { fail } from './http.mjs';
+import { hooks } from './registry.mjs';
 
 /**
  * Who a request acts on. A client always acts on themselves (a clientId they
@@ -36,11 +37,12 @@ export function requireCoach(ctx) {
 
 /**
  * Services a paying member gets. Off while testing (GATE_SERVICES unset);
- * when on, a client on the free plan is refused with a code the app knows.
+ * when on, a client on the free plan is refused with a code the app knows,
+ * unless they bought sessions outright (the billing feature's `memberBy` hook).
  */
 export function requireMember(ctx) {
   if (!ctx.config.gateServices || ctx.user.role === 'coach') return;
-  if (ctx.user.plan === 'none') fail(403, 'membership_required');
+  if (ctx.user.plan === 'none' && !hooks('memberBy').some(([, fn]) => fn(ctx.db, ctx.user))) fail(403, 'membership_required');
 }
 
 export const initials = name => name.split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join('') || '?';

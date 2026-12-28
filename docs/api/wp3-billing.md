@@ -29,6 +29,7 @@ codes, referrals), `revenue.mjs` (insights and forecast). Desk: `f-billing*.js|c
 | POST | `/api/billing/invoices/bulk` | `{ids:[…], action:'voidDrafts'\|'remind'}` | `{done, skipped}`; one foreign id is a 404 and nothing happens |
 | GET | `/api/billing/payments` | `?clientId=&from=&to=` | `{payments, creditNotes, refunds}` |
 | POST | `/api/billing/payments` | `{clientId, invoiceId?, amountPence, method:'bank'\|'cash'\|'card'\|'other', receivedOn, reference?, note?, sendReceipt?}` | `{payment, invoice?, messageId?}` |
+| POST | `/api/billing/take` | `{requestId, how: "cash"\|"bank"\|"card"\|"link", invoiceId}` or `{…, clientId, packageId}` or `{…, clientId, description, amountPence}` | `{invoice}`. The phone app's "Take payment", all or nothing: records the money with a receipt, or (`link`) messages them the bill. The same `requestId` never does it twice |
 | DELETE | `/api/billing/payments/:id` | – | `{ok}` (sets `voided_at`, re-derives the invoice) |
 | POST | `/api/billing/credit-notes` | `{clientId, invoiceId?, amountPence, reason}` | `{creditNote}`; against an invoice, at most its total less earlier credits |
 | POST | `/api/billing/refunds` | `{creditNoteId, amountPence, method, paidOn, reference?}` | `{refund}`; 400 above what the credit note has left |
@@ -73,7 +74,7 @@ codes, referrals), `revenue.mjs` (insights and forecast). Desk: `f-billing*.js|c
 
 | Method | Path | Body / query | Response |
 |---|---|---|---|
-| GET / POST | `/api/billing/packages` | `{name, description?, sessions 1–200, pricePence, validDays?, bookingKind?:'any'\|'inperson'\|'video'\|'group'}` | `{packages}` / `{package}` (+ `sold`, `activeCount`, `unitPence`) |
+| GET / POST | `/api/billing/packages` | `{name, description?, sessions 1–200, pricePence, validDays?, bookingKind?:'any'\|'inperson'\|'video'\|'group', listed?:false}` | `{packages}` / `{package}` (+ `sold`, `activeCount`, `unitPence`) |
 | PUT / DELETE | `/api/billing/packages/:id` | same (+ `active`) | `{package}` / `{ok, deactivated}` (a sold package is switched off) |
 | POST | `/api/billing/packages/:id/sell` | `{clientId, startsOn?, invoice?:true, issue?:false}` | `{clientPackage, invoice?}` (`issue` issues and sends) |
 | POST | `/api/billing/client-packages/:id/adjust` | `{delta −50…50, reason}` | `{clientPackage}` |

@@ -4,7 +4,7 @@ import { put } from '@/lib/api';
 import { plain } from '@/lib/format';
 import { useLoad } from '@/lib/load';
 import type { Direction, Prep } from '@/lib/types';
-import { Body, Button, Card, Field, Label, Loaded, Note, Page, Ring, Serif, Small, useAction } from '@/ui/kit';
+import { Body, Button, Card, Field, Label, Loaded, Note, NotYet, Page, Ring, Serif, Small, useAction } from '@/ui/kit';
 import { Choices } from '@/ui/choices';
 import { Status } from '@/ui/status';
 import { gap, type } from '@/ui/theme';
@@ -20,7 +20,7 @@ export default function Plan() {
     <Page refreshing={plan.refreshing} onRefresh={() => { void plan.refresh(); }}>
       <Label>Plan · This season</Label>
       <Status offline={plan.offline && !!plan.data} updates={false} />
-      <Loaded from={plan}>{d => d.locked ? <Card><Body>Planning with JK is part of a coaching plan. Message JK to talk about it.</Body></Card> : (
+      <Loaded from={plan}>{d => d.locked ? <NotYet>Planning with JK is part of a membership.</NotYet> : (
         <>
           <Serif heading size={28}>{plain(d.aim) || 'JK will set your *direction* with you.'}</Serif>
           {d.plannedLabel ? <Small>{d.plannedLabel}</Small> : null}

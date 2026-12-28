@@ -10,7 +10,7 @@
  * events, so the screen never redraws as a whole.
  */
 import {
-  MONTHS_LONG, errorLine, fill, fmtMoney, go, h, icon, link, parseDay, prefs, registered, route, state, toast, todayLondon,
+  MONTHS_LONG, errorLine, fill, fmtMoney, go, h, icon, isSimple, link, parseDay, prefs, registered, route, state, toast, todayLondon,
 } from './core.js';
 import { coachFirst, greeting, onRefresh, openBrief, summary } from './f-command-core.js';
 import { bento, tile } from './ui.js';
@@ -33,7 +33,7 @@ function dayLine(s) {
     s.needs ? part(s.needs, s.needs === 1 ? 'person needs you' : 'people need you') : h('span', { class: 'cmd-line-part' }, 'Nobody is waiting on you'),
     s.urgent ? h('span', { class: 'cmd-line-part cmd-line-urgent' }, icon('healing', 15), h('strong', { class: 't-num' }, String(s.urgent)), ' urgent') : null,
     part(s.sessionsToday, s.sessionsToday === 1 ? 'session' : 'sessions', { to: '/schedule' }),
-    s.inbox ? part(s.inbox, 'in your inbox', { to: '/inbox' }) : null,
+    s.inbox ? part(s.inbox, isSimple() ? 'to do' : 'in your inbox', { to: '/inbox' }) : null,
     s.duePence ? h('span', { class: 'cmd-line-part' }, h('strong', { class: 't-num' }, fmtMoney(s.duePence)), ' due') : null,
   ].filter(Boolean);
   return parts.flatMap((p, i) => (i ? [h('span', { class: 'cmd-line-sep', 'aria-hidden': 'true' }, '·'), p] : [p]));
@@ -49,9 +49,9 @@ route('/today', async (el, _params, view) => {
       h('div', { class: 'ui-eyebrow cmd-date' }, longDate(day)),
       h('h1', { class: 'cmd-hello' }, `${greeting()}, `, h('em', null, coachFirst(state.me?.name))),
       line),
-    h('div', { class: 'cmd-head-actions' }, briefBtn, customBtn));
+    isSimple() ? null : h('div', { class: 'cmd-head-actions' }, briefBtn, customBtn));
   const editBar = h('div', { class: 'cmd-editbar', hidden: true, role: 'region', 'aria-label': 'Customise Today' });
-  const grid = await widgetGrid(view, { editable: true });
+  const grid = await widgetGrid(view, { editable: !isSimple() });
   el.append(head, editBar, grid);
 
   const drawLine = async () => {
@@ -108,7 +108,7 @@ export async function widgetGrid(view, { all = false, editable = false } = {}) {
     b.apply(layout);
     box.bento = b;
   };
-  const saved = all ? null : await prefs.get(LAYOUT_KEY, null).catch(() => null);
+  const saved = all || isSimple() ? null : await prefs.get(LAYOUT_KEY, null).catch(() => null);
   const layout = Array.isArray(saved)
     // Widgets the saved layout does not know yet keep their defaults (shown or hidden), after the saved ones.
     ? [...saved, ...defaults().filter(d => !saved.some(s => s.id === d.id))]

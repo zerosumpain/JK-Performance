@@ -5,8 +5,9 @@ import { Platform, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { get } from '@/lib/api';
 import { useSession } from '@/lib/session';
-import { withApple, withAppleWeb, withCode, withGoogle, type SignedIn } from '@/lib/signin';
+import { withApple, withAppleWeb, withCode, withGoogle, type Answer, type Second } from '@/lib/signin';
 import { Body, Button, Field, Note, Page, Serif, useAction } from '@/ui/kit';
+import { SecondStep } from '@/ui/second';
 import { gap, gutter } from '@/ui/theme';
 
 type Config = { google: boolean; googleClientId: string | null; apple: boolean };
@@ -16,10 +17,11 @@ export default function Welcome() {
   const inset = useSafeAreaInsets();
   const act = useAction();
   const [config, setConfig] = useState<Config | null>(null);
-  const [code, setCode] = useState<string | null>(null);
+  const [code, setCode] = useState<string | null>(null), [second, setSecond] = useState<Second | null>(null);
   useEffect(() => { if (Platform.OS === 'android') get<Config>('/api/android/config').then(setConfig, () => {}); }, []);
-  const go = (how: () => Promise<SignedIn | null>) => act.run(async () => { const r = await how(); if (r) await signIn(r); });
+  const go = (how: () => Promise<Answer | null>) => act.run(async () => { const r = await how(); if (!r) return; if ('second' in r) setSecond(r.second); else await signIn(r); });
 
+  if (second) return <Page><SecondStep key={second.ticket} second={second} onDone={signIn} onBack={() => { setSecond(null); setCode(null); }} /></Page>;
   if (code !== null) {
     return (
       <Page>

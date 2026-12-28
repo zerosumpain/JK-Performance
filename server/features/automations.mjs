@@ -1,3 +1,4 @@
+import { ADVANCED_SQL } from '../advanced.mjs';
 import { initials, ownRow, requestNow, requireCoach } from '../access.mjs';
 import { emit } from '../events.mjs';
 import { actionCatalogue, aiFactsIn, checkParams, clientFacts, evaluate, factCatalogue, factsIn, foundationLookups, ownClients, resolveAudience, runAction, validateRules } from '../facts.mjs';
@@ -507,7 +508,7 @@ export function advanceRun(db, config, runId, now) {
 /** The 30 s clock: due runs of live automations, oldest first, 100 at a time. */
 export function advanceDue(db, config, now = new Date()) {
   const due = db.prepare(`SELECT r.id FROM automation_runs r JOIN automations a ON a.id=r.automation_id
-    WHERE r.status='active' AND r.next_at<=? AND a.status='live' ORDER BY r.next_at LIMIT 100`).all(now.toISOString());
+    WHERE r.status='active' AND r.next_at<=? AND a.status='live' AND ${ADVANCED_SQL('a.coach_id')} ORDER BY r.next_at LIMIT 100`).all(now.toISOString());
   for (const r of due) advanceRun(db, config, r.id, now);
   return due.length;
 }
@@ -520,7 +521,7 @@ function stopRun(db, run, outcome, now) {
 
 // MARK: - Triggers
 
-const liveOf = (db, coachId, type) => db.prepare("SELECT * FROM automations WHERE coach_id=? AND status='live' AND json_extract(trigger, '$.type')=?").all(coachId, type).map(rowParts);
+const liveOf = (db, coachId, type) => db.prepare(`SELECT * FROM automations WHERE coach_id=? AND status='live' AND ${ADVANCED_SQL('coach_id')} AND json_extract(trigger, '$.type')=?`).all(coachId, type).map(rowParts);
 
 /** Every event: stopOn, end of coaching, then event triggers. Synchronous, inside the drain's tx. */
 function onEvent(db, config, e) {
@@ -552,7 +553,7 @@ function onEvent(db, config, e) {
 /** The 15 min clock: who now matches each live "enters" automation. The first look only records. */
 export function evaluateEnters(db, config, now = new Date()) {
   let started = 0;
-  for (const a of db.prepare("SELECT * FROM automations WHERE status='live' AND json_extract(trigger, '$.type')='enters'").all().map(rowParts)) {
+  for (const a of db.prepare(`SELECT * FROM automations WHERE status='live' AND ${ADVANCED_SQL('automations.coach_id')} AND json_extract(trigger, '$.type')='enters'`).all().map(rowParts)) {
     try {
       const clients = db.prepare("SELECT * FROM users WHERE role='client' AND coach_id=?").all(a.coach_id);
       const facts = clientFacts(db, a.coach_id, clients.map(c => c.id), { only: factsIn(a.trigger.rules), now, forSending: hasClientFacing(a) });
@@ -576,7 +577,7 @@ export function evaluateEnters(db, config, now = new Date()) {
 export function runSchedules(db, config, now = new Date()) {
   let started = 0;
   const day = londonDay(now);
-  for (const a of db.prepare("SELECT * FROM automations WHERE status='live' AND json_extract(trigger, '$.type')='schedule'").all().map(rowParts)) {
+  for (const a of db.prepare(`SELECT * FROM automations WHERE status='live' AND ${ADVANCED_SQL('automations.coach_id')} AND json_extract(trigger, '$.type')='schedule'`).all().map(rowParts)) {
     const t = a.trigger;
     if (!t.days.includes(weekday(day))) continue;
     const slotAt = londonToUtc(day, t.at);
@@ -1131,6 +1132,13 @@ export const feature = {
   ],
 
   on: { '*': onEvent },
+
+  unattended: (db, coachId) => [{ count: db.prepare("SELECT COUNT(*) n FROM automations WHERE coach_id=? AND status='live'").get(coachId).n, one: 'automation', many: 'automations' }],
+  /** Steps that fell due while advanced tools were off never run late, and who matches or which slot passed meanwhile starts nothing. */
+  resumed(db, coachId, now) {
+    for (const r of db.prepare("SELECT * FROM automation_runs WHERE coach_id=? AND status='active' AND next_at<=?").all(coachId, now.toISOString())) stopRun(db, r, 'Stopped: fell due while advanced tools were off', now);
+    db.prepare("UPDATE automations SET evaluated_at=NULL, live_at=? WHERE coach_id=? AND status='live'").run(now.toISOString(), coachId);
+  },
 
   emits: {
     'automation.started': { label: 'An automation started for a client', payload: ['automationId', 'runId'] },

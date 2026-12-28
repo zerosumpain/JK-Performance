@@ -99,32 +99,6 @@ route('/guides', async (el, _params, view) => {
 
 // MARK: - Account
 
-/** Browsers signed in to the coach desk, and a button to sign them all out. */
-function webSessionsRow() {
-  const detail = h('div', { class: 'tiny faint' }, ' ');
-  const right = h('div');
-  const row = h('div', { class: 'row-card' }, iconTile(xicon('desktop')),
-    h('div', { class: 'grow' }, h('div', { class: 'strong' }, 'Coach desk on the web'), detail), right);
-  const show = s => {
-    fill(detail, s.count === 0 ? 'Not signed in on any browser'
-      : (s.count === 1 ? '1 browser' : `${s.count} browsers`) + (s.latestSignIn ? ` · last sign-in ${fmtRelative(s.latestSignIn)}` : ''));
-    fill(right, s.count > 0 ? button('Sign out all', async e => {
-      const ok = await confirmBox('Sign out every browser?', {
-        ok: 'Sign out all', danger: true,
-        detail: 'This ends every coach desk session, this browser included. You’ll need to sign in again here.',
-      });
-      if (!ok) return;
-      await busy(e.currentTarget, null, async () => {
-        await api('DELETE', '/api/auth/web-sessions');
-        // This browser's session has just gone too: back to sign-in.
-        window.dispatchEvent(new Event('jk:signout'));
-      });
-    }, { small: true }) : null);
-  };
-  api('GET', '/api/auth/web-sessions').then(show).catch(() => fill(detail, 'Couldn’t load browser sessions'));
-  return row;
-}
-
 /** Subscribe to every booking and class in a calendar app (webcal feed). Hidden for the demo coach, as on the iPhone. */
 function calendarCard(me) {
   const key = `jk.calendar.webcal.${me.id}`;
@@ -316,7 +290,7 @@ async function generalSection(box, view, me) {
   await coachSettingsSection(settingsBox, view);
 }
 
-/** The desk itself: theme, calendar feed, browsers, privacy. */
+/** The desk itself: theme, calendar feed, privacy. */
 function deskSection(box, _view, me) {
   const choice = prefs.peek('desk.theme', 'dark');
   box.append(
@@ -328,8 +302,7 @@ function deskSection(box, _view, me) {
     h('h2', { class: 'set-h' }, 'Desk and calendar'),
     rowCard(iconTile(xicon('hand')), 'Privacy policy', null, h('span', { class: 'faint' }, xicon('external', 18)),
       { href: '/privacy', target: '_blank', rel: 'noopener', class: 'row-link' }),
-    me.isDemo ? null : calendarCard(me),
-    webSessionsRow());
+    me.isDemo ? null : calendarCard(me));
 }
 
 /** Export, delete, sign out. */
@@ -351,6 +324,24 @@ function dataSection(box) {
 registerSettingsSection({ id: 'general', label: 'Coach profile', icon: 'person', order: 10, render: generalSection }, { fallback: true });
 registerSettingsSection({ id: 'desk', label: 'Desk and calendar', icon: 'desktop_windows', order: 20, render: deskSection }, { fallback: true });
 registerSettingsSection({ id: 'data', label: 'Your data', icon: 'shield', order: 95, render: dataSection }, { fallback: true });
+
+/** One switch: seven plain pages, or everything. What the hidden pages do by themselves stops with it. */
+async function toolsSection(box) {
+  const s = await api('GET', '/api/coach/advanced');
+  const status = h('div');
+  const flip = async (on, input) => {
+    const ok = !on || !s.running.length ? true : await confirmBox('Turn on advanced tools?', { ok: 'Turn on', detail: `This also restarts ${s.running.join(', ')}. Automation steps and broadcasts that fell due while they were off are dropped, not sent late. Campaigns and surveys carry on from today.` });
+    const done = ok && await busy(input, status, () => api('PUT', '/api/coach/advanced', { on }));
+    if (done) location.reload(); else input.checked = !on;
+  };
+  box.append(
+    h('h2', { class: 'set-h' }, 'Advanced tools'),
+    card(null, switchRow('Show advanced tools', s.on, flip, { detail: 'Adds the pipeline, segments, retention, campaigns, automations, broadcasts, templates, tasks, diary, reports and AI to the menu.' })),
+    h('p', { class: 'small muted' }, 'Turning them off hides them and pauses anything they send by themselves. Nothing is deleted.'),
+    s.running.length ? h('p', { class: 'small muted' }, s.on ? `Running now: ${s.running.join(', ')}. These pause when you turn this off.` : `Paused: ${s.running.join(', ')}.`) : null,
+    status);
+}
+registerSettingsSection({ id: 'tools', label: 'Advanced tools', icon: 'tune', order: 90, render: toolsSection });
 
 const kitOn = () => hashQuery().get('kit') === '1';
 

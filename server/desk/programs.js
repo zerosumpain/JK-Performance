@@ -13,7 +13,7 @@
  */
 import {
   addDays, api, avatar, button, clients, confirmBox, dot, emptyCard, errorLine, eyebrow, field, fill, firstName,
-  fmtRelative, fmtShort, go, h, icon, link, loading, londonParts, route, screenHeader, segmented, sheet, toast, todayLondon,
+  fmtRelative, fmtShort, go, h, icon, isSimple, link, loading, londonParts, route, screenHeader, segmented, sheet, toast, todayLondon,
 } from './core.js';
 
 // MARK: - Local helpers (candidates for core.js)
@@ -184,6 +184,8 @@ const dayMonth = iso => fmtShort(londonParts(iso).day);
 // MARK: - Routes
 
 const TABS = [['programs', 'Programs'], ['autoflows', 'Autoflows'], ['forms', 'Forms']];
+// An autoflow sends things by itself when someone joins, so its plain name says so.
+const SIMPLE_TABS = [['programs', 'Programmes'], ['forms', 'Forms'], ['autoflows', 'Automatic steps']];
 const tabLabel = t => TABS.find(([v]) => v === t)?.[1] ?? 'Programs';
 
 route('/programs/:tab?', (el, p, view) => renderScreen(el, p.tab, null, view));
@@ -199,8 +201,8 @@ function renderScreen(el, tabParam, openId, view) {
     : [];
   const body = h('div', { class: 'pg-body' });
   fill(el,
-    screenHeader('Templates & automation', tabLabel(tab), ...actions),
-    segmented(TABS, tab, v => go(`/programs/${v}`)),
+    screenHeader('Templates & automation', isSimple() ? 'Workouts' : tabLabel(tab), ...actions),
+    segmented(isSimple() ? SIMPLE_TABS : TABS, tab, v => go(`/programs/${v}`)),
     body);
   if (tab === 'programs') reload = programsTab(body, view, openId);
   else if (tab === 'autoflows') reload = autoflowsTab(body, view, openId);

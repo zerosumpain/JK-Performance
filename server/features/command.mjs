@@ -1,3 +1,4 @@
+import { ADVANCED_KINDS, advancedOn } from '../advanced.mjs';
 import { initials, requestNow, requireCoach } from '../access.mjs';
 import { AiError, complete, redactForAi, surnameOf } from '../ai.mjs';
 import { emit } from '../events.mjs';
@@ -178,7 +179,10 @@ function countsOf(items) {
   return counts;
 }
 
-const openCount = (db, coach, now) => inboxItems(db, coach, { now }).filter(i => i.status === 'open').length;
+/** What this coach's list shows: AI drafts and "make a task" belong to the advanced tools. */
+const shownItems = (db, coach, opts) => (advancedOn(db, coach.id) ? inboxItems(db, coach, opts)
+  : inboxItems(db, coach, opts).filter(i => i.kind !== 'draft').map(i => ({ ...i, actions: (i.actions ?? []).filter(a => a.id !== 'tasks') })));
+const openCount = (db, coach, now) => shownItems(db, coach, { now }).filter(i => i.status === 'open').length;
 
 function getInbox(_req, ctx) {
   requireCoach(ctx);
@@ -186,7 +190,7 @@ function getInbox(_req, ctx) {
   const filter = ctx.query.filter ?? 'all';
   if (filter !== 'all' && filter !== 'snoozed' && filter !== 'done' && !/^[a-z][a-zA-Z0-9-]{0,29}$/.test(filter)) fail(400, 'filter is not known');
   const max = ctx.query.limit === undefined ? 50 : num(Number(ctx.query.limit), 'limit', { min: 1, max: 200, int: true });
-  const all = inboxItems(ctx.db, ctx.user, { now });
+  const all = shownItems(ctx.db, ctx.user, { now });
   const urgentFirst = (a, b) => (a.tone === 'urgent') - (b.tone === 'urgent');
   let list;
   if (filter === 'snoozed') list = all.filter(i => i.status === 'snoozed').sort((a, b) => a.snoozeUntil.localeCompare(b.snoozeUntil));
@@ -453,15 +457,16 @@ const OTHER_KINDS = [
   { kind: 'detractor', feature: 'insights', label: 'Low pulse scores', detail: 'A client scores you 6 or below in a pulse survey.', urgent: true },
   { kind: 'waitlist.matched', feature: 'calsync', label: 'Waitlist matches', detail: 'A freed slot suits someone on the waitlist.' },
   { kind: 'lead', feature: 'leads', label: 'New enquiries', detail: 'Someone fills in your enquiry form.' },
+  { kind: 'packageBought', feature: 'billing', label: 'One-off purchases', detail: 'A client buys a session pack in the app.' },
   { kind: 'invoiceOverdue', feature: 'billing', label: 'Overdue invoices', detail: 'Dunning reaches the step where a personal word helps.' },
   { kind: 'invoiceDraft', feature: 'billing', label: 'Invoices ready to issue', detail: 'A recurring or campaign invoice is drafted for you.' },
   { kind: 'task', feature: 'tasks', label: 'Tasks due', detail: 'One of your tasks falls due.' },
   { kind: 'streak', feature: 'accountability', label: 'Streak milestones', detail: 'A client reaches a 7, 14, 30, 60 or 100-day streak.' },
   { kind: 'automation', feature: 'automations', label: 'Automation limits', detail: 'An automation hits its daily limit.' },
 ];
-const allNotifyKinds = () => {
-  const loaded = new Set(featureNames());
-  return [...NOTIFY_KINDS, ...OTHER_KINDS.filter(k => loaded.has(k.feature))];
+const allNotifyKinds = (db, coachId) => {
+  const loaded = new Set(featureNames()), advanced = advancedOn(db, coachId);
+  return [...NOTIFY_KINDS, ...OTHER_KINDS.filter(k => loaded.has(k.feature) && (advanced || !ADVANCED_KINDS.has(k.kind)))];
 };
 
 const kindOn = (db, coachId, kind) => {
@@ -519,7 +524,7 @@ const handlers = {
 
 function notifySettingsOut(db, coachId) {
   return {
-    kinds: allNotifyKinds().map(k => ({ kind: k.kind, label: k.label, detail: k.detail, urgent: !!k.urgent, on: kindOn(db, coachId, k.kind) })),
+    kinds: allNotifyKinds(db, coachId).map(k => ({ kind: k.kind, label: k.label, detail: k.detail, urgent: !!k.urgent, on: kindOn(db, coachId, k.kind) })),
     pushUrgent: coachPref(db, coachId, 'notify.push.urgent', true) !== false,
     quietHours: quietWindow(coachPref(db, coachId, 'notify.quietHours'), { start: '22:00', end: '06:30' }),
   };
@@ -534,7 +539,7 @@ const CLOCK = /^([01]\d|2[0-3]):[0-5]\d$/;
 function putNotifySettings(_req, ctx) {
   requireCoach(ctx);
   const b = ctx.body ?? {};
-  const known = new Set(allNotifyKinds().map(k => k.kind));
+  const known = new Set(allNotifyKinds(ctx.db, ctx.user.id).map(k => k.kind));
   let kinds = null;
   if (b.kinds !== undefined) {
     if (!b.kinds || typeof b.kinds !== 'object' || Array.isArray(b.kinds)) fail(400, 'kinds must be an object of kind: true|false');

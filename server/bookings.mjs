@@ -2,6 +2,7 @@ import { clientFor, coachIdOf, requireCoach, requireMember } from './access.mjs'
 import { clock, day, fail, instant, num, oneOf, str } from './http.mjs';
 import { isPerSession, planOf } from './plans.mjs';
 import { sessionCredits } from './sessionplan.mjs';
+import { hooks } from './registry.mjs';
 import { coachSettings, meetingUrl } from './settings.mjs';
 import { emit } from './events.mjs';
 import { sendMessage } from './messages.mjs';
@@ -274,7 +275,7 @@ function bookingOut(db, b, viewer) {
     refundable: Date.parse(b.start) - Date.now() >= noticeHours * 3_600_000,
     // A video call's room: its own link, else the coach's default room; null until one exists ("Details", not "Join").
     meetingUrl: mine ? resolvedMeetingUrl(db, b) : null,
-    seriesId: b.series_id ?? null,
+    seriesId: b.series_id ?? null, free: !!b.free,
   };
 }
 
@@ -333,6 +334,8 @@ export function insertBooking(db, { coachId, client, kind, start, end, location,
   return id;
 }
 
+/** Sessions left in packs the client bought that cover this kind of booking (the billing feature takes one off when it hears of it). */
+const packSessions = (db, client, kind) => hooks('packSessions').reduce((n, [, fn]) => n + fn(db, client.id, kind), 0);
 const usesCreditFor = (ctx, client) => { const p = planOf(ctx.db, client); return p.credits > 0 || isPerSession(p) || ctx.config.gateServices === false; };
 
 function createBooking(_req, ctx) {
@@ -351,7 +354,7 @@ function createBooking(_req, ctx) {
   // The coach booking on a client's behalf still uses the client's credit, so the allowance means one thing.
   const usesCredit = usesCreditFor(ctx, client);
   const out = tx(ctx.db, () => {
-    if (ctx.config.gateServices && credits(ctx.db, client, startDay).creditsLeft < 1) fail(409, 'No session credits left this month');
+    if (ctx.config.gateServices && credits(ctx.db, client, startDay).creditsLeft < 1 && packSessions(ctx.db, client, kind) < 1) fail(409, client.plan === 'none' ? 'No sessions left. See Plans and prices to add more' : 'No session credits left this month');
     const id = insertBooking(ctx.db, { coachId, client, kind, start: slot.start, end: slot.end, location: kind === 'video' ? 'Video call' : slot.location, purpose, usesCredit, byRole: ctx.user.role });
     return bookingOut(ctx.db, ctx.db.prepare('SELECT * FROM bookings WHERE id=?').get(id), ctx.user);
   });
@@ -379,6 +382,7 @@ function cancelBooking(_req, ctx) {
   const late = !isCoach && isLate(policy, b, now);
   // Early enough, the coach cancelling, or a policy that never forfeits: the booking goes, and with it the credit it used.
   const refunded = isCoach || !late || !policy.forfeitCredit;
+  const going = b.kind === 'group' ? ctx.db.prepare('SELECT user_id id FROM class_attendees WHERE booking_id=?').all(b.id) : [];
   tx(ctx.db, () => {
     if (refunded) ctx.db.prepare('DELETE FROM bookings WHERE id=?').run(b.id);
     else ctx.db.prepare('UPDATE bookings SET cancelled_at=? WHERE id=?').run(nowIso(), b.id);
@@ -390,6 +394,7 @@ function cancelBooking(_req, ctx) {
     const other = isCoach ? b.client_id : b.coach_id;
     notify(ctx.db, ctx.config, other, { title: `${ctx.user.name} cancelled`, body: `${b.title ?? 'Session'} · ${when(b.start)}`, kind: 'booking', clientId: b.client_id });
   }
+  for (const g of going) notify(ctx.db, ctx.config, g.id, { title: `${b.title ?? 'Your class'} is cancelled`, body: `It was ${when(b.start)}.`, kind: b.free ? 'news' : 'booking' });
   return { ok: true, refunded, late };
 }
 
@@ -517,19 +522,23 @@ function reschedule(_req, ctx) {
 
 // MARK: - Group classes
 
+/** One group class in the coach's calendar; `free` ones are open to every client, with no membership and no session used. In the caller's tx. */
+export function insertClass(db, { coachId, title, start, end, location, capacity, free = false }) {
+  const id = newId('b');
+  db.prepare("INSERT INTO bookings (id, coach_id, kind, start, end, location, title, capacity, free, created_at) VALUES (?,?,'group',?,?,?,?,?,?,?)")
+    .run(id, coachId, start, end, location, title, capacity, free ? 1 : 0, nowIso());
+  emit(db, 'booking.created', { coachId, clientId: null, summary: `${title} · ${shortWhen(start)}`, ...bookingPayload({ id, kind: 'group', start }, 'coach') });
+  return id;
+}
+
 function createClass(_req, ctx) {
   requireCoach(ctx);
   const b = ctx.body;
   const start = instant(b.start, 'start'), end = instant(b.end, 'end');
   if (end <= start) fail(400, 'end is before start');
-  const id = newId('b');
-  const title = str(b.title, 'title', { max: 80 });
-  tx(ctx.db, () => {
-    ctx.db.prepare("INSERT INTO bookings (id, coach_id, kind, start, end, location, title, capacity, created_at) VALUES (?,?,'group',?,?,?,?,?,?)").run(
-      id, ctx.user.id, start, end, str(b.location ?? '', 'location', { max: 80, min: 0 }), title,
-      num(b.capacity, 'capacity', { min: 1, max: 100, int: true }), nowIso());
-    emit(ctx.db, 'booking.created', { coachId: ctx.user.id, clientId: null, summary: `${title} · ${shortWhen(start)}`, ...bookingPayload({ id, kind: 'group', start }, 'coach') });
-  });
+  const c = { coachId: ctx.user.id, start, end, title: str(b.title, 'title', { max: 80 }), location: str(b.location ?? '', 'location', { max: 80, min: 0 }),
+    capacity: num(b.capacity, 'capacity', { min: 1, max: 100, int: true }) };
+  const id = tx(ctx.db, () => insertClass(ctx.db, c));
   return bookingOut(ctx.db, ctx.db.prepare('SELECT * FROM bookings WHERE id=?').get(id), ctx.user);
 }
 
@@ -540,9 +549,9 @@ function classFor(ctx) {
 }
 
 function joinClass(_req, ctx) {
-  requireMember(ctx);
   if (ctx.user.role !== 'client') fail(403, 'Clients only');
   const b = classFor(ctx);
+  if (!b.free) requireMember(ctx);
   if (Date.parse(b.start) <= Date.now()) fail(409, 'That class has already started');
   tx(ctx.db, () => {
     const n = ctx.db.prepare('SELECT COUNT(*) n FROM class_attendees WHERE booking_id=?').get(b.id).n;
@@ -555,8 +564,8 @@ function joinClass(_req, ctx) {
 }
 
 function leaveClass(_req, ctx) {
-  requireMember(ctx);
   const b = classFor(ctx);
+  if (!b.free) requireMember(ctx);
   tx(ctx.db, () => {
     const left = ctx.db.prepare('DELETE FROM class_attendees WHERE booking_id=? AND user_id=?').run(b.id, ctx.user.id).changes;
     if (left) emit(ctx.db, 'booking.cancelled', { coachId: b.coach_id, clientId: ctx.user.id, summary: `Left ${b.title} · ${shortWhen(b.start)}`, ...bookingPayload(b, ctx.user.role, { refunded: true }) });

@@ -19,13 +19,16 @@
  * approval in the composer (F18); sending it records `approved`.
  */
 import {
-  api, apiBlob, avatar, clients, emptyCard, errorLine, fill, firstName, fmtShort, fmtTime, foundationApi, h, hasFeature, hashQuery, icon, link, live, londonParts,
+  api, apiBlob, avatar, clients, emptyCard, errorLine, fill, firstName, fmtShort, fmtTime, foundationApi, go, h, hasFeature, hashQuery, icon, isSimple, link, live, londonParts,
   q, refreshBadges, route, screenHeader, setCrumbs, setHashQuery, state, toast, todayLondon, DAYS, MONTHS, parseDay,
 } from './core.js';
 import { composer } from './composer.js';
 import { aiStatus, briefBody } from './f-ai.js';
 import { consentChip, fmtSecs, voiceBubble } from './f-voice.js';
-import { pushLayer, scoreRing, skeleton } from './ui.js';
+import { pushLayer, scoreRing, skeleton, tabs } from './ui.js';
+
+/** The simple desk's Messages: conversations, and everything else clients sent (the Inbox). */
+export const messageTabs = on => tabs([{ id: 'chats', label: 'Conversations' }, { id: 'todo', label: 'To do' }], on, id => go(id === 'todo' ? '/inbox' : '/messages'), { label: 'Messages' });
 
 const POLL_MS = 15_000;
 const enc = encodeURIComponent;
@@ -57,7 +60,7 @@ route('/messages/:id?', async (el, { id }, view) => {
   const filter = h('input', { type: 'search', class: 'thread-filter', placeholder: 'Find a conversation', 'aria-label': 'Find a conversation' });
   const pane = h('section', { class: 'thread-pane' });
   const layout = h('div', { class: 'msg-layout' + (id ? ' has-thread' : '') },
-    h('div', { class: 'msg-side' }, screenHeader('Engage', 'Messages'), h('div', { class: 'thread-filter-row' }, icon('search', 16), filter), listBox), pane);
+    h('div', { class: 'msg-side' }, screenHeader('Engage', 'Messages'), isSimple() ? messageTabs('chats') : null, h('div', { class: 'thread-filter-row' }, icon('search', 16), filter), listBox), pane);
   el.append(layout);
 
   // MARK: Thread list

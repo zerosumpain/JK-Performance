@@ -221,6 +221,10 @@ export function planOfSubscription(db, sub) {
   };
 }
 
+/** A Stripe coupon that takes an in-app offer off one payment, the first. Returns its id. */
+export const firstPaymentCoupon = async (config, { id, name, cutPence }) => (await stripeApi(config, 'POST', '/coupons',
+  { amount_off: cutPence, currency: 'gbp', duration: 'once', name: name.slice(0, 40), metadata: { discountId: id } }, { idempotencyKey: `jk-coupon-${id}-${cutPence}` })).id;
+
 /** The client's subscription to show: the newest live one, else the newest of any status; null if never subscribed. */
 export function currentSubscription(db, userId) {
   return db.prepare(`SELECT * FROM stripe_subscriptions WHERE user_id=?

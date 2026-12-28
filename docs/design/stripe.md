@@ -50,6 +50,8 @@ Status → plan: `active`, `trialing`, `past_due` keep the subscription's plan; 
 |---|---|---|---|---|
 | GET | `/api/payments` | public | `?platform=ios\|android\|web` | `{enabled, provider:'stripe'\|null, canPurchase}`; `canPurchase` false on iOS when `IOS_PURCHASE=off` |
 | POST | `/api/me/checkout` | client | `{plan, interval:'month'\|'year', platform}` | `{url}` (Stripe Checkout, mode subscription). 409 if they already have a live subscription (use change). 403 when purchasing is off for the platform. |
+| GET | `/api/packages` | signed in | – | `{packages:[{id, name, description, sessions, pricePence, unitPence, validDays, bookingKind}], mine:[{id, name, sessionsLeft, sessionsTotal, expiresOn, boughtAt}]}`: the coach's one-off packs that are on sale and `listed`, and the client's own in date |
+| POST | `/api/packages/:id/checkout` | client | `{platform}` | `{url}` (Checkout, mode payment). Nothing is written until it is paid. 404 once it is off sale or not `listed`. |
 | POST | `/api/me/subscription` | client | `{plan, interval}` | `Me` (bare, like `POST /api/me/membership`). Switch plan on the live subscription with proration (Stripe `subscriptions` update, `proration_behavior=create_prorations`). `plan:'none'` = cancel at period end. Same plan + interval as now with `cancel_at_period_end` set = resume. |
 | POST | `/api/me/billing-portal` | client | `{platform}` | `{url}` (Stripe Customer Portal: card, receipts, cancel; `return_url` = `<PUBLIC_URL>/pay/done?kind=portal&platform=<platform>`). 404 without a customer. |
 | POST | `/api/billing/invoices/:id/checkout` | client (own invoice) | `{platform}` | `{url}` (Checkout, mode payment, for what is still owed). 409 if nothing is owed. |
@@ -84,6 +86,8 @@ and something is owed.
 - `checkout.session.completed`: subscription mode → upsert `stripe_subscriptions` from the session's subscription (fetch it), set the
   plan. Payment mode with `metadata.invoiceId` → record a ledger payment on that invoice: method `card`, `reference` = the PaymentIntent
   id, `receivedOn` today (London), receipt sent like a hand-recorded payment.
+  Payment mode with `metadata.packageId` → the sessions, an invoice issued and paid at once, a receipt, and a note to the coach. The pack
+  as it was offered (name, sessions, days, kind) travels in the metadata, so an edit during checkout changes nothing. Once per PaymentIntent.
 - `customer.subscription.created|updated|deleted`: mirror the row; set or clear the plan (status rules above); emit `membership.changed`
   only when `users.plan` actually changes.
 - `invoice.paid` for a subscription: the ledger gets an invoice (source `stripe`, `source_ref` = `in_…`, one line "<Plan> membership,
@@ -93,6 +97,20 @@ and something is owed.
 
 Account deletion (`DELETE /api/me`) cancels a live subscription immediately before erasing (like Apple token revocation), and keeps
 going if Stripe is unreachable (logged).
+
+## Plans and prices in the app (December 2026)
+
+`app/src/app/billing.tsx` shows subscriptions and one-off packs. Names, wording, prices and what is on sale come from the desk's Plans &
+prices page each time it opens, so a change needs no app release. Sections below about `MembershipView` describe the retired native apps.
+
+- `listed` (plans: on by default; packs: off for ones made before this, on in the desk's form for new ones) says whether clients see it.
+- **What phones may sell.** Apple 3.1.3(d) and (e) allow card payment for live one-to-one services and things used outside the app;
+  anything that is only digital needs Apple's in-app purchase. So `soldOnPhones` is true only for plans that include `sessions`, and the
+  server refuses the others for `platform` ios and android. The app doesn't mention them: pointing elsewhere breaks 3.1.1.
+- A client with a pack in date is a member while `GATE_SERVICES` is on, even with no plan (`memberBy`), and can book until its sessions run
+  out (`packSessions`).
+- A refund in Stripe doesn't take sessions back: adjust the pack and record the refund on the client's Billing tab.
+- `billing` is also where `jkperformance://billing` lands, so a phone that closed the app during payment opens the right screen.
 
 ## Apps (iOS and Android, same behaviour)
 

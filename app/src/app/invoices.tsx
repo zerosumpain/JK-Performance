@@ -5,7 +5,7 @@ import type { Invoice } from '@/lib/types';
 import { Bar, Body, Card, Label, Loaded, Page, Row, Serif } from '@/ui/kit';
 import { gap, type } from '@/ui/theme';
 
-/** What's owed and what's paid. Paying happens through the link JK sends, never in the app. */
+/** What's owed and what's paid. An invoice is paid through the link JK sends; plans and packs are bought on Plans and prices. */
 export default function Invoices() {
   const mine = useLoad<{ balancePence: number; invoices: Invoice[] }>('/api/billing/mine');
   return (

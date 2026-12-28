@@ -30,6 +30,7 @@ export function fakeStripe() {
       f.customers.set(c.id, c);
       return reply(200, c);
     }
+    if (method === 'POST' && path === '/coupons') return reply(200, { id: id('coupon'), object: 'coupon', amount_off: Number(params.amount_off), duration: params.duration });
     if (method === 'GET' && path === '/prices') {
       const key = params['lookup_keys[0]'];
       return reply(200, { object: 'list', data: [...f.prices.values()].filter(p => p.lookup_key === key) });

@@ -74,6 +74,11 @@ export function closeAllStreams() {
   for (const [coachId, list] of [...streams]) for (const s of [...list]) { remove(coachId, s); s.out.end(); }
 }
 
+/** End one coach's streams (signed out elsewhere, or removed). A browser still signed in opens a new one. */
+export function closeStreamsOf(coachId) {
+  for (const s of [...(streams.get(coachId) ?? [])]) { remove(coachId, s); s.out.end(); }
+}
+
 export function streamRoutes(r) {
   r.add('GET', '/api/coach/stream', open);
 }

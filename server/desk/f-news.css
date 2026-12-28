@@ -1,0 +1,5 @@
+/* News & offers */
+.nw-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px;margin:14px 0}
+.nw-card{display:flex;flex-direction:column;gap:10px}
+.nw-card>.row.end{margin-top:auto}
+.nw-body{white-space:pre-line}

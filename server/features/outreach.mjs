@@ -1,3 +1,4 @@
+import { ADVANCED_SQL } from '../advanced.mjs';
 import { clientFor, initials, ownRow, requestNow, requireCoach } from '../access.mjs';
 import { emit } from '../events.mjs';
 import { factsIn, resolveAudience, validateRules } from '../facts.mjs';
@@ -170,7 +171,7 @@ function finishBroadcasts(db, now) {
 export function sendDue(db, config, now = new Date(), { broadcastId = null, max = 400 } = {}) {
   const rows = broadcastId
     ? db.prepare("SELECT id FROM scheduled_messages WHERE status='scheduled' AND send_at<=? AND broadcast_id=? ORDER BY send_at LIMIT ?").all(now.toISOString(), broadcastId, max)
-    : db.prepare("SELECT id FROM scheduled_messages WHERE status='scheduled' AND send_at<=? ORDER BY send_at LIMIT ?").all(now.toISOString(), max);
+    : db.prepare(`SELECT id FROM scheduled_messages WHERE status='scheduled' AND send_at<=? AND (broadcast_id IS NULL OR ${ADVANCED_SQL('scheduled_messages.coach_id')}) ORDER BY send_at LIMIT ?`).all(now.toISOString(), max);
   let sent = 0;
   for (const r of rows) {
     try { if (sendOne(db, config, r.id, now) === 'sent') sent++; } catch (e) { console.error(`Scheduled message ${r.id} failed`, e); }
@@ -545,6 +546,14 @@ export const feature = {
     r.add('GET', '/api/outreach/summary', summary);
   },
 
+  unattended: (db, coachId) => [{ count: db.prepare("SELECT COUNT(*) n FROM broadcasts WHERE coach_id=? AND status='scheduled'").get(coachId).n, one: 'scheduled broadcast', many: 'scheduled broadcasts' }],
+  /** A broadcast whose time passed while advanced tools were off is cancelled, never sent late. */
+  resumed(db, coachId, now) {
+    for (const b of db.prepare("SELECT id FROM broadcasts WHERE coach_id=? AND status='scheduled' AND send_at<=?").all(coachId, now.toISOString())) {
+      db.prepare("UPDATE scheduled_messages SET status='cancelled', error='cancelled', outcome='Cancelled' WHERE broadcast_id=? AND status='scheduled'").run(b.id);
+      db.prepare("UPDATE broadcasts SET status='cancelled', updated_at=? WHERE id=?").run(now.toISOString(), b.id);
+    }
+  },
   clocks: [{ id: 'outreach.send', everyMs: 20_000, run: (db, config, now) => sendDue(db, config, now) }],
 
   on: {

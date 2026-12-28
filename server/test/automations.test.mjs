@@ -213,7 +213,7 @@ test('a schedule fires once per slot, across a restart of the store', async () =
     const coachId = newId('u'), clientId = newId('u');
     db.prepare("INSERT INTO users (id, apple_sub, name, role, created_at) VALUES (?,?,'Coach C','coach',?)").run(coachId, `s-${coachId}`, nowIso());
     db.prepare("INSERT INTO users (id, apple_sub, name, role, coach_id, created_at) VALUES (?,?,'Cara Client','client',?,?)").run(clientId, `s-${clientId}`, coachId, nowIso());
-    db.prepare("INSERT INTO coach_prefs (coach_id, key, value, updated_at) VALUES (?, 'outreach.quietHours', 'null', ?)").run(coachId, nowIso());
+    db.prepare("INSERT INTO coach_prefs (coach_id, key, value, updated_at) VALUES (?, 'outreach.quietHours', 'null', ?), (?, 'desk.advanced', 'true', ?)").run(coachId, nowIso(), coachId, nowIso());
     db.prepare(`INSERT INTO automations (id, coach_id, name, status, trigger, steps, settings, created_at, updated_at, live_at) VALUES ('au_s', ?, 'Monday nudge', 'live', ?, ?, ?, ?, ?, ?)`)
       .run(coachId, JSON.stringify({ type: 'schedule', days: [3], at: '08:00', audience: { everyone: true } }), JSON.stringify([{ id: 's1', type: 'wait', days: 1 }]),
         JSON.stringify({ reentry: 'always' }), nowIso(), nowIso(), '2026-06-01T00:00:00Z');

@@ -51,7 +51,7 @@ scripts/app-emulator.sh setup|start|adb|shot|stop       # a real Android phone, 
 
 ## Rules worth knowing
 
-- **Trainers and clients see different screens.** The client screens only work for a client; a trainer lands on `coach.tsx`.
+- **Trainers and clients see different screens.** The client screens only work for a client; a trainer lands on `(coach)/day.tsx`.
 - **`predictiveBackGestureEnabled` stays off.** With it on, Back closes the app on Android 13 to 15 (React Native 0.88).
 - **One audio player** (`app/src/lib/voice.ts`) for every voice note, so starting one stops the last.
 - **Screens load with `useInView`** (`app/src/lib/in-view.ts`), never expo-router's `useFocusEffect`, and there are no

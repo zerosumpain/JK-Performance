@@ -3,6 +3,7 @@
  *   node server/admin.mjs users
  *   node server/admin.mjs make-coach <email>     (a signed-in account becomes a coach)
  *   node server/admin.mjs assign <client-email> <coach-email>
+ *   node server/admin.mjs reset-2fa <coach-email>   (lost phone and backup codes: signs them out everywhere; they set it up again at the next sign-in)
  *   node server/admin.mjs test-clients add <coach-email> | remove   (made-up clients to rehearse with)
  *   node server/admin.mjs test-clients more <coach-email>   (programs, forms, autoflows for clients added before them)
  *   node server/admin.mjs coach-portrait <email-or-user-id> <file.jpg|png>   (JK's portrait, shown to his clients)
@@ -10,6 +11,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { storeMedia } from './media.mjs';
+import { resetSecond } from './second.mjs';
 import { coachSettings, saveCoachSettings } from './settings.mjs';
 import { openStore } from './store.mjs';
 import { addTestClients, addTestExtras, removeTestClients } from './testclients.mjs';
@@ -37,6 +39,10 @@ if (cmd === 'users') {
   if (coach.role !== 'coach') { console.error(`${b} is not a coach`); process.exit(1); }
   db.prepare('UPDATE users SET coach_id=? WHERE id=?').run(coach.id, client.id);
   console.log(`${client.name} now belongs to ${coach.name}.`);
+} else if (cmd === 'reset-2fa') {
+  const u = byEmail(a);
+  resetSecond(db, u.id);
+  console.log(`${u.name} is signed out everywhere and sets up a new authenticator at the next sign-in. Make sure it is really them asking.`);
 } else if (cmd === 'test-clients' && a === 'add') {
   const coach = byEmail(b);
   if (coach.role !== 'coach') { console.error(`${b} is not a coach`); process.exit(1); }
@@ -58,6 +64,6 @@ if (cmd === 'users') {
   saveCoachSettings(db, coach.id, { ...coachSettings(db, coach.id), avatarMediaId: m.id });
   console.log(`${coach.name}'s portrait is now ${m.id} (${m.bytes} bytes).`);
 } else {
-  console.error('Usage: admin.mjs users | make-coach <email> | assign <client-email> <coach-email> | test-clients add|more <coach-email> | test-clients remove | coach-portrait <email-or-user-id> <file>');
+  console.error('Usage: admin.mjs users | make-coach <email> | assign <client-email> <coach-email> | reset-2fa <coach-email> | test-clients add|more <coach-email> | test-clients remove | coach-portrait <email-or-user-id> <file>');
   process.exit(2);
 }

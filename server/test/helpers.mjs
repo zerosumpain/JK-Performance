@@ -30,7 +30,7 @@ import { issueSession } from '../auth.mjs';
 import { seedCatalogue } from '../catalogue.mjs';
 import { drainEvents } from '../events.mjs';
 import { tickClock } from '../features.mjs';
-import { newId, nowIso, openStore } from '../store.mjs';
+import { newId, nowIso, openStore, setCoachPref } from '../store.mjs';
 import { closeAllStreams } from '../stream.mjs';
 import { addDays, londonDay, londonToUtc, mondayOf } from '../time.mjs';
 
@@ -57,7 +57,7 @@ export function fakeToday(which = process.env.FAKE_TODAY) {
   return { today, now: londonToUtc(today, '12:00') };
 }
 
-export async function makeWorld({ config: extra = {} } = {}) {
+export async function makeWorld({ config: extra = {}, simple = false } = {}) {
   const pushes = [];
   let fetchHandler = null;
   const fetchImpl = async (url, init) => {
@@ -95,9 +95,13 @@ export async function makeWorld({ config: extra = {} } = {}) {
     assert.equal(r.status, 200, `${method} ${path} → ${r.status} ${JSON.stringify(r.body)}`);
     return r.body;
   };
+  /** What the server answers to an Apple sign-in, as it is (a coach's second step included). */
+  const appleSignIn = (sub, email) => ok('POST', '/api/auth/apple', { body: { identityToken: appleToken({ sub, email }) } });
   /** Sign in with the fake Apple key; returns {token, me, id, row}. */
   const signIn = async (sub, email, fullName) => {
     const s = await ok('POST', '/api/auth/apple', { body: { identityToken: appleToken({ sub, email }), fullName } });
+    // Tests cover every tool; what stops while advanced tools are off is in advanced.test.mjs.
+    if (s.me.role === 'coach' && !simple) setCoachPref(db, s.me.id, 'desk.advanced', true);
     return { ...s, id: s.me.id, row: db.prepare('SELECT * FROM users WHERE id=?').get(s.me.id) };
   };
   /** A user straight into the database (no sign-in side effects): {id, token, row}. */
@@ -105,6 +109,7 @@ export async function makeWorld({ config: extra = {} } = {}) {
     const id = newId('u');
     db.prepare('INSERT INTO users (id, apple_sub, name, role, coach_id, is_demo, created_at, onboarded_at) VALUES (?,?,?,?,?,?,?,?)')
       .run(id, `sub-${id}`, name, role, coachId, isDemo ? 1 : 0, nowIso(), nowIso());
+    if (role === 'coach' && !simple) setCoachPref(db, id, 'desk.advanced', true);
     return { id, token: issueSession(db, id), row: db.prepare('SELECT * FROM users WHERE id=?').get(id) };
   };
   const settle = async () => {
@@ -119,7 +124,7 @@ export async function makeWorld({ config: extra = {} } = {}) {
   await settle();
 
   return {
-    db, config, server, base, call, ok, signIn, user, coach, client, pushes, settle,
+    db, config, server, base, call, ok, signIn, appleSignIn, user, coach, client, pushes, settle,
     onFetch: fn => { fetchHandler = fn; },
     tick: (id, now) => tickClock(db, config, id, now),
     close: () => { closeAllStreams(); server.closeAllConnections?.(); server.close(); },

@@ -1,4 +1,5 @@
 import { requireCoach } from './access.mjs';
+import { advancedOn, advancedPath } from './advanced.mjs';
 import { fail, num } from './http.mjs';
 import { hooks } from './registry.mjs';
 
@@ -70,6 +71,7 @@ export function searchAll(db, coach, q, { types = null, limit = 20 } = {}) {
       console.error(`search hook of ${f.name} failed`, e);
     }
   }
+  if (!advancedOn(db, coach.id)) results = results.filter(r => !advancedPath(r.path));
   results.sort((a, b) => b.score - a.score || String(b.at ?? '').localeCompare(String(a.at ?? '')));
   return results.slice(0, limit);
 }

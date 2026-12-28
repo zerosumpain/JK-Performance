@@ -7,7 +7,7 @@
  */
 import {
   DAYS, HABIT_KEYS, HABIT_KEY_LABEL, addDays, api, button, busy, capabilities, card, confirmBox, daysBetween, errorLine, field,
-  fill, fmtShort, fmtTime, fmtWeekday, h, icon, link, loading, londonParts, mediaImage, parseDay, pill, q, ring, segmented,
+  fill, fmtShort, fmtTime, fmtWeekday, h, icon, isSimple, link, loading, londonParts, mediaImage, parseDay, pill, q, ring, segmented,
   sheet, sparkline, state, toast, todayLondon, weekDots,
 } from './core.js';
 import { letterComposer } from './letters.js';
@@ -81,10 +81,10 @@ export async function overviewTab(box, ctx, { openLetter = false } = {}) {
     h('div', { class: 'ov-side' },
       nextSection(detail),
       detail.healthShared ? healthBox : null,
-      rowsSection(ctx, detail, features, writeLetter),
+      isSimple() ? doSection(ctx, features, writeLetter) : rowsSection(ctx, detail, features, writeLetter),
       aboutSection(detail.profile, ctx.first()))));
 
-  topTiles(top, ctx, detail);
+  if (isSimple()) pinnedNotes(top, ctx, detail); else topTiles(top, ctx, detail);
   goalSection(goalBox, ctx, detail, reload);
   if (has(features, 'progress') || has(features, 'checkin')) parSection(parBox, ctx, sectionHead);
   if (has(features, 'checkin')) checkinSection(checkinBox, ctx, detail, writeLetter);
@@ -535,6 +535,19 @@ async function healthSection(box, ctx) {
   } catch (err) {
     if (ctx.view.fresh()) fill(box, sectionHead('Health'), errorLine(err));
   }
+}
+
+/** The simple desk's shortcuts: the few things a coach does here that the tabs don't. */
+function doSection(ctx, features, writeLetter) {
+  return h('section', { class: 'ov-sec' }, sectionHead('Do'), h('div', { class: 'row wrap' },
+    has(features, 'programme') ? button('Assign a programme', () => ctx.assignProgram(), { small: true }) : null,
+    button('Send a form', () => ctx.sendForm(), { small: true }),
+    has(features, 'checkin') ? button('Write a letter', () => writeLetter({}), { small: true }) : null));
+}
+/** Pinned notes, only when there are any: what the coach must not forget comes first. */
+async function pinnedNotes(top, ctx) {
+  const pinned = await api('GET', `/api/coach/clients/${enc(ctx.id)}/notes`).then(r => r.notes.filter(n => n.pinned).slice(0, 2)).catch(() => []);
+  if (pinned.length && ctx.view.fresh()) top.append(tile({ id: 'notes', eyebrow: 'Remember', icon: 'sticky_note_2', size: 'full', body: h('div', { class: 'ov-pins' }, pinned.map(n => h('blockquote', { class: 'ov-pin' }, n.body))) }));
 }
 
 function rowsSection(ctx, detail, features, writeLetter) {

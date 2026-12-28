@@ -21,7 +21,7 @@ export default function Sessions() {
   };
   if (booking) return <Book onClose={done => { setBooking(false); if (done) { setSaid('Booked. JK has been told.'); void list.reload(); } }} />;
   return (
-    <Page refreshing={list.refreshing} onRefresh={() => { void list.refresh(); }} footer={<Button title="Book a session" onPress={() => { setSaid(null); setBooking(true); }} />}>
+    <Page refreshing={list.refreshing} onRefresh={() => { void list.refresh(); }} footer={list.data ? <Button title="Book a session" onPress={() => { setSaid(null); setBooking(true); }} /> : undefined}>
       <Bar title="Sessions" />
       <Status updates={false} offline={list.offline && !!list.data} />
       {said ? <Note icon="check">{said}</Note> : null}

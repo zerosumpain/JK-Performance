@@ -2,11 +2,11 @@ import { LinearGradient } from 'expo-linear-gradient';
 import * as Haptics from 'expo-haptics';
 import { Image } from 'expo-image';
 import { router } from 'expo-router';
-import { useEffect, useState, type ReactNode } from 'react';
-import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Switch, Text, TextInput, View, type StyleProp, type TextInputProps, type TextStyle, type ViewStyle } from 'react-native';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Switch, Text, TextInput, View, type ScrollViewInstance, type StyleProp, type TextInputProps, type TextStyle, type ViewStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Path } from 'react-native-svg';
-import { API_URL, authHeaders } from '@/lib/api';
+import { API_URL, authHeaders, MEMBERS_ONLY } from '@/lib/api';
 import { PATHS } from './icon-paths';
 import { c, gap, gutter, SERIF, SERIF_ITALIC, type } from './theme';
 
@@ -27,12 +27,13 @@ export const Label = ({ children }: { children: ReactNode }) => <Text style={typ
 export const Body = ({ children, style }: { children: ReactNode; style?: StyleProp<TextStyle> }) => <Text style={[type.second, style]}>{children}</Text>;
 export const Small = ({ children, style }: { children: ReactNode; style?: StyleProp<TextStyle> }) => <Text style={[type.small, style]}>{children}</Text>;
 
-/** A scrolling page with room for the notch, the keyboard and pull-to-refresh. */
-export function Page({ children, refreshing, onRefresh, footer, top = true }: { children: ReactNode; refreshing?: boolean; onRefresh?: () => void; footer?: ReactNode; top?: boolean }) {
-  const inset = useSafeAreaInsets();
+/** A scrolling page with room for the notch, the keyboard and pull-to-refresh. When `news` changes to something, it scrolls up to show it. */
+export function Page({ children, refreshing, onRefresh, footer, top = true, news }: { news?: string | null; children: ReactNode; refreshing?: boolean; onRefresh?: () => void; footer?: ReactNode; top?: boolean }) {
+  const inset = useSafeAreaInsets(), scroll = useRef<ScrollViewInstance>(null);
+  useEffect(() => { if (news) scroll.current?.scrollTo({ y: 0, animated: true }); }, [news]);
   return (
     <KeyboardAvoidingView style={{ flex: 1, backgroundColor: c.bg }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <ScrollView
+      <ScrollView ref={scroll}
         keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingTop: (top ? inset.top : 0) + gap.l, paddingHorizontal: gutter, paddingBottom: gap.xxl, gap: gap.xl }}
         refreshControl={onRefresh ? <RefreshControl refreshing={!!refreshing} onRefresh={onRefresh} tintColor={c.silver} colors={[c.onChrome]} /> : undefined}
       >{children}</ScrollView>
@@ -127,8 +128,10 @@ export function Avatar({ name, url, size = 40 }: { name: string; url?: string | 
 
 export const Loading = () => <View style={{ paddingVertical: 64 }}><ActivityIndicator color={c.silver} accessibilityLabel="Loading" /></View>;
 export const Problem = ({ message, onRetry }: { message: string; onRetry?: () => void }) => (
-  <Card style={{ gap: gap.l }}><Body>{message}</Body>{onRetry ? <Button kind="secondary" title="Try again" onPress={onRetry} /> : null}</Card>
+  <Card style={{ gap: gap.l }}><Body>{message}</Body>{message === MEMBERS_ONLY ? <Button title="See plans and prices" onPress={() => router.push('/billing')} /> : onRetry ? <Button kind="secondary" title="Try again" onPress={onRetry} /> : null}</Card>
 );
+/** A part of the app that the person's plan doesn't include. */
+export const NotYet = ({ children }: { children: string }) => <Card style={{ gap: gap.l }}><Body>{children}</Body><Button kind="secondary" title="See plans and prices" onPress={() => router.push('/billing')} /></Card>;
 export const Note = ({ icon, children, action, onPress }: { icon: IconName; children: string; action?: string; onPress?: () => void }) => (
   <View style={s.note} accessibilityLiveRegion="polite">
     <Icon name={icon} size={18} color={c.second} />

@@ -469,6 +469,40 @@ describe('packages and recurring billing (F10)', () => {
   });
 });
 
+describe('Take payment (the phone app)', () => {
+  const take = (body, as = w.coach) => w.call('POST', at('/api/billing/take'), { as, body });
+  test('records the money once, however often the phone asks', async () => {
+    const tess = w.user('Tess Till', 'client', w.coach.id);
+    const body = { requestId: 'take-1', clientId: tess.id, description: 'One session', amountPence: 5500, how: 'cash' };
+    const [a, b] = [await take(body), await take(body)];
+    assert.equal(a.status, 200, JSON.stringify(a.body));
+    assert.equal(a.body.invoice.status, 'paid');
+    assert.equal(b.body.invoice.id, a.body.invoice.id);
+    assert.deepEqual(rows('SELECT amount_pence, method FROM payments WHERE client_id=?', tess.id).map(p => [p.amount_pence, p.method]), [[5500, 'cash']]);
+    assert.equal(rows('SELECT id FROM messages WHERE client_id=?', tess.id).length, 1, 'one receipt');
+    assert.equal((await take(body, coach2)).status, 404, "another coach can't read it back");
+  });
+  test('a pack gives the sessions; a bill is sent and stays open until it is paid', async () => {
+    const pete = w.user('Pete Pack', 'client', w.coach.id);
+    const pkg = (await w.ok('POST', '/api/billing/packages', { as: w.coach, body: { name: 'Five', sessions: 5, pricePence: 20000, validDays: 60, bookingKind: 'inperson' } }));
+    const packageId = (pkg.package ?? pkg).id;
+    const bill = await take({ requestId: 'take-2', clientId: pete.id, packageId, how: 'link' });
+    assert.equal(bill.status, 200, JSON.stringify(bill.body));
+    assert.equal(bill.body.invoice.outstandingPence, 20000);
+    assert.equal(one('SELECT sessions_total n FROM client_packages WHERE client_id=?', pete.id).n, 5);
+    assert.match(one('SELECT text FROM messages WHERE client_id=?', pete.id).text, /£200/);
+    const paid = await take({ requestId: 'take-3', invoiceId: bill.body.invoice.id, how: 'bank' });
+    assert.equal(paid.body.invoice.status, 'paid');
+    assert.equal((await take({ requestId: 'take-4', invoiceId: bill.body.invoice.id, how: 'bank' })).status, 409);
+  });
+  test('refuses quietly: nothing is left behind, and only for your own clients', async () => {
+    const before = one('SELECT COUNT(*) n FROM invoices').n;
+    for (const body of [{ clientId: priya.id, amountPence: 5500, how: 'cash' }, { clientId: priya.id, description: 'x', amountPence: 0, how: 'cash' }, { clientId: olive.id, description: 'x', amountPence: 100, how: 'cash' }, { clientId: priya.id, description: 'x', amountPence: 100, how: 'crypto' }])
+      assert.ok((await take({ requestId: `bad-${body.how}-${body.clientId}`, ...body })).status >= 400);
+    assert.equal(one('SELECT COUNT(*) n FROM invoices').n, before);
+  });
+});
+
 describe('dunning (F11)', () => {
   test('the steps happen in order with injected days, once each, never outside 08:00–20:00', async () => {
     const c = newClient('Dana Dunning');

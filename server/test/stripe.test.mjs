@@ -38,7 +38,7 @@ function deliver(type, object, { id = `evt_${++seq}`, header } = {}) {
 
 /** A client who has been through subscription Checkout: the customer, price and subscription exist in the fake, and the completed event is delivered. */
 async function subscribed(c, plan = 'performance', interval = 'month', status = 'active') {
-  const { url } = await w.ok('POST', '/api/me/checkout', { as: c, body: { plan, interval, platform: 'android' } });
+  const { url } = await w.ok('POST', '/api/me/checkout', { as: c, body: { plan, interval, platform: plan === 'foundation' ? 'web' : 'android' } });
   assert.match(url, /^https:\/\/checkout\.stripe\.test\//);
   const sent = stripe.last('POST', '/checkout/sessions').params;
   const sub = stripe.subscribe({ customer: sent.customer, priceId: sent['line_items[0][price]'], status,
@@ -411,5 +411,111 @@ describe('pages', () => {
     const web = (await w.call('GET', '/pay/done?kind=invoice&platform=web')).body.toString();
     assert.doesNotMatch(web, /<script>/);
     assert.match(web, /close this page/);
+  });
+});
+
+describe('plans and prices in the app', () => {
+  const pack = (extra = {}) => w.ok('POST', '/api/billing/packages', { as: w.coach, body: { name: '10 × 1:1', description: 'Use them when you like', sessions: 10, pricePence: 45_000, validDays: 90, bookingKind: 'inperson', listed: true, ...extra } }).then(r => r.package);
+  const buy = (c, id, platform = 'ios') => w.call('POST', `/api/packages/${id}/checkout`, { as: c, body: { platform } });
+  /** Checkout completed for what was last sent to Stripe. */
+  const paid = (extra = {}, opts) => {
+    const p = stripe.last('POST', '/checkout/sessions').params;
+    const metadata = Object.fromEntries(Object.entries(p).filter(([k]) => k.startsWith('metadata[')).map(([k, v]) => [k.slice(9, -1), v]));
+    return deliver('checkout.session.completed', { id: `cs_${++seq}`, object: 'checkout.session', mode: 'payment', payment_status: 'paid', payment_intent: `pi_${seq}`,
+      customer: p.customer, amount_total: Number(p['line_items[0][price_data][unit_amount]']), metadata, ...extra }, opts);
+  };
+
+  test('a client sees their coach\'s packs that are shown in the app, at today\'s price', async () => {
+    const c = newClient(), shown = await pack(), hidden = await pack({ name: 'Private', listed: false });
+    const byDefault = (await w.ok('POST', '/api/billing/packages', { as: w.coach, body: { name: 'Quiet', sessions: 1, pricePence: 100 } })).package;
+    assert.equal(byDefault.listed, false);
+    let ids = (await w.ok('GET', '/api/packages', { as: c })).packages.map(p => p.id);
+    assert.ok(ids.includes(shown.id) && !ids.includes(hidden.id) && !ids.includes(byDefault.id));
+    await w.ok('PUT', `/api/billing/packages/${shown.id}`, { as: w.coach, body: { pricePence: 40_000 } });
+    assert.equal((await w.ok('GET', '/api/packages', { as: c })).packages.find(p => p.id === shown.id).pricePence, 40_000);
+    await w.ok('PUT', `/api/billing/packages/${shown.id}`, { as: w.coach, body: { listed: false } });
+    ids = (await w.ok('GET', '/api/packages', { as: c })).packages.map(p => p.id);
+    assert.ok(!ids.includes(shown.id));
+    const other = w.user('Other coach', 'coach'), theirs = w.user('Their client', 'client', other.id);
+    assert.deepEqual((await w.ok('GET', '/api/packages', { as: theirs })).packages, []);
+    assert.equal((await buy(theirs, hidden.id)).status, 404);
+  });
+
+  test('buying one: nothing is written until it is paid, then the sessions and a paid invoice, once', async () => {
+    const c = newClient('Pia Pack'), pk = await pack();
+    const r = await buy(c, pk.id);
+    assert.equal(r.status, 200);
+    const sent = stripe.last('POST', '/checkout/sessions').params;
+    assert.equal(sent.mode, 'payment');
+    assert.equal(sent['line_items[0][price_data][unit_amount]'], '45000');
+    assert.equal(one('SELECT COUNT(*) n FROM invoices WHERE client_id=?', c.id).n, 0);
+    // The coach edits the pack while the client is paying: they get what they were offered.
+    await w.ok('PUT', `/api/billing/packages/${pk.id}`, { as: w.coach, body: { sessions: 5, pricePence: 99_900 } });
+    assert.equal((await paid({ payment_status: 'unpaid' })).status, 200);
+    assert.equal(one('SELECT COUNT(*) n FROM client_packages WHERE client_id=?', c.id).n, 0);
+    assert.equal((await paid({ payment_intent: 'pi_once' })).status, 200);
+    assert.equal((await paid({ payment_intent: 'pi_once' })).status, 200);
+    await w.settle();
+    const mine = (await w.ok('GET', '/api/packages', { as: c })).mine;
+    assert.equal(mine.length, 1);
+    assert.deepEqual([mine[0].name, mine[0].sessionsLeft], ['10 × 1:1', 10]);
+    const inv = rows('SELECT * FROM invoices WHERE client_id=?', c.id);
+    assert.deepEqual(inv.map(i => [i.status, i.total_pence, i.paid_pence]), [['paid', 45_000, 45_000]]);
+    assert.deepEqual(rows('SELECT amount_pence, method, reference FROM payments WHERE client_id=?', c.id).map(p => ({ ...p })), [{ amount_pence: 45_000, method: 'card', reference: 'pi_once' }]);
+    assert.equal(one("SELECT COUNT(*) n FROM coach_notifications WHERE kind='packageBought' AND client_id=?", c.id).n, 1);
+  });
+
+  test('who can\'t buy: a coach, the demo account, or anyone while payments or iPhone purchases are off', async () => {
+    const c = newClient(), pk = await pack();
+    assert.equal((await buy(w.coach, pk.id)).status, 403);
+    assert.equal((await buy(w.user('Demo', 'client', w.coach.id, { isDemo: true }), pk.id)).status, 403);
+    w.config.payments = false;
+    try { assert.equal((await buy(c, pk.id)).status, 403); } finally { w.config.payments = true; }
+    w.config.stripe.iosPurchase = false;
+    try {
+      assert.equal((await buy(c, pk.id)).status, 403);
+      assert.equal((await buy(c, pk.id, 'android')).status, 200);
+    } finally { w.config.stripe.iosPurchase = true; }
+  });
+
+  test('a hidden plan can\'t be joined; a plan without 1:1 sessions isn\'t sold on phones', async () => {
+    const c = newClient();
+    const join = (plan, platform) => w.call('POST', '/api/me/checkout', { as: c, body: { plan, interval: 'month', platform } });
+    const plan = async id => (await w.ok('GET', '/api/plans', { as: c })).plans.find(p => p.id === id);
+    assert.deepEqual([(await plan('foundation')).soldOnPhones, (await plan('performance')).soldOnPhones, (await plan('elite')).listed], [false, true, true]);
+    assert.equal((await join('foundation', 'ios')).status, 403);
+    assert.equal((await join('foundation', 'web')).status, 200);
+    await w.ok('PUT', '/api/coach/plans/elite', { as: w.coach, body: { listed: false } });
+    assert.equal((await plan('elite')).listed, false);
+    assert.equal((await join('elite', 'ios')).status, 409);
+    await w.ok('PUT', '/api/coach/plans/elite', { as: w.coach, body: { listed: true } });
+    assert.equal((await join('elite', 'ios')).status, 200);
+  });
+
+  test('with services gated, bought sessions let someone with no membership in, and book until they run out', async () => {
+    const c = newClient(), pk = await pack({ sessions: 1 });
+    w.config.gateServices = true;
+    try {
+      const slots = async () => (await w.ok('GET', '/api/slots?kind=inperson', { as: c }));
+      assert.equal((await w.call('GET', '/api/bookings', { as: c })).status, 403);
+      await buy(c, pk.id);
+      await paid();
+      await w.settle();
+      assert.equal((await w.call('GET', '/api/bookings', { as: c })).status, 200);
+      const open = (await slots()).slots.filter(s => s.open);
+      const book = s => w.call('POST', '/api/bookings', { as: c, body: { kind: 'inperson', start: s.start } });
+      const first = await book(open.at(-1));
+      assert.equal(first.status, 200, JSON.stringify(first.body));
+      await w.settle();
+      const second = await book(open[0]);
+      assert.equal(second.status, 409);
+      assert.match(second.body.error, /No sessions left/);
+      // Every session is booked, and they are still a client.
+      assert.equal((await w.call('GET', '/api/bookings', { as: c })).status, 200);
+      // Cancelled in good time, the session comes back and can be booked again.
+      await w.ok('DELETE', `/api/bookings/${first.body.id}`, { as: c });
+      await w.settle();
+      assert.equal((await book(open.at(-1))).status, 200);
+    } finally { w.config.gateServices = false; }
   });
 });

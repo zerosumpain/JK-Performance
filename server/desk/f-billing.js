@@ -8,7 +8,7 @@
  * (docs/design/stripe.md) and land here as payments with method Card.
  */
 import {
-  addDays, api, avatar, busy, button, clients, confirmBox, errorLine, field, fill, fmtDay, fmtRelative, go, h, icon, link,
+  addDays, api, avatar, busy, button, clients, confirmBox, errorLine, field, fill, fmtDay, fmtRelative, go, h, icon, isSimple, link,
   registerClientAction, registerClientTab, registerCommand, registerNav, registerPanel, registerQuickCreate, registerSettingsSection, registerWidget,
   route, setCrumbs, sheet, todayLondon, toast, live,
 } from './core.js';
@@ -57,17 +57,20 @@ window.addEventListener('bl-changed', () => redraw?.());
 
 // MARK: - /billing
 
+/** The simple desk's Money: prices are a tab, packs are on that page, and the business details are in Settings. */
+const SIMPLE_TABS = [['overview', 'Overview'], ['invoices', 'Invoices'], ['payments', 'Payments'], ['schedules', 'Repeat invoices'], ['plans', 'Plans & prices']];
+export const moneyTabs = tab => tabs(SIMPLE_TABS.map(([id, label]) => ({ id, label })), tab, id => go(id === 'overview' ? '/billing' : id === 'plans' ? '/business/plans' : `/billing/${id}`), { label: 'Money sections' });
 const TABS = [['overview', 'Overview'], ['invoices', 'Invoices'], ['payments', 'Payments'], ['packages', 'Packages'], ['schedules', 'Schedules'], ['settings', 'Settings']];
 
 route('/billing/:tab?', async (el, params, view) => {
   const tab = TABS.some(t => t[0] === params.tab) ? params.tab : 'overview';
-  if (tab !== 'overview') setCrumbs([{ label: 'Billing', path: '/billing' }, { label: TABS.find(t => t[0] === tab)[1] }]);
+  if (tab !== 'overview') setCrumbs([{ label: isSimple() ? 'Money' : 'Billing', path: '/billing' }, { label: TABS.find(t => t[0] === tab)[1] }]);
   const sub = h('p', { class: 'ui-head-sub' }, ' ');
   const exportBtn = h('button', { type: 'button', class: 'btn', onclick: e => exportPopover(e.currentTarget) }, icon('download', 18), 'Export');
-  const head = pageHead({ eyebrow: 'Business', title: 'Billing', accent: tab === 'overview' ? 'ledger' : null, actions: [exportBtn, h('button', { type: 'button', class: 'btn primary', onclick: () => invoiceWizard() }, icon('add', 18), 'New invoice')] });
+  const head = pageHead({ eyebrow: 'Business', title: isSimple() ? 'Money' : 'Billing', accent: tab === 'overview' && !isSimple() ? 'ledger' : null, actions: [exportBtn, h('button', { type: 'button', class: 'btn primary', onclick: () => invoiceWizard() }, icon('add', 18), 'New invoice')] });
   head.querySelector('.ui-head-text').append(sub);
   const body = h('div', { class: 'bl-body' }, skeleton(tab === 'overview' ? 'chart' : 'table', { rows: 6 }));
-  el.append(head, tabs(TABS.map(([id, label]) => ({ id, label })), tab, id => go(id === 'overview' ? '/billing' : `/billing/${id}`), { label: 'Billing sections' }), body);
+  el.append(head, isSimple() ? moneyTabs(tab) : tabs(TABS.map(([id, label]) => ({ id, label })), tab, id => go(id === 'overview' ? '/billing' : `/billing/${id}`), { label: 'Billing sections' }), body);
   const draw = async () => {
     try {
       if (tab === 'overview') await overview(body, sub, view);
@@ -157,7 +160,8 @@ async function overview(body, sub, view) {
     ? h('div', { class: 'bl-activity' }, timeline(o.recent.map(r => ({ at: r.at, icon: r.icon, tone: r.tone, title: r.title, detail: r.detail, path: r.path }))))
     : h('p', { class: 'muted' }, 'Payments and invoices will appear here.') }));
 
-  const grid = h('div', { class: 'ui-bento bl-bento' }, tiles);
+  const SHOW = ['outstanding', 'collected', 'drafts', 'chase', 'activity'];
+  const grid = h('div', { class: 'ui-bento bl-bento' }, isSimple() ? tiles.filter(t => SHOW.includes(t.dataset.tile ?? t.id)) : tiles);
   fill(body, grid);
 }
 
@@ -305,16 +309,17 @@ async function packagesTab(body, sub, view) {
         p.active ? null : statusPill('ended')),
       h('div', { class: 'bl-pack-price' }, h('span', { class: 'bl-pack-amount t-num' }, money(p.pricePence)), h('span', { class: 'small muted' }, ` · ${money(p.unitPence)} a session`)),
       h('div', { class: 'bl-pack-meta' }, h('span', { class: 'chip' }, icon('schedule', 14), `Valid ${p.validDays} days`), h('span', { class: 'chip' }, icon(p.bookingKind === 'video' ? 'videocam' : 'group', 14), kind[p.bookingKind]),
-        h('span', { class: 'chip' }, `${p.sold} sold · ${p.activeCount} active`)),
+        h('span', { class: 'chip' }, `${p.sold} sold · ${p.activeCount} active`), p.active && p.listed ? h('span', { class: 'chip' }, 'In the app') : null),
       h('div', { class: 'row end' },
         h('button', { type: 'button', class: 'btn small text', onclick: async () => { if (await packageSheet(p)) packagesTab(body, sub, view); } }, 'Edit'),
         p.active ? h('button', { type: 'button', class: 'btn small', onclick: async () => { if (await sellSheet(p)) packagesTab(body, sub, view); } }, icon('sell', 16), 'Sell to client') : null))))
       : emptyHero({ icon: 'inventory_2', title: 'No packages yet.', line: 'Make a session pack (say, 10 × 1:1 valid 3 months) and sell it from here or the client’s Billing tab.', action: { label: 'New package', onclick: () => add.click() } }));
 }
 
-function packageSheet(p = null) {
+/** New or edit a pack; resolves true once saved. Also opened from Plans & prices. */
+export function packageSheet(p = null) {
   return sheet(p ? `Edit ${p.name}` : 'New package', (body, close) => {
-    const v = { name: p?.name ?? '', description: p?.description ?? '', sessions: p?.sessions ?? 10, pricePence: p?.pricePence ?? null, validDays: p?.validDays ?? 90, bookingKind: p?.bookingKind ?? 'inperson', active: p?.active ?? true };
+    const v = { name: p?.name ?? '', description: p?.description ?? '', sessions: p?.sessions ?? 10, pricePence: p?.pricePence ?? null, validDays: p?.validDays ?? 90, bookingKind: p?.bookingKind ?? 'inperson', active: p?.active ?? true, listed: p?.listed ?? true };
     const status = h('div', { role: 'status' });
     body.append(
       field('Name', h('input', { value: v.name, maxlength: '80', placeholder: '10 × 1:1', oninput: e => { v.name = e.target.value; } })),
@@ -324,7 +329,8 @@ function packageSheet(p = null) {
         field('Price', moneyInput({ value: v.pricePence, label: 'Price', onChange: x => { v.pricePence = x; } })),
         field('Valid (days)', h('input', { type: 'number', min: '1', max: '1000', value: String(v.validDays), oninput: e => { v.validDays = Number(e.target.value); } }))),
       field('Counts for', h('select', { onchange: e => { v.bookingKind = e.target.value; } }, [['inperson', 'In-person 1:1s'], ['video', 'Video calls'], ['group', 'Group classes'], ['any', 'Any session']].map(([k, l]) => h('option', { value: k, selected: k === v.bookingKind }, l)))),
-      p ? h('label', { class: 'bl-check' }, h('input', { type: 'checkbox', checked: v.active, onchange: e => { v.active = e.target.checked; } }), h('span', null, 'On sale')) : null,
+      p ? h('label', { class: 'bl-check' }, h('input', { type: 'checkbox', checked: v.active, onchange: e => { v.active = e.target.checked; } }), h('span', null, 'On sale')) : '',
+      h('label', { class: 'bl-check' }, h('input', { type: 'checkbox', checked: v.listed, onchange: e => { v.listed = e.target.checked; } }), h('span', null, 'Show in the app, so clients can buy it themselves')),
       status);
     const del = p ? h('button', { type: 'button', class: 'btn text danger', onclick: async () => {
       if (!(await confirmBox(`Remove ${p.name}?`, { ok: 'Remove', danger: true, detail: p.sold ? 'It has been sold, so it is switched off instead; clients keep their credits.' : 'It has never been sold.' }))) return;
