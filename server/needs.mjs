@@ -1,4 +1,5 @@
 import { initials, requireCoach } from './access.mjs';
+import { advancedOn, advancedPath } from './advanced.mjs';
 import { bookingOut } from './bookings.mjs';
 import { clientFacts } from './facts.mjs';
 import { flaggedAnswers } from './forms.mjs';
@@ -169,15 +170,18 @@ export function needsYou(db, coach, now = new Date()) {
  */
 function featureReasons(db, coach, clients, today) {
   const mine = new Set(clients.map(c => c.id));
-  const out = new Map();
+  const out = new Map(), advanced = advancedOn(db, coach.id);
   for (const [f, fn] of hooks('needs')) {
     let list = [];
     try { list = fn(db, coach, clients, today) ?? []; } catch (e) { console.error(`needs hook of ${f.name} failed`, e); continue; }
     for (const r of list) {
       if (!r || !mine.has(r.clientId) || typeof r.text !== 'string') continue;
+      // Without advanced tools, a quiet client still counts but opens their own page; campaigns, streaks and tasks don't ask for anything.
+      let path = r.action?.path ?? null;
+      if (!advanced && advancedPath(path)) { if (!path.startsWith('/retention')) continue; path = `/clients/${r.clientId}`; }
       const rank = Math.min(8, Math.max(1, Math.round(Number(r.rank) || 8)));
       const reason = { kind: String(r.kind ?? f.name), text: r.text, at: r.at ?? null, rank, iconKey: r.iconKey ?? 'notifications', feature: f.name,
-        action: r.action ? { label: String(r.action.label ?? 'Open'), path: r.action.path ?? null } : null };
+        action: r.action ? { label: String(r.action.label ?? 'Open'), path } : null };
       out.set(r.clientId, [...(out.get(r.clientId) ?? []), reason]);
     }
   }

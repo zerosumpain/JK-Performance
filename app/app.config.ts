@@ -7,7 +7,9 @@ import type { ExpoConfig } from 'expo/config';
  * an Expo upgrade), then send a store build. `npm run check:native` catches a
  * forgotten bump. Docs: docs/app-updates.md
  */
-const RUNTIME = '1';
+const RUNTIME = '2';
+/** What the stores show. It must match the version in App Store Connect; raise it for each store release. */
+const VERSION = '1.0.0';
 const apiUrl = (process.env.JK_API_URL ?? 'https://jk.strangeramblings.com').replace(/\/$/, '');
 const local = apiUrl.startsWith('http://');
 const build = process.env.JK_BUILD_NUMBER ?? '1';
@@ -19,7 +21,7 @@ const config: ExpoConfig = {
   name: 'JK Performance',
   slug: 'jk-performance',
   scheme: 'jkperformance',
-  version: `0.2.${build}`,
+  version: VERSION,
   runtimeVersion: RUNTIME,
   orientation: 'portrait',
   icon: './assets/icon.png',
@@ -49,11 +51,13 @@ const config: ExpoConfig = {
     privacyManifests: {
       NSPrivacyTracking: false,
       NSPrivacyTrackingDomains: [],
-      NSPrivacyCollectedDataTypes: ['Name', 'EmailAddress', 'Health', 'Fitness', 'OtherUserContent', 'DeviceID'].map(t => ({
+      NSPrivacyCollectedDataTypes: ['Name', 'EmailAddress', 'UserID', 'Health', 'Fitness', 'EmailsOrTextMessages', 'OtherUserContent', 'DeviceID', 'PurchaseHistory'].map(t => ({
         NSPrivacyCollectedDataType: `NSPrivacyCollectedDataType${t}`,
         NSPrivacyCollectedDataTypeLinked: true,
         NSPrivacyCollectedDataTypeTracking: false,
-        NSPrivacyCollectedDataTypePurposes: ['NSPrivacyCollectedDataTypePurposeAppFunctionality'],
+        NSPrivacyCollectedDataTypePurposes: ['NSPrivacyCollectedDataTypePurposeAppFunctionality',
+          // Opt-in notifications about news and offers use the token.
+          ...(t === 'DeviceID' ? ['NSPrivacyCollectedDataTypePurposeDeveloperAdvertising'] : [])],
       })),
     },
   },
@@ -69,7 +73,7 @@ const config: ExpoConfig = {
       'android.permission.POST_NOTIFICATIONS',
       ...['STEPS', 'ACTIVE_CALORIES_BURNED', 'RESTING_HEART_RATE', 'WEIGHT', 'DISTANCE', 'SLEEP', 'HEART_RATE', 'EXERCISE'].map(p => `android.permission.health.READ_${p}`),
     ],
-    blockedPermissions: ['android.permission.SYSTEM_ALERT_WINDOW', 'android.permission.READ_EXTERNAL_STORAGE', 'android.permission.WRITE_EXTERNAL_STORAGE'],
+    blockedPermissions: ['android.permission.SYSTEM_ALERT_WINDOW', 'android.permission.RECORD_AUDIO', 'android.permission.CAMERA', 'android.permission.READ_EXTERNAL_STORAGE', 'android.permission.WRITE_EXTERNAL_STORAGE'],
   },
   web: { bundler: 'metro', output: 'single', favicon: './assets/icon.png' },
   plugins: [
@@ -80,8 +84,9 @@ const config: ExpoConfig = {
     ['expo-splash-screen', { image: './assets/mark.png', imageWidth: 120, backgroundColor: '#0A0A0A' }],
     ['@kingstinct/react-native-healthkit', { background: false, NSHealthShareUsageDescription: health, NSHealthUpdateUsageDescription: 'JK Performance does not write to Apple Health. It only reads the data listed above, with your permission.' }],
     'react-native-health-connect',
-    ['expo-audio', { microphonePermission: 'JK Performance uses the microphone to record voice notes for your coach.' }],
-    ['expo-image-picker', { photosPermission: 'JK Performance sends the photos and clips you pick to your coach.', cameraPermission: 'JK Performance films the form-check clips you choose to send to your coach.', microphonePermission: 'JK Performance uses the microphone to record voice notes for your coach.' }],
+    // Plays JK's voice notes, on screen only. Nothing records; Apple still wants the microphone line because the package can.
+    ['expo-audio', { microphonePermission: 'JK Performance only plays voice notes. It does not record you.', recordAudioAndroid: false, enableBackgroundPlayback: false }],
+    'expo-sharing',
     './plugins/with-signing',
     // Health Connect needs Android 8. Plain http only for a build pointed at the local test server.
     ['expo-build-properties', { android: { minSdkVersion: 26, usesCleartextTraffic: local } }],

@@ -3,6 +3,7 @@ import { requireCoach } from './access.mjs';
 import { accountRoutes } from './account.mjs';
 import { aiInfo, aiRoutes } from './ai.mjs';
 import { attachEvents } from './events.mjs';
+import { advancedRoutes } from './advanced.mjs';
 import { factRoutes } from './facts.mjs';
 import { runFeatureSchemas } from './features.mjs';
 import { notificationRoutes } from './notifications.mjs';
@@ -35,7 +36,9 @@ import { pushRoutes } from './push.mjs';
 import { calendarRoutes } from './calendar.mjs';
 import { deskRoutes } from './desk.mjs';
 import { reportRoutes } from './reports.mjs';
+import { secondRoutes } from './second.mjs';
 import { settingsRoutes } from './settings.mjs';
+import { teamRoutes } from './team.mjs';
 import { trainingRoutes } from './training.mjs';
 
 const JSON_LIMIT = 1024 * 1024;
@@ -68,9 +71,9 @@ export function createApp(db, config) {
   runFeatureSchemas(db);
   attachEvents(db, config);
   const router = createRouter();
-  for (const add of [pageRoutes, accountRoutes, trainingRoutes, dailyRoutes, healthRoutes, messageRoutes, bookingRoutes, progressRoutes, coachRoutes, reportRoutes, calendarRoutes, deskRoutes, pushRoutes, formRoutes, autoflowRoutes, androidRoutes, planRoutes, settingsRoutes, mediaRoutes, goalRoutes, todayRoutes, timelineRoutes, needsRoutes, parRoutes, paymentRoutes, sessionPlanRoutes, updateRoutes]) add(router);
+  for (const add of [pageRoutes, accountRoutes, trainingRoutes, dailyRoutes, healthRoutes, messageRoutes, bookingRoutes, progressRoutes, coachRoutes, reportRoutes, calendarRoutes, deskRoutes, pushRoutes, formRoutes, autoflowRoutes, androidRoutes, planRoutes, settingsRoutes, mediaRoutes, goalRoutes, todayRoutes, timelineRoutes, needsRoutes, parRoutes, paymentRoutes, sessionPlanRoutes, updateRoutes, secondRoutes, teamRoutes]) add(router);
   // Foundation routes, then each feature's, in name order: existing routes always match first.
-  for (const add of [foundationRoutes, factRoutes, notificationRoutes, streamRoutes, searchRoutes, aiRoutes]) add(router);
+  for (const add of [foundationRoutes, advancedRoutes, factRoutes, notificationRoutes, streamRoutes, searchRoutes, aiRoutes]) add(router);
   for (const f of FEATURES) f.routes?.(router);
 
   return createServer(async (req, res) => {
@@ -81,7 +84,7 @@ export function createApp(db, config) {
       if (found === 'method') return sendJson(res, 405, { error: 'Method not allowed' });
       if (!found) return sendJson(res, 404, { error: 'Not found' });
       const { route, params } = found;
-      const user = sessionUser(db, req);
+      const user = sessionUser(db, req, config);
       if (!route.opts.public && !user) return sendJson(res, 401, { error: 'Sign in again' });
       const ctx = { db, config, user, params, query: Object.fromEntries(url.searchParams), body: {}, rawBody: null };
       if (!['GET', 'HEAD', 'DELETE'].includes(req.method)) {

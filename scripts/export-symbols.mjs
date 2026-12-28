@@ -55,7 +55,7 @@ export const DESK_GLYPHS = [...new Set(`
   open_in_new pause pause_circle payments percent person person_add person_search photo_camera photo_library
   pill play_arrow play_circle print psychology receipt_long redeem redo reply request_quote restaurant rocket_launch
   route savings schedule schedule_send science search self_improvement sell send sentiment_dissatisfied
-  sentiment_neutral sentiment_satisfied settings shield shopping_bag show_chart snooze south_east space_dashboard
+  sentiment_neutral sentiment_satisfied settings shield shopping_bag show_chart smartphone snooze south_east space_dashboard
   spa sports_score star sticky_note_2 stop stop_circle storefront straighten summarize sunny sync task_alt
   timeline timer translate travel_explore trending_down trending_up tune undo unfold_more upload verified
   video_call videocam view_kanban visibility visibility_off warning water_drop wb_twilight workspace_premium

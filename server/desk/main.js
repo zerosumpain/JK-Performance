@@ -10,7 +10,7 @@
  */
 import {
   NAV_GROUPS, api, button, capabilities, clientById, clients, errorLine, fill, fmtRelative, foundationApi, getToken, go,
-  h, icon, live, monogram, onRegistryChange, prefs, refreshBadges, registerNav, registerPanel, registerQuickCreate, registered,
+  h, icon, live, monogram, isSimple, loadAdvanced, onRegistryChange, prefs, refreshBadges, registerNav, registerPanel, registerQuickCreate, registered,
   setBadgeListener, setCrumbListener, setSignedOutHandler, setToken, startRouter, state, toast,
 } from './core.js';
 import { clientQuickView, menu, skeleton, slideOver, tabs } from './ui.js';
@@ -22,6 +22,8 @@ import './messages.js';
 import './programs.js';
 import './guides.js';
 import './plans.js';
+import './team.js';
+import { secondStep } from './second.js';
 import './features.js';
 
 const app = () => document.getElementById('app');
@@ -39,12 +41,21 @@ async function loadConfig() {
 }
 
 async function signedIn(out) {
+  if (out.second) { showSecond(out.second); return; }
   setToken(out.token);
   state.me = out.me;
   state.clients = null;
   state.plans = null;
   if (!location.hash || location.hash === '#' || location.hash === '#/') history.replaceState(null, '', '#/today');
+  await loadAdvanced();
   renderShell();
+}
+
+/** Apple, Google or the code was right; now the code from their phone. */
+function showSecond(second) {
+  fill(app(), h('main', { class: 'signin' },
+    h('div', { class: 'brand-mark' }, monogram(64, { label: 'JK Performance' })),
+    h('div', { class: 'card signin-card' }, secondStep(second, signedIn, { onCancel: () => renderSignIn() }))));
 }
 
 /** Google's button, drawn by Google's own script (the one third party on the page). */
@@ -113,7 +124,7 @@ async function renderSignIn(message) {
           if (err.status !== 401) throw err;
           out = await api('POST', '/api/auth/web/code', { code }); // the demo coach code
         }
-        if (out.me.role !== 'coach') {
+        if (out.me && out.me.role !== 'coach') {
           setToken(out.token);
           try { await api('POST', '/api/auth/logout'); } catch { /* ignore */ }
           setToken(null);
@@ -137,7 +148,7 @@ async function renderSignIn(message) {
     h('div', { class: 'card signin-card' },
       providers.length ? [h('div', { class: 'providers' }, providers), h('div', { class: 'or' }, h('span', null, 'or use a code'))] : null,
       form,
-      h('p', { class: 'tiny faint m0' }, 'A code from the app: Guides › Coach desk on the web. Codes last 10 minutes and work once.'),
+      h('p', { class: 'tiny faint m0' }, 'A code from the app: Settings › Sign in on a computer. Codes last 10 minutes and work once.'),
       status),
     message ? h('p', { class: 'muted small center' }, message) : null,
     h('p', { class: 'small faint center' }, 'Clients: sign in in the iPhone or Android app.'),
@@ -203,7 +214,10 @@ registerPanel('client', id => ({
 }), { fallback: true });
 
 const navPath = n => n.path || `/${n.id}`;
-const navForKey = key => registered.nav().find(n => n.id === key || navPath(n).split('/')[1] === key) || null;
+const navForKey = key => registered.nav().find(n => n.id === key || n.owns?.includes(key) || navPath(n).split('/')[1] === key) || null;
+const badgeOf = n => n.badgeId || n.id;
+/** The menu's groups with their items: named in the advanced desk, one plain list in the simple one. */
+const navGroups = items => (isSimple() ? [['main', null]] : NAV_GROUPS).map(([g, label]) => [label, items.filter(n => (n.group || 'build') === g)]).filter(([, l]) => l.length);
 const mobileSlot = n => (n.mobile === true ? 50 : Number(n.mobile) || 0);
 
 let shell = null; // {side, bottom, top, crumbs, bell, ai, badges:{id: n}, current}
@@ -247,16 +261,12 @@ function badgeEl(id) {
 function navLink(n, { compact = false } = {}) {
   return h('a', { class: 'nav-item', href: `#${navPath(n)}`, 'data-nav': n.id, title: n.label },
     h('span', { class: 'nav-icon' }, icon(n.icon || 'chevron_right', 22), icon(n.icon || 'chevron_right', 22, { filled: true })),
-    h('span', { class: 'nav-label' }, compact ? n.label.split(' ')[0] : n.label), badgeEl(n.id));
+    h('span', { class: 'nav-label' }, compact ? n.label.split(' ')[0] : n.label), badgeEl(badgeOf(n)));
 }
 function drawSidebar() {
   const items = registered.nav();
   const me = state.me || {};
-  fill(shell.sideNav, NAV_GROUPS.map(([g, label]) => {
-    const list = items.filter(n => (n.group || 'build') === g);
-    if (!list.length) return null;
-    return h('div', { class: 'nav-group', role: 'group', 'aria-label': label }, h('div', { class: 'nav-group-label' }, label), list.map(n => navLink(n)));
-  }));
+  fill(shell.sideNav, navGroups(items).map(([label, list]) => h('div', { class: 'nav-group', role: 'group', 'aria-label': label || 'Pages' }, label ? h('div', { class: 'nav-group-label' }, label) : null, list.map(n => navLink(n)))));
   fill(shell.sideFoot,
     h('button', { class: 'shell-me', type: 'button', 'aria-haspopup': 'menu', onclick: e => avatarMenu(e.currentTarget) },
       h('span', { class: 'avatar coach shell-avatar' }, monogram(18, { label: 'JK' })),
@@ -266,7 +276,7 @@ function drawSidebar() {
   setRail(document.documentElement.classList.contains('rail'));
   // The phone's bottom bar: four items by slot, then More.
   const slots = items.filter(n => n.mobile).sort((a, b) => mobileSlot(a) - mobileSlot(b)).slice(0, 4);
-  const moreCount = items.filter(n => !slots.includes(n)).reduce((sum, n) => sum + (badgeCounts[n.id] || 0), 0);
+  const moreCount = items.filter(n => !slots.includes(n)).reduce((sum, n) => sum + (badgeCounts[badgeOf(n)] || 0), 0);
   fill(shell.bottom, slots.map(n => navLink(n, { compact: true })),
     h('button', { class: 'nav-item', type: 'button', 'data-nav': 'more', onclick: openMore, 'aria-label': 'More' },
       h('span', { class: 'nav-icon' }, icon('more_horiz', 22)), h('span', { class: 'nav-label' }, 'More'),
@@ -275,14 +285,12 @@ function drawSidebar() {
 }
 
 function openMore() {
-  slideOver('Everything', (body, close) => {
+  slideOver(isSimple() ? 'Menu' : 'Everything', (body, close) => {
     const items = registered.nav();
-    body.append(...NAV_GROUPS.map(([g, label]) => {
-      const list = items.filter(n => (n.group || 'build') === g);
-      return list.length ? h('section', { class: 'more-group' }, h('div', { class: 'nav-group-label' }, label),
-        h('div', { class: 'more-grid' }, list.map(n => h('a', { class: 'more-item', href: `#${navPath(n)}`, onclick: () => close() },
-          icon(n.icon || 'chevron_right', 22), h('span', null, n.label), badgeEl(n.id))))) : null;
-    }).filter(Boolean),
+    if (isSimple()) items.push({ id: 'account', label: 'Settings', icon: 'settings', group: 'main' });
+    body.append(...navGroups(items).map(([label, list]) => h('section', { class: 'more-group' }, label ? h('div', { class: 'nav-group-label' }, label) : null,
+      h('div', { class: 'more-grid' }, list.map(n => h('a', { class: 'more-item', href: `#${navPath(n)}`, onclick: () => close() },
+        icon(n.icon || 'chevron_right', 22), h('span', null, n.label), badgeEl(badgeOf(n))))))),
     h('div', { class: 'more-foot' },
       button(h('span', { class: 'row gap4' }, icon('contrast', 18), 'Theme'), e => themeMenu(e.currentTarget), { small: true }),
       button(h('span', { class: 'row gap4' }, icon('logout', 18), 'Sign out'), () => { close(); signOut(); }, { small: true })));
@@ -299,6 +307,7 @@ function selectNav(key) {
     if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   }
   if (!shell.crumbsSet) drawCrumbs(null);
+  shell.note.hidden = !registered.hidden(key);
 }
 
 // MARK: Top bar
@@ -399,7 +408,7 @@ function openNotifications() {
 async function refreshAi() {
   const out = await foundationApi('GET', '/api/ai/status').catch(() => null);
   if (!shell) return;
-  shell.ai.hidden = !out;
+  shell.ai.hidden = !out || isSimple();
   if (!out) return;
   const word = out.provider === 'openrouter' ? 'on' : out.provider === 'stub' ? 'stub' : 'off';
   shell.ai.dataset.state = word;
@@ -439,8 +448,8 @@ async function loadBadges() {
     }
     const more = shell?.bottom.querySelector('[data-nav="more"] .nav-badge');
     if (more) {
-      const inBar = new Set([...shell.bottom.querySelectorAll('[data-nav]')].map(a => a.dataset.nav));
-      const n = Object.entries(badgeCounts).filter(([k]) => !inBar.has(k)).reduce((s, [, v]) => s + (v || 0), 0);
+      const inBar = new Set([...shell.bottom.querySelectorAll('[data-badge]')].map(a => a.dataset.badge)), known = new Set(registered.nav().map(badgeOf));
+      const n = Object.entries(badgeCounts).filter(([k]) => known.has(k) && !inBar.has(k)).reduce((s, [, v]) => s + (v || 0), 0);
       more.hidden = !n; more.textContent = String(n);
     }
   } catch { /* try again on the next tick */ } finally {
@@ -476,10 +485,11 @@ function renderShell() {
     sideNav, sideFoot);
   const bottom = h('nav', { class: 'bottombar', 'aria-label': 'Main' });
   const outlet = h('main', { class: 'content', id: 'outlet', tabindex: '-1' });
-  shell = { side, sideNav, sideFoot, bottom, top, crumbs, bell, ai, newBtn, current: null, crumbsSet: false };
+  const note = h('p', { class: 'shell-note small', hidden: true }, 'This is one of the advanced tools. They are off, so nothing here runs or sends. ', h('a', { href: '#/account/tools' }, 'Turn them on in Settings'));
+  shell = { note, side, sideNav, sideFoot, bottom, top, crumbs, bell, ai, newBtn, current: null, crumbsSet: false };
   fill(app(), h('div', { class: 'shell' },
     h('a', { class: 'skip', href: '#outlet', onclick: e => { e.preventDefault(); outlet.focus(); } }, 'Skip to content'),
-    side, h('div', { class: 'shell-main' }, top, outlet), bottom));
+    side, h('div', { class: 'shell-main' }, top, note, outlet), bottom));
   drawSidebar();
   liveOff.push(onRegistryChange(kind => { if (kind === 'nav') drawSidebar(); }));
   setCrumbListener(list => { if (shell) drawCrumbs(list); });
@@ -524,6 +534,7 @@ async function boot() {
     const me = await api('GET', '/api/me');
     if (me.role !== 'coach') { setToken(null); renderSignIn('The JK Performance website is for coaches.'); return; }
     state.me = me;
+    await loadAdvanced();
     renderShell();
   } catch (err) {
     if (err.status === 401) return; // already showing sign-in

@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { exchangeAppleCode, revokeApple } from './apple.mjs';
-import { codeMatches, endSession, issueSession, upsertAppleUser, verifyAppleToken } from './auth.mjs';
+import { codeMatches, endSession, upsertAppleUser, verifyAppleToken } from './auth.mjs';
+import { finishSignIn } from './second.mjs';
 import { credits } from './bookings.mjs';
 import { emit } from './events.mjs';
 import { fail, num, oneOf, raw, str } from './http.mjs';
@@ -109,7 +110,7 @@ async function signInApple(_req, ctx) {
   // Kept only so deleting the account can revoke Sign in with Apple; the newest wins.
   const refresh = await exchangeAppleCode(ctx.config, ctx.body.authorizationCode);
   if (refresh) ctx.db.prepare('UPDATE users SET apple_refresh=?, apple_refresh_client=NULL WHERE id=?').run(refresh, user.id);
-  return { token: issueSession(ctx.db, user.id), me: meOut(ctx.db, user) };
+  return finishSignIn(ctx, user);
 }
 
 /** The App Review demo (and local testing): a code from the environment signs in as a seeded demo account. */
@@ -119,7 +120,7 @@ function signInCode(_req, ctx) {
   if (!which) fail(401, 'That code is not valid');
   const user = ctx.db.prepare('SELECT * FROM users WHERE apple_sub=?').get(which);
   if (!user) fail(503, 'The demo account is not set up');
-  return { token: issueSession(ctx.db, user.id), me: meOut(ctx.db, user) };
+  return finishSignIn(ctx, user);
 }
 
 /**
@@ -131,7 +132,7 @@ function demoClient(_req, ctx) {
   if (ctx.user.role !== 'coach') fail(403, 'Coaches only');
   const user = ctx.db.prepare("SELECT * FROM users WHERE apple_sub='demo-client'").get();
   if (!user) fail(404, 'The demo client is not set up on this server');
-  return { token: issueSession(ctx.db, user.id), me: meOut(ctx.db, user) };
+  return finishSignIn(ctx, user);
 }
 
 // MARK: - Signing in to the web desk with a code from the app
@@ -165,7 +166,7 @@ function signInLink(_req, ctx) {
   }
   ctx.db.prepare('DELETE FROM link_codes WHERE hash=?').run(row.hash);
   const user = ctx.db.prepare('SELECT * FROM users WHERE id=?').get(row.user_id);
-  return { token: issueSession(ctx.db, user.id, 'web'), me: meOut(ctx.db, user) };
+  return finishSignIn(ctx, user, 'web');
 }
 
 /** Browsers signed in to the desk with this account, and a way to end them all. */

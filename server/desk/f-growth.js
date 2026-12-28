@@ -14,7 +14,7 @@
  */
 import {
   addDays, api, avatar, busy, button, capabilities, clients, confirmBox, errorLine, field, fill, firstName, fmtDay, fmtMoney, fmtRelative, fmtShort,
-  go, h, icon, link, live, londonParts, registerCommand, registerNav, registerPanel, registerQuickCreate, registerSettingsSection, registerWidget,
+  go, h, icon, isSimple, link, live, londonParts, registerCommand, registerNav, registerPanel, registerQuickCreate, registerSettingsSection, registerWidget,
   route, sheet, state, toast, todayLondon, daysBetween,
 } from './core.js';
 import { countUp, emptyHero, inlineEdit, kanban, menu, moneyInput, openPanel, pageHead, segmentedNav, skeleton, tile, timeline } from './ui.js';
@@ -113,6 +113,8 @@ registerPanel('lead', id => ({ title: 'Lead', build: (body, close, ctl) => leadP
 // MARK: - The board
 
 route('/pipeline/:id?', async (el, params, view) => {
+  // The simple desk has no pipeline: an enquiry opens over the To do list.
+  if (isSimple()) { go(params.id ? `/inbox/lead?panel=lead:${encodeURIComponent(params.id)}` : '/inbox/lead', { replace: true }); return; }
   if (params.id) { go(`/pipeline?panel=lead:${enc(params.id)}`, { replace: true }); return; }
   const sub = h('p', { class: 'ui-head-sub' }, ' ');
   const head = pageHead({

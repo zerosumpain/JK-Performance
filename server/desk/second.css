@@ -1,0 +1,11 @@
+/* The second step at sign-in and Settings › Sign-in (second.js). */
+.sec{display:grid;gap:14px;justify-items:stretch}
+.sec-h{font:var(--t-display-s);font-size:24px;margin:0}
+.sec-steps{margin:0;padding-left:20px;display:grid;gap:6px}
+.sec-qr{width:208px;height:208px;justify-self:center;border-radius:12px}
+.sec-key{display:block;margin-top:8px;font-size:15px;letter-spacing:.06em;overflow-wrap:anywhere;user-select:all}
+.sec input.sec-code,.sheet input.sec-code{font-size:20px;letter-spacing:.12em;text-align:center;min-height:48px}
+.sec-codes{list-style:none;margin:0;padding:14px;display:grid;grid-template-columns:1fr 1fr;gap:8px 16px;border-radius:12px;background:var(--tile);border:1px solid var(--tile-edge);font-family:ui-monospace,monospace;font-size:15px;user-select:text}
+.sec-row{display:flex;align-items:center;gap:12px;padding:10px 0}
+.sec-row+.sec-row{border-top:1px solid var(--hairline)}
+.sec-row>.icon{color:var(--text-secondary)}

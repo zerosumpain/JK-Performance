@@ -11,7 +11,7 @@
  * Everything from the server (transcripts, quotes, summaries) is set with textContent through h().
  */
 import {
-  api, apiBlob, apiUpload, avatar, errorLine, fill, firstName, fmtRelative, h, icon, link, live, q, registerClientTab, registerComposerTool,
+  api, apiBlob, apiUpload, avatar, errorLine, fill, firstName, fmtRelative, h, icon, isSimple, link, live, q, registerClientTab, registerComposerTool,
   registerNav, registerWidget, toast,
 } from './core.js';
 import { emptyHero, skeleton } from './ui.js';
@@ -259,7 +259,7 @@ function details(m, v, { coachView, onChanged }) {
       v.actions.map((a, i) => h('div', { class: 'vc-action' },
         h('span', { class: `vc-owner ${a.owner}` }, a.owner === 'client' ? firstName(m.clientName) || 'Client' : 'You'),
         h('span', { class: 'grow' }, a.text),
-        h('button', { type: 'button', class: 'vc-task', title: 'Add as a task', 'aria-label': `Add “${a.text}” as a task`, onclick: async e => {
+        isSimple() ? null : h('button', { type: 'button', class: 'vc-task', title: 'Add as a task', 'aria-label': `Add “${a.text}” as a task`, onclick: async e => {
           const b = e.currentTarget;
           b.disabled = true;
           try { await api('POST', `/api/voice/${enc(m.id)}/tasks`, { indexes: [i] }); b.replaceChildren(icon('check', 14), 'Task'); b.classList.add('done'); }

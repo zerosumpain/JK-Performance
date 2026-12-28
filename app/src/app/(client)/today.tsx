@@ -8,6 +8,7 @@ import { keepWorkouts } from '@/lib/keep-workouts';
 import { useLoad } from '@/lib/load';
 import { outbox, save, useOutboxCount } from '@/lib/outbox';
 import { useMe } from '@/lib/session';
+import { forToday, type News, postLine } from '@/lib/news';
 import { setUnread } from '@/lib/unread';
 import type { FormRequest, Week, WeekHabit } from '@/lib/types';
 import { Bars, Body, Button, Card, IconButton, Label, Loaded, Page, Ring, Row, Serif, tick } from '@/ui/kit';
@@ -20,10 +21,16 @@ export default function Today() {
   const me = useMe();
   const week = useLoad<Week>('/api/week', { keep: true, edit: withWaiting });
   const forms = useLoad<{ requests: FormRequest[] }>('/api/form-requests', { keep: true });
+  const news = useLoad<News>('/api/news', { keep: true }), latest = forToday(news.data?.news ?? []);
+  const free = me?.membership?.plan === 'none';
   const waiting = forms.data?.requests.filter(f => !f.submittedAt) ?? [];
   const id = week.data?.today?.workout?.id;
   const fresh = !!week.data && !week.offline;
   useEffect(() => { if (fresh && me) void keepWorkouts(me.id, id); }, [fresh, id, me]);
+
+  // Someone who has just registered sees what's on offer first. Once: opening it marks them as shown.
+  const isNew = me?.onboarded === false && !me.isDemo;
+  useEffect(() => { if (isNew) router.push('/billing'); }, [isNew]);
 
   const unread = week.data?.unread ?? 0;
   useEffect(() => setUnread(unread), [unread]);
@@ -42,7 +49,7 @@ export default function Today() {
   };
 
   return (
-    <Page refreshing={week.refreshing} onRefresh={() => { void week.refresh(); }}>
+    <Page refreshing={week.refreshing} onRefresh={() => { void Promise.all([week.refresh(), news.reload()]); }}>
       <View style={s.top}>
         <Label>{week.data?.dateLabel ?? ' '}</Label>
         <IconButton name="settings" label="Settings" onPress={() => router.push('/settings')} />
@@ -51,7 +58,17 @@ export default function Today() {
       <Loaded from={week}>{w => (
         <>
           <Serif heading size={32}>{`${w.greeting ?? 'Hello'},\n*${plain(w.firstName ?? me?.name.split(' ')[0])}.*`}</Serif>
-          <Session week={w} />
+          {free && !w.today?.workout ? null : <Session week={w} />}
+          {latest.length || free ? (
+            <View style={{ gap: gap.m }}>
+              <Label>News and offers</Label>
+              <Card style={{ paddingVertical: 0 }}>
+                {latest.map((p, i) => <Row key={p.id} first={!i} title={p.title} detail={(p.kind === 'news' ? plain(p.body) : postLine(p)?.split('\n')[0]) || null} value={p.event?.joined ? 'Going' : null} onPress={() => router.push('/news')} />)}
+                {latest.length ? null : <Row first title="Free events and offers" detail="JK's news appears here" onPress={() => router.push('/news')} />}
+              </Card>
+            </View>
+          ) : null}
+          {free ? <Card style={{ paddingVertical: 0 }}><Row first title="Plans and prices" detail="Memberships, and sessions you buy once" onPress={() => router.push('/billing')} /></Card> : null}
           <Card style={{ paddingVertical: 0 }}>
             {waiting.map((f, i) => <Row key={f.id} first={!i} title={f.name} detail="JK has a few questions for you" onPress={() => router.push(`/form/${f.id}`)} />)}
             <Row first={!waiting.length} title="All workouts" onPress={() => router.push('/workouts')} />

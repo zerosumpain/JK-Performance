@@ -84,7 +84,7 @@ describe('Per session with Stripe', () => {
 
   /** Through Checkout and the completed event: Stripe holds the subscription Checkout would make. */
   async function subscribe(c, body) {
-    const { url } = await w.ok('POST', '/api/me/checkout', { as: c, body: { interval: 'month', platform: 'android', ...body } });
+    const { url } = await w.ok('POST', '/api/me/checkout', { as: c, body: { interval: 'month', platform: body.plan === 'foundation' ? 'web' : 'android', ...body } });
     assert.ok(url);
     const p = stripe.last('POST', '/checkout/sessions').params;
     const metadata = Object.fromEntries(Object.entries(p).filter(([k]) => k.startsWith('subscription_data[metadata]')).map(([k, v]) => [k.slice(28, -1), v]));

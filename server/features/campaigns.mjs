@@ -1,3 +1,4 @@
+import { ADVANCED_SQL } from '../advanced.mjs';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { clientFor, initials, ownRow, requestNow, requireCoach } from '../access.mjs';
 import { emit } from '../events.mjs';
@@ -368,7 +369,7 @@ export function sweep(db, config, now = new Date(), { coachId = null } = {}) {
   remember(db, config);
   const today = londonDay(now);
   const out = { expired: 0, completed: 0, dropped: 0, behind: 0, nudged: 0 };
-  const campaigns = db.prepare(`SELECT * FROM campaigns WHERE status IN ('live','ended') ${coachId ? 'AND coach_id=?' : ''}`).all(...(coachId ? [coachId] : []));
+  const campaigns = db.prepare(`SELECT * FROM campaigns WHERE status IN ('live','ended') AND ${ADVANCED_SQL('campaigns.coach_id')} ${coachId ? 'AND coach_id=?' : ''}`).all(...(coachId ? [coachId] : []));
   for (const c of campaigns) {
     try {
       tx(db, () => {
@@ -1540,6 +1541,7 @@ export const feature = {
     r.add('GET', '/plan/:token/guide/:guideId', planGuide, { public: true });
     r.add('GET', '/plan/:token/media/:mediaId', planMedia, { public: true });
   },
+  unattended: (db, coachId) => [{ count: db.prepare("SELECT COUNT(*) n FROM campaigns WHERE coach_id=? AND status='live'").get(coachId).n, one: 'campaign', many: 'campaigns' }],
   clocks: [{ id: 'campaigns.tick', everyMs: 5 * 60_000, run: (db, config, now) => sweep(db, config, now) }],
   on: {
     'day.started': (db, config, ev) => { sweep(db, config, new Date(ev.at), { coachId: ev.coachId }); },

@@ -12,6 +12,8 @@ export function loadConfig(env = process.env) {
     dataDir: env.DATA_DIR ?? './data',
     appleAudience: env.APPLE_AUDIENCE ?? 'com.jkperformance.app',
     coachEmails: list(env.COACH_EMAILS),
+    // Coaches enter a code from their authenticator app on every new device (second.mjs). No switch: a lost phone is `admin.mjs reset-2fa`.
+    secondStep: true,
     primaryCoachEmail: env.PRIMARY_COACH_EMAIL?.trim().toLowerCase() || null,
     supportEmail: env.SUPPORT_EMAIL ?? '',
     // Where the server is reached from outside: calendar feed and desk links.

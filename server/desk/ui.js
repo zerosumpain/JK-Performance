@@ -5,7 +5,7 @@
  * keyboard. Classes start with ui-; styles live in ui.css. Motion is in CSS
  * only, so prefers-reduced-motion turns it off in one place.
  */
-import {
+import { eyebrowWord,
   api, avatar, fill, firstName, fmtDay, fmtTime, h, hashQuery, icon, link, londonParts, onHashQuery, prefs, registered,
   setHashQuery, toast, todayLondon,
 } from './core.js';
@@ -57,7 +57,7 @@ export function trapFocus(box) {
 export function pageHead({ eyebrow = null, title, accent = null, sub = null, actions = [] }) {
   return h('header', { class: 'ui-head' },
     h('div', { class: 'ui-head-text' },
-      eyebrow ? h('div', { class: 'ui-eyebrow' }, eyebrow) : null,
+      eyebrowWord(eyebrow) ? h('div', { class: 'ui-eyebrow' }, eyebrow) : null,
       h('h1', { class: 'ui-display' }, title, accent ? [' ', h('em', null, accent)] : null),
       sub ? h('p', { class: 'ui-head-sub' }, sub) : null),
     kids(actions).length ? h('div', { class: 'ui-head-actions' }, kids(actions)) : null);

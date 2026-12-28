@@ -2,7 +2,9 @@
 export type Role = 'client' | 'coach';
 export type Me = {
   id: string; name: string; email: string | null; role: Role; isDemo?: boolean;
-  membership: { plan: string; planName: string; creditsLeft: number; creditsTotal: number; renewsOn?: string | null } | null;
+  membership: { plan: string; planName: string; creditsLeft: number; creditsTotal: number; renewsOn?: string | null;
+    subscription?: { status: string; interval: 'month' | 'year'; currentPeriodEnd: string | null; cancelAtPeriodEnd: boolean } | null;
+    sessionPlan?: object | null; switch?: { plan: string; planName: string; from: string } | null } | null;
   coach: { id: string; name: string; avatarUrl?: string | null; replyLine?: string } | null;
   features?: Record<string, boolean | number | string>;
   preferences?: { notificationsOn: boolean; eveningReminderTime: string | null };
@@ -67,5 +69,5 @@ export type Progress = {
   stats?: { kind: string; latest: number; delta: number | null }[];
   records?: { exercise: string; kg: number; gain: number; date: string; isNewThisWeek?: boolean }[];
 };
-export type Invoice = { id: string; number: string | null; status: string; displayStatus?: string; totalPence: number; outstandingPence: number; dueOn: string | null; issueOn: string | null; client?: PersonRef; payByCard?: boolean };
+export type Invoice = { id: string; number: string | null; status: string; displayStatus?: string; totalPence: number; outstandingPence: number; dueOn: string | null; issueOn: string | null; client?: PersonRef; payByCard?: boolean; daysOverdue?: number | null };
 export type HealthDevices = { sharing: boolean; lastSampleAt: string | null; activityCount?: number };

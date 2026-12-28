@@ -177,7 +177,7 @@ describe('referrals', () => {
     for (const type of ['referral.created', 'referral.qualified', 'referral.rewarded']) {
       assert.equal(rows('SELECT * FROM events WHERE type=? AND client_id=?', type, referrer.id).length, 1, type);
     }
-    const told = rows("SELECT * FROM messages WHERE client_id=? AND via='automation'", referrer.id);
+    const told = rows("SELECT * FROM messages WHERE client_id=? AND via='referral'", referrer.id);
     assert.equal(told.length, 1, 'the referrer is told once (the coach ticked it)');
     return { referrer, referee, r };
   };

@@ -1,6 +1,7 @@
 import { requireCoach } from './access.mjs';
 import { primaryCoachId } from './auth.mjs';
 import { fail, num, str } from './http.mjs';
+import { hooks } from './registry.mjs';
 import { nowIso, tx } from './store.mjs';
 
 /**
@@ -38,7 +39,7 @@ export const FEATURES = [
 const FEATURE_IDS = FEATURES.map(f => f.id);
 
 export const DEFAULT_PLANS = [
-  { id: 'none', name: 'Free', detail: 'Read the guides and see what coaching includes', pitch: 'Look around, read the guides and see how coaching works before you commit.',
+  { id: 'none', name: 'Free', detail: 'News, free events, offers and guides', pitch: 'Hear about free events and offers first, and read the guides. No card needed, for as long as you like.',
     monthlyPence: 0, annualPence: 0, credits: 0, featured: false, pricing: 'monthly', features: ['guides'] },
   { id: 'foundation', name: 'Foundation', detail: 'Programme + app messaging',
     pitch: 'For people who train on their own and want a plan that is written for them, with a coach a message away.',
@@ -61,9 +62,14 @@ const MAX_MONTHLY = 100_000; // £1,000
 const MAX_ANNUAL = 1_000_000; // £10,000
 export const SESSION_PENCE = { min: 100, max: 50_000 };
 export const isPerSession = plan => plan?.pricing === 'perSession';
+/**
+ * May a phone app sell this plan by card? Apple (3.1.3(d) and (e)) and Google let us only for live 1:1 coaching; a plan that is
+ * all in the app (a programme, messaging) would need their own in-app purchase. So those plans are for the web and invoices.
+ */
+export const soldOnPhones = plan => plan.id !== 'none' && plan.features.includes('sessions');
 
-const fromRow = (base, row) => !row ? { ...base, features: [...base.features] } : {
-  id: base.id, name: row.name, detail: row.detail, pitch: row.pitch,
+const fromRow = (base, row) => !row ? { ...base, listed: true, features: [...base.features] } : {
+  id: base.id, listed: row.listed !== 0, name: row.name, detail: row.detail, pitch: row.pitch,
   monthlyPence: row.monthly_pence, annualPence: row.annual_pence, credits: row.credits,
   featured: !!row.featured, pricing: base.pricing, features: JSON.parse(row.features).filter(f => FEATURE_IDS.includes(f)),
   ...(isPerSession(base) ? { sessionPence: row.session_pence ?? base.sessionPence, maxPerWeek: row.max_per_week ?? base.maxPerWeek } : {}),
@@ -106,9 +112,18 @@ export function sessionPenceAt(db, coachId, beforeIso) {
  * Public: the plans and the feature catalogue. Signed in, a client sees their
  * coach's prices and a coach their own; signed out, the main coach's.
  */
+/** The best offer announced in the app on a first payment of this much (billing's `inAppOffer`), or null. */
+export const planOffer = (db, user, pence) => hooks('inAppOffer').map(([, fn]) => fn(db, user, 'plan', pence)).find(Boolean) ?? null;
+/** What a client would pay first, monthly and yearly, while an offer is on; null without one. A per-session plan has none. */
+function offerOut(db, user, plan) {
+  if (plan.id === 'none' || isPerSession(plan)) return null;
+  const month = planOffer(db, user, plan.monthlyPence), year = planOffer(db, user, plan.annualPence), one = month ?? year;
+  return one ? { name: one.name, endsOn: one.endsOn, monthlyPence: plan.monthlyPence - (month?.cutPence ?? 0), annualPence: plan.annualPence - (year?.cutPence ?? 0) } : null;
+}
+
 function getPlans(_req, ctx) {
   const coachId = coachOf(ctx.user) ?? primaryCoachId(ctx.db, ctx.config);
-  return { plans: plansFor(ctx.db, coachId), features: FEATURES };
+  return { plans: plansFor(ctx.db, coachId).map(p => ({ ...p, soldOnPhones: soldOnPhones(p), offer: offerOut(ctx.db, ctx.user, p) })), features: FEATURES };
 }
 
 function putPlan(_req, ctx) {
@@ -131,6 +146,7 @@ function putPlan(_req, ctx) {
       maxPerWeek: num(b.maxPerWeek ?? current.maxPerWeek, 'maxPerWeek', { min: 1, max: 5, int: true }),
     } : {}),
     featured: free ? false : (b.featured === undefined ? current.featured : !!b.featured),
+    listed: free || b.listed === undefined ? current.listed : !!b.listed,
     features: current.features,
   };
   if (free && ((b.monthlyPence ?? 0) !== 0 || (b.annualPence ?? 0) !== 0 || (b.credits ?? 0) !== 0)) fail(400, 'The free plan has no price or session credits');
@@ -155,17 +171,17 @@ function putPlan(_req, ctx) {
         .run(ctx.user.id, id, next.monthlyPence, next.annualPence, next.sessionPence ?? null, at);
     }
   });
-  return { plans: plansFor(ctx.db, ctx.user.id), features: FEATURES };
+  return getPlans(_req, ctx);
 }
 
 function save(db, coachId, p, at) {
-  db.prepare(`INSERT INTO plan_settings (coach_id, plan, name, detail, pitch, monthly_pence, annual_pence, credits, featured, features, session_pence, max_per_week, updated_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+  db.prepare(`INSERT INTO plan_settings (coach_id, plan, name, detail, pitch, monthly_pence, annual_pence, credits, featured, features, session_pence, max_per_week, listed, updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT (coach_id, plan) DO UPDATE SET name=excluded.name, detail=excluded.detail, pitch=excluded.pitch,
       monthly_pence=excluded.monthly_pence, annual_pence=excluded.annual_pence, credits=excluded.credits,
-      featured=excluded.featured, features=excluded.features, session_pence=excluded.session_pence, max_per_week=excluded.max_per_week, updated_at=excluded.updated_at`)
+      featured=excluded.featured, features=excluded.features, session_pence=excluded.session_pence, max_per_week=excluded.max_per_week, listed=excluded.listed, updated_at=excluded.updated_at`)
     .run(coachId, p.id, p.name, p.detail, p.pitch, p.monthlyPence, p.annualPence, p.credits, p.featured ? 1 : 0, JSON.stringify(p.features),
-      p.sessionPence ?? null, p.maxPerWeek ?? null, at);
+      p.sessionPence ?? null, p.maxPerWeek ?? null, p.listed === false ? 0 : 1, at);
 }
 
 /** Back to the defaults for every plan (prices are recorded, so history stays right). */
@@ -183,7 +199,7 @@ function resetPlans(_req, ctx) {
       }
     }
   });
-  return { plans: plansFor(ctx.db, ctx.user.id), features: FEATURES };
+  return getPlans(_req, ctx);
 }
 
 export function planRoutes(r) {

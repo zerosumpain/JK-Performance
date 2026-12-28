@@ -3,7 +3,9 @@ import { test } from 'node:test';
 import { daySample, sleepByNight } from '../src/lib/health-core';
 import { OutboxCore, type Write } from '../src/lib/outbox-core';
 import { tickHabit, withTicks } from '../src/lib/habits';
-import type { Week, Workout } from '../src/lib/types';
+import { pence, preview } from '../src/lib/coach';
+import type { Message, Week, Workout } from '../src/lib/types';
+import { includes, offerLine, onOffer, yearlySaving, type Plan } from '../src/lib/plans';
 import { countLabel, defaults, isDone, nextSet, prescription, setPath, withPending } from '../src/lib/workout';
 
 const set = (n: number, reps: number): Write => ({ method: 'PUT', path: `/api/workouts/w/items/i/sets/${n}`, body: { load: '20', reps } });
@@ -95,4 +97,36 @@ test('a habit ticked with no signal stays ticked, on its own day only', () => {
   assert.equal(box.count(), 2);
   const off = withTicks(wed, box.writes).today!.habits![0];
   assert.deepEqual([off.doneToday, off.progress, off.week![2]], [false, 0.5, null]);
+});
+
+const plan = (id: string, more: Partial<Plan> = {}): Plan => ({ id, name: id, monthlyPence: 10_000, annualPence: 102_000, credits: 0, features: ['programme', 'messaging', 'habits'], listed: true, soldOnPhones: true, ...more });
+test('phones offer only what they may sell, and the plan someone has always shows', () => {
+  const all = [plan('none'), plan('app-only', { soldOnPhones: false }), plan('hidden', { listed: false }), plan('full')];
+  const ids = (now: string, phone: boolean) => onOffer(all, now, phone).map(p => p.id);
+  assert.deepEqual(ids('none', true), ['full']);
+  assert.deepEqual(ids('none', false), ['app-only', 'full']);
+  assert.deepEqual(ids('app-only', true), ['app-only', 'full']);
+  assert.deepEqual(ids('hidden', false), ['app-only', 'hidden', 'full']);
+  assert.equal(yearlySaving(all), 15);
+});
+test('a bigger plan says "Everything in" the one before it, and only then', () => {
+  const small = plan('Small'), big = plan('Big', { credits: 2, features: ['programme', 'messaging', 'habits', 'sessions', 'checkin'] });
+  const titles = new Map([['programme', 'Your programme'], ['messaging', 'Message JK'], ['habits', 'Habits'], ['sessions', '1:1 sessions'], ['checkin', 'Check-in']]);
+  assert.deepEqual(includes(big, small, titles), ['Everything in Small', '2 sessions with JK a month', 'Check-in']);
+  assert.deepEqual(includes(big, undefined, titles).length, 5);
+  assert.deepEqual(includes(small, big, titles), ['Your programme', 'Message JK', 'Habits']);
+});
+
+test('an offer says what the first payment is and what follows, for the way they pay', () => {
+  const p = plan('Big', { monthlyPence: 9900, annualPence: 101_000, offer: { name: 'January', endsOn: null, monthlyPence: 7920, annualPence: 101_000 } });
+  assert.equal(offerLine(p, 'month'), 'January: £79.20 for your first month, then £99.');
+  assert.equal(offerLine(p, 'year'), null);
+  assert.equal(offerLine(plan('Big'), 'month'), null);
+});
+test('amounts typed by hand become pence, or nothing', () => {
+  assert.deepEqual(['55', '£55.50', '1,200', ' 4.5 ', '0', '5.555', 'ten', '-5', ''].map(pence), [5500, 5550, 120000, 450, null, null, null, null, null]);
+});
+test('a conversation is previewed in a line', () => {
+  const m = (over: Partial<Message>) => ({ id: 'm', clientId: 'c', fromId: 'x', fromRole: 'client', text: 'Hi\nthere', at: '', readAt: null, ...over }) as Message;
+  assert.deepEqual([null, m({}), m({ fromRole: 'coach', text: 'Pay here: https://x.test/pay/i/1' }), m({ voice: { url: '/v', durationSec: 9 } })].map(preview), ['No messages yet', 'Hi there', 'You: Pay here:', 'Voice note']);
 });

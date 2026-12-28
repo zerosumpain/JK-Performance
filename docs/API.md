@@ -31,6 +31,11 @@ The contract between `server/` and the iPhone app. Change both sides together.
 | POST | `/api/auth/logout` | `{pushToken?}` (that phone's push token is removed too) | `{ok:true}` |
 | POST | `/api/auth/demo-client` (coach) | – | `Session` as the demo client (preview the client side) |
 | POST | `/api/auth/link-code` (coach) | – | `{code:"ABCD-EFGH", expiresAt, url}`: one use, 10 minutes, for the web desk |
+| POST | `/api/auth/second` (public) | `{ticket, code}` | the coach's second step, below: `{token, me, backupCodes?}`; 400 wrong code, 401 the ticket is spent (15 minutes), 429 after 10 tries in 15 minutes |
+| GET | `/api/auth/security` | – | `{required, since, backupLeft, devices: [{kind: "web"\|"app", signedInAt, here}]}` |
+| DELETE | `/api/auth/sessions?push=<this phone's push token>` | – | `{ended}`: signs out every other browser and phone (403 for the demo coach) |
+| POST | `/api/auth/backup-codes` (coach) | `{code}` | `{backupCodes}`: ten new ones; the old ones stop working |
+| POST | `/api/auth/second/replace` (coach) | `{code}` | `{second: {ticket, setup}}`, finished at `/api/auth/second`, which signs every other device out |
 | GET / DELETE | `/api/auth/web-sessions` | – | `{count, latestSignIn}` / `{count:0, ended}`: the caller's desk browsers, or sign them all out |
 | POST | `/api/auth/link` | `{code}` (any case, dash optional) | `Session` with a 30-day web session; 401 bad/used/expired, 429 after 30 failures in 10 min |
 | GET | `/api/me` | – | `Me` |
@@ -40,7 +45,16 @@ The contract between `server/` and the iPhone app. Change both sides together.
 | POST | `/api/me/membership` | `{plan, perWeek?, days?}` (testing only, while `PAYMENTS=off`; 403 "Plans are paid for by card: subscribe in Membership" once on). `plan:'session'` needs `perWeek` and `days`; already on it, the new schedule is pending from the 1st of next month | `Me` |
 | GET | `/api/plans/session-quote` | `?perWeek=2&days=tue,thu[&start=YYYY-MM-DD]` (public; a client gets their coach's price, or the one they joined on) | `{perWeek, days, sessionPence, first:{from, to, sessions, pence}, months:[{month, sessions, pence}] (3)}`; 400 for repeats, unknown codes, a count other than `perWeek`, or `perWeek` outside 1–`maxPerWeek` |
 | PUT | `/api/me/onboarding` | `{goals?:[Goal], experience?, daysPerWeek?, preferredTime?, injuries?, done?}` (clients) | `Me` |
-| GET | `/api/plans` | – | `{plans:[Plan], features:[Feature]}` (public; signed in: your coach's prices, or a coach's own) |
+| GET | `/api/plans` | – | `{plans:[Plan], features:[Feature]}` (public; signed in: your coach's prices, or a coach's own). A Plan has `listed` (shown to clients) and `soldOnPhones` (the phone apps may sell it), and `offer` `{name, endsOn, monthlyPence, annualPence}` while an offer comes off this client's first payment, else null |
+
+**A coach's second step.** Wherever the table says `Session`, a coach (never a client, never the demo coach) gets `{second: {ticket, setup}}` and no
+session. `setup` is null, or the first time `{key, uri, qr: {size, path}}` for an authenticator app (RFC 6238: SHA-1, 6 digits, 30 seconds; `path` is an
+SVG path of 1×1 squares). Send the ticket with the 6-digit code, or a backup code, to `/api/auth/second`. Each code works once. The secret is stored
+encrypted with `<DATA_DIR>/secrets/sign-in.key`: back that file up with the database. Lost phone and backup codes: `node server/admin.mjs reset-2fa <email>`.
+
+**Coaches** (Settings › Coaches; only the main coach changes anything): `GET /api/coach/team`, `POST /api/coach/team {email}`,
+`DELETE /api/coach/team/:email` (an invitation), `POST /api/coach/team/:id/hand-over {code}` (that coach gets every client and record and becomes the
+main coach), `POST /api/coach/team/:id/remove {code}` (their clients come to the main coach; their account goes).
 
 ```jsonc
 // Session
@@ -178,7 +192,12 @@ and cancelling 24 h or more ahead refunds it. A group class is coach-created wit
 | POST | `/api/bookings` | `{start, kind, clientId?, purpose?}` | `Booking` |
 | DELETE | `/api/bookings/:id` | – | `{ok:true, refunded:true}` |
 | POST | `/api/classes` (coach) | `{title, start, end, capacity, location}` | `Booking` (kind `group`) |
-| POST | `/api/classes/:id/join` / `leave` | – | `Booking` |
+| POST | `/api/classes/:id/join` / `leave` | – | `Booking`. A `free` one (an event from News) needs no membership and uses no session |
+| GET | `/api/news` | – | `{news: Post[], notify}`: a client's coach's news, free events still to come and offers still on; a coach's own, all of them |
+| POST | `/api/news` (coach) | `{kind: 'news'\|'event'\|'offer', title, body?, notify?}`, an event adds `{start, end, location, capacity}`, an offer `{off: 'percent'\|'fixed', value, appliesTo: 'any'\|'plan'\|'package', endsOn}` | `{post, told}` |
+| PUT / DELETE | `/api/news/:id` (coach) | the words, and an event's time, place and places | `{post}` / `{ok}`. Deleting cancels the event (those coming are told) or ends the offer |
+| PUT | `/api/news/notify` | `{on}` | `{notify}`. Off until someone turns it on; only they are notified of news |
+| GET / PUT | `/api/coach/advanced` (coach) | PUT `{on: boolean}` | `{on, running: string[]}`: the website's advanced tools, off by default. Off also stops automations, campaigns, surveys, scheduled broadcasts and new referral offers (`server/advanced.mjs`); `running` names what that covers, e.g. `"2 automations"` |
 
 ```jsonc
 // Rule: weekday 1=Mon…7=Sun, local times

@@ -9,12 +9,12 @@
  * e done, s snooze, r reply, x select. Below 1100 px one pane shows at a time.
  */
 import {
-  api, avatar, clients, fill, firstName, fmtDay, fmtRelative, go, h, icon, link, refreshBadges, route, setCrumbs, toast,
+  api, avatar, clients, fill, firstName, fmtDay, fmtRelative, go, h, icon, isSimple, link, refreshBadges, route, setCrumbs, toast,
 } from './core.js';
 import { invalidate, londonAt, londonNow, onRefresh } from './f-command-core.js';
 import { markAllDone } from './f-command.js';
 import { voiceBubble } from './f-voice.js';
-import { threadPane } from './messages.js';
+import { messageTabs, threadPane } from './messages.js';
 import { dateField, emptyHero, flash, kbd, menu, pageHead, popover, skeleton, splitView, timeField } from './ui.js';
 
 const enc = encodeURIComponent;
@@ -49,7 +49,7 @@ function snoozeChoices(now = new Date()) {
 
 route('/inbox/:filter?', async (el, params, view) => {
   const filter = FILTERS.some(([id]) => id === params.filter) ? params.filter : 'all';
-  setCrumbs([{ label: 'Inbox', path: '/inbox' }, ...(filter === 'all' ? [] : [{ label: FILTERS.find(f => f[0] === filter)[1] }])]);
+  setCrumbs([{ label: isSimple() ? 'To do' : 'Inbox', path: '/inbox' }, ...(filter === 'all' ? [] : [{ label: FILTERS.find(f => f[0] === filter)[1] }])]);
   clients().catch(() => null);
 
   let items = [], counts = null, cursor = null, opened = null;
@@ -62,14 +62,14 @@ route('/inbox/:filter?', async (el, params, view) => {
   const layout = h('div', { class: 'cmd-ib' }, filterNav, splitView({ key: 'inbox', panes: [listBox, detail], initial: 400, min: 300, max: 560 }));
   el.append(
     pageHead({
-      eyebrow: 'Command', title: 'Inbox', accent: filter === 'all' ? null : FILTERS.find(f => f[0] === filter)[1].toLowerCase(),
-      sub: 'Everything clients send you, in one list. Clear it, snooze it, or act on it.',
+      eyebrow: 'Command', title: isSimple() ? 'Messages' : 'Inbox', accent: isSimple() ? null : filter === 'all' ? null : FILTERS.find(f => f[0] === filter)[1].toLowerCase(),
+      sub: isSimple() ? 'Everything waiting for you. Mark it done when you have dealt with it.' : 'Everything clients send you, in one list. Clear it, snooze it, or act on it.',
       actions: [
-        h('span', { class: 'cmd-ib-keys', 'aria-hidden': 'true' }, kbd('j'), kbd('k'), ' move ', kbd('e'), ' done ', kbd('s'), ' snooze ', kbd('r'), ' reply'),
+        isSimple() ? null : h('span', { class: 'cmd-ib-keys', 'aria-hidden': 'true' }, kbd('j'), kbd('k'), ' move ', kbd('e'), ' done ', kbd('s'), ' snooze ', kbd('r'), ' reply'),
         h('button', { type: 'button', class: 'btn', onclick: () => markAllDone().catch(err => toast(err.message, { error: true })) }, icon('done_all', 18), 'Mark all done'),
       ],
     }),
-    layout);
+    ...(isSimple() ? [messageTabs('todo')] : []), layout);
 
   // Sub-views for the detail pane: a thread's polling stops when another item opens.
   let detailLeave = [];
@@ -87,9 +87,10 @@ route('/inbox/:filter?', async (el, params, view) => {
   function drawFilters() {
     fill(filterNav, FILTERS.map(([id, label, glyph]) => {
       const n = counts ? (id === 'all' ? counts.all : counts[id] ?? 0) : null;
+      if (isSimple() && !['all', 'lead', 'snoozed', 'done', filter].includes(id)) return null;
       if (['draft', 'lead', 'voice', 'waitlist', 'testimonial'].includes(id) && !n && id !== filter) return null; // kinds nothing provides yet stay out of the way
       return link(id === 'all' ? '/inbox' : `/inbox/${id}`, { class: `cmd-ib-filter${id === filter ? ' sel' : ''}${id === 'flag' && n ? ' urgent' : ''}`, 'aria-current': id === filter ? 'page' : null },
-        icon(glyph, 18, { filled: id === filter }), h('span', { class: 'grow' }, label), n ? h('span', { class: 'cmd-ib-count t-num' }, String(n)) : null);
+        icon(glyph, 18, { filled: id === filter }), h('span', { class: 'grow' }, isSimple() && id === 'lead' ? 'New enquiries' : label), n ? h('span', { class: 'cmd-ib-count t-num' }, String(n)) : null);
     }));
   }
 

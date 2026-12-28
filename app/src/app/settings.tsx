@@ -1,23 +1,22 @@
 import Constants from 'expo-constants';
 import { router } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Linking, Platform, View } from 'react-native';
-import { API_URL, del, put } from '@/lib/api';
+import { Linking, View } from 'react-native';
+import { API_URL, del, post, put } from '@/lib/api';
+import { exportMine } from '@/lib/export';
 import { connectHealth, eraseHealth, healthAvailable, previewHealth, sourceName, syncHealth, useHealth } from '@/lib/health';
 import { useLoad } from '@/lib/load';
 import { pushState, turnOnPush, type PushState } from '@/lib/push';
 import { useSession } from '@/lib/session';
+import type { SignedIn } from '@/lib/signin';
 import type { HealthDevices } from '@/lib/types';
 import { checkForUpdate, restart, versionLine } from '@/lib/updates';
+import { confirm } from '@/ui/confirm';
 import { Bar, Card, Label, Note, Page, Row, Toggle, useAction } from '@/ui/kit';
 import { gap } from '@/ui/theme';
 
-/** Asks first; the browser preview has no native alert. */
-const confirm = (title: string, message: string, yes: string, go: () => void) =>
-  Platform.OS === 'web' ? (window.confirm(`${title}\n${message}`) ? go() : undefined) : Alert.alert(title, message, [{ text: 'Cancel', style: 'cancel' }, { text: yes, style: 'destructive', onPress: go }]);
-
 export default function Settings() {
-  const { me, signOut } = useSession();
+  const { me, signOut, visit, visiting } = useSession();
   const health = useHealth(), act = useAction();
   const devices = useLoad<HealthDevices>(me?.role === 'client' ? '/api/health/devices' : null);
   const [push, setPush] = useState<PushState>('unavailable');
@@ -30,8 +29,11 @@ export default function Settings() {
     if (me?.isDemo) {
       const p = await previewHealth();
       setSaid(p ? `Read ${p.days} days and ${p.workouts} workouts from ${sourceName}. The demo account never sends them.` : null);
-    } else if (await connectHealth(devices.data?.sharing ?? true)) { setSaid(`${sourceName} is connected.`); await devices.reload(); }
+    } else if (await connectHealth(devices.data?.sharing ?? false)) { setSaid(`${sourceName} is connected.`); await devices.reload(); }
   });
+  // The demo account is shared (store reviewers use it), so the button is there but the account stays.
+  const erase = () => (me?.isDemo ? setSaid('On your own account this erases everything for good. The demo account is shared, so it stays.')
+    : confirm('Delete your account?', me?.role === 'coach' ? 'This erases your account and everything in it for good.' : 'This erases your workouts, messages and health data for good.', 'Delete', () => { void act.run(async () => { await del('/api/me'); await signOut(); }); }));
   const update = () => act.run(async () => {
     const r = await checkForUpdate();
     if (r === 'ready') await restart();
@@ -40,7 +42,7 @@ export default function Settings() {
 
   return (
     <Page>
-      <Bar title="Settings" onBack={() => (router.canGoBack() ? router.back() : router.replace(me?.role === 'coach' ? '/coach' : '/today'))} />
+      <Bar title="Settings" onBack={() => (router.canGoBack() ? router.back() : router.replace(me?.role === 'coach' ? '/day' : '/today'))} />
       {said ? <Note icon="check">{said}</Note> : null}
       {act.error || health.error ? <Note icon="offline">{act.error ?? health.error!}</Note> : null}
       <Section title="You">
@@ -51,7 +53,17 @@ export default function Settings() {
           <Row first title="Progress" onPress={() => router.push('/progress')} />
           <Row title="Notes from JK" onPress={() => router.push('/letters')} />
           <Row title="Guides" onPress={() => router.push('/guides')} />
+          <Row title="News and offers" onPress={() => router.push('/news')} />
+          <Row title="Plans and prices" onPress={() => router.push('/billing')} />
           <Row title="Invoices" onPress={() => router.push('/invoices')} />
+        </Section>
+      ) : null}
+      {me?.role === 'coach' ? (
+        <Section title="Yours">
+          <Row first title="Sign-in" detail="Your code, backup codes and devices" onPress={() => router.push('/security')} />
+          <Row title="Trainers" detail="Add another trainer, or hand over" onPress={() => router.push('/team')} />
+          <Row title="Open the website" detail="Programmes, prices, calendar and settings" onPress={() => { void Linking.openURL(`${API_URL}/desk`); }} />
+          <Row title="See what clients see" detail="Opens Sam, a made-up client" onPress={() => { void act.run(async () => { await visit(await post<SignedIn>('/api/auth/demo-client')); router.replace('/today'); }); }} />
         </Section>
       ) : null}
       <Section title="Notifications">
@@ -75,8 +87,9 @@ export default function Settings() {
         <Row title="Help" onPress={() => { void Linking.openURL(`${API_URL}/support`); }} />
       </Section>
       <Section title="Account">
-        <Row first title="Sign out" onPress={() => { void act.run(signOut); }} />
-        {!me?.isDemo && me?.role === 'client' ? <Row danger title="Delete my account" onPress={() => confirm('Delete your account?', 'This erases your workouts, messages and health data for good.', 'Delete', () => { void act.run(async () => { await del('/api/me'); await signOut(); }); })} /> : null}
+        <Row first title={visiting ? 'Back to your clients' : 'Sign out'} onPress={() => { void act.run(async () => { await signOut(); if (visiting) router.replace('/day'); }); }} />
+        <Row title="Export my data" detail="Everything we hold about you, as a file" onPress={() => { void act.run(exportMine); }} />
+        <Row danger title="Delete my account" onPress={erase} />
       </Section>
     </Page>
   );

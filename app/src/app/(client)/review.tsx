@@ -6,7 +6,7 @@ import { plain } from '@/lib/format';
 import { useLoad } from '@/lib/load';
 import type { Outcome, Review as Data } from '@/lib/types';
 import { Choices } from '@/ui/choices';
-import { Body, Button, Card, Field, Label, Loaded, Note, Page, Serif, Small, useAction } from '@/ui/kit';
+import { Body, Button, Card, Field, Label, Loaded, Note, NotYet, Page, Serif, Small, useAction } from '@/ui/kit';
 import { Status } from '@/ui/status';
 import { gap, type } from '@/ui/theme';
 
@@ -20,7 +20,7 @@ export default function Review() {
       <Label>{review.data?.label ?? 'Review'}</Label>
       <Status offline={review.offline && !!review.data} updates={false} />
       <Loaded from={review}>{d => {
-        if (d.locked) return <Card><Body>A weekly review with JK is part of a coaching plan. Message JK to talk about it.</Body></Card>;
+        if (d.locked) return <NotYet>A weekly review with JK is part of a membership.</NotYet>;
         const s = d.session, shared = !!d.reflection?.sharedAt && !again;
         return (
           <>

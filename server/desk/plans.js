@@ -2,12 +2,14 @@
  * Plans & prices (Business › Plans & prices): the coach sets each plan's
  * name, wording, prices, session credits and features for their own clients.
  * The iPhone and Android apps have the same editor (PlansEditorView); clients
- * see the result in the plan walkthrough and on the Membership screen.
+ * see the result on the app's Plans and prices screen as soon as it is saved,
+ * with no new version of the app. One-off session packs are under the plans.
  */
 import {
-  api, busy, button, card, chip, confirmBox, errorLine, eyebrow, field, fill, fmtMoney, h, icon, link, loading,
-  plans, route, sheet, state, toast,
+  api, busy, button, card, chip, confirmBox, errorLine, eyebrow, field, fill, fmtMoney, h, icon, isSimple, link, loading,
+  plans, route, setCrumbs, sheet, state, toast,
 } from './core.js';
+import { moneyTabs, packageSheet } from './f-billing.js';
 import { pageHead } from './ui.js';
 
 const FEATURE_ICON = {
@@ -50,8 +52,23 @@ function planCard(p, members, onEdit) {
       chip(`${p.features.length} feature${p.features.length === 1 ? '' : 's'}`),
       p.credits ? chip(`${p.credits} session${p.credits === 1 ? '' : 's'} a month`) : null,
       members === null || members === undefined ? null : chip(`${members} member${members === 1 ? '' : 's'}`),
+      free ? null : chip(!p.listed ? 'Not shown to clients' : p.soldOnPhones ? 'In the app' : 'Website and invoice only'),
       p.updatedAt ? h('span', { class: 'tiny faint' }, 'Changed by you') : h('span', { class: 'tiny faint' }, 'Default')),
     h('div', { class: 'row end' }, button(h('span', { class: 'row gap4' }, icon('pencil', 18), 'Edit'), () => onEdit(p), { small: true })));
+}
+
+const KIND = { any: 'any session', inperson: 'in person', video: 'video', group: 'group class' };
+
+/** A one-off pack, with its switch for the app. */
+function packCard(p, onEdit, onShow) {
+  const box = h('input', { type: 'checkbox', checked: p.listed, 'aria-label': `Show ${p.name} in the app`, onchange: () => onShow(p, box) });
+  return card({ class: 'pl-card' },
+    h('div', { class: 'spread' },
+      h('div', null, h('div', { class: 'strong' }, p.name), h('div', { class: 'small muted' }, p.description)),
+      h('div', { class: 'pl-price' }, h('div', { class: 'pl-amount' }, fmtMoney(p.pricePence)), h('div', { class: 'tiny faint' }, 'One payment'))),
+    h('div', { class: 'pl-meta' }, chip(`${p.sessions} session${p.sessions === 1 ? '' : 's'}, ${KIND[p.bookingKind]}`), chip(`Use within ${p.validDays} days`), chip(`${p.sold} sold`)),
+    h('div', { class: 'spread' }, h('label', { class: 'row gap4 pl-check m0' }, box, 'Show in the app'),
+      button(h('span', { class: 'row gap4' }, icon('pencil', 18), 'Edit'), () => onEdit(p), { small: true })));
 }
 
 /** What a client reads for this plan, drawn live from the form. */
@@ -85,6 +102,7 @@ function editPlan(p, features) {
     const annual = input(pounds(p.annualPence), { inputmode: 'decimal', 'aria-label': 'Annual price in pounds' });
     const credits = input(String(p.credits), { type: 'number', min: '0', max: '31', step: '1' });
     const featured = h('input', { type: 'checkbox', checked: p.featured });
+    const listed = h('input', { type: 'checkbox', checked: p.listed });
     // Per session: the price of one session and the most days a week a client can pick.
     const session = input(ps ? pounds(p.sessionPence) : '', { inputmode: 'decimal', 'aria-label': 'Price per session in pounds' });
     const maxWeek = h('select', { 'aria-label': 'Most sessions a week' }, [1, 2, 3, 4, 5].map(n => h('option', { value: String(n), selected: n === p.maxPerWeek }, String(n))));
@@ -95,7 +113,7 @@ function editPlan(p, features) {
     const current = () => ({
       ...p, name: name.value.trim(), detail: detail.value.trim(), pitch: pitch.value.trim(),
       monthlyPence: free ? 0 : toPence(monthly.value), annualPence: free ? 0 : toPence(annual.value),
-      credits: free || ps ? 0 : Number(credits.value), featured: !free && featured.checked,
+      credits: free || ps ? 0 : Number(credits.value), featured: !free && featured.checked, listed: free || listed.checked,
       ...(ps ? { sessionPence: toPence(session.value), maxPerWeek: Number(maxWeek.value) } : {}),
       features: boxes.filter(b => b.box.checked).map(b => b.f.id),
     });
@@ -124,6 +142,10 @@ function editPlan(p, features) {
           h('label', { class: 'row gap4 pl-check' }, featured, 'Mark as “Most popular”'),
           h('p', { class: 'tiny faint' }, 'Clients see a new price straight away. Existing subscribers keep the price they joined on; new prices apply to new subscriptions.'),
         ],
+        free ? null : [
+          h('label', { class: 'row gap4 pl-check' }, listed, 'Show to clients'),
+          h('p', { class: 'tiny faint' }, 'Hidden plans can’t be joined; anyone already on one keeps it. The phone apps can only sell plans that include 1:1 sessions: Apple and Google want their own checkout for anything else.'),
+        ],
         eyebrow('Included'),
         h('div', { class: 'pl-boxes' }, boxes.map(({ f, box }) => h('label', { class: 'pl-box' }, box, h('span', { class: 'pl-ic' }, featureIcon(f.id)),
           h('span', null, h('div', { class: 'small strong' }, f.title), h('div', { class: 'tiny faint' }, f.detail))))),
@@ -135,8 +157,8 @@ function editPlan(p, features) {
       if (!free && (Number.isNaN(c.monthlyPence) || Number.isNaN(c.annualPence) || (ps && Number.isNaN(c.sessionPence)))) { fill(status, errorLine('Prices are in pounds, like 59 or 59.50.')); return; }
       const out = await busy(save, status, () => api('PUT', `/api/coach/plans/${p.id}`, {
         name: c.name, detail: c.detail, pitch: c.pitch, features: c.features,
-        ...(free ? {} : ps ? { sessionPence: c.sessionPence, maxPerWeek: c.maxPerWeek, featured: c.featured }
-          : { monthlyPence: c.monthlyPence, annualPence: c.annualPence, credits: c.credits, featured: c.featured }),
+        ...(free ? {} : ps ? { sessionPence: c.sessionPence, maxPerWeek: c.maxPerWeek, featured: c.featured, listed: c.listed }
+          : { monthlyPence: c.monthlyPence, annualPence: c.annualPence, credits: c.credits, featured: c.featured, listed: c.listed }),
       }));
       if (out) close(out);
     }, { kind: 'primary' });
@@ -145,21 +167,27 @@ function editPlan(p, features) {
 }
 
 route('/business/plans', async (el, _params, view) => {
+  if (isSimple()) setCrumbs([{ label: 'Money', path: '/billing' }, { label: 'Plans & prices' }]);
   const body = h('div');
   el.append(
-    pageHead({ eyebrow: 'Business', title: 'Plans', accent: '& prices', sub: 'What each membership costs and includes. Your clients see these in the app, and new clients step through them in the plan walkthrough.',
-      actions: [link('/billing', { class: 'btn' }, icon('receipt_long', 18), 'Billing'), link('/revenue', { class: 'btn' }, icon('trending_up', 18), 'Revenue')] }),
-    body);
+    pageHead({ eyebrow: 'Business', title: isSimple() ? 'Money' : 'Plans', accent: isSimple() ? null : '& prices', sub: 'What you sell and what it costs. The app shows changes as soon as you save them.',
+      actions: isSimple() ? [] : [link('/billing', { class: 'btn' }, icon('receipt_long', 18), 'Billing'), link('/revenue', { class: 'btn' }, icon('trending_up', 18), 'Revenue')] }),
+    isSimple() ? moneyTabs('plans') : null, body);
 
   const draw = async (force = false) => {
     fill(body, loading());
     try {
-      const [{ plans: list, features }, biz] = await Promise.all([plans(force), api('GET', '/api/coach/business').catch(() => null)]);
+      const [{ plans: list, features }, biz, { packages }] = await Promise.all([plans(force), api('GET', '/api/coach/business').catch(() => null), api('GET', '/api/billing/packages')]);
       if (!view.fresh()) return;
       const members = id => (id === 'none' ? null : biz?.plans?.find(p => p.id === id)?.members ?? 0);
       const onEdit = async p => {
         const out = await editPlan(p, features);
         if (out) { state.plans = out; toast(`${out.plans.find(x => x.id === p.id).name} saved`); draw(); }
+      };
+      const showPack = async (p, box) => {
+        const on = box.checked;
+        const out = await busy(box, null, () => api('PUT', `/api/billing/packages/${p.id}`, { listed: on }));
+        if (out) { p.listed = on; toast(on ? `${p.name} is in the app` : `${p.name} is hidden from the app`); } else box.checked = !on;
       };
       const reset = button('Reset to defaults', async () => {
         if (!(await confirmBox('Reset every plan to the defaults?', { ok: 'Reset', danger: true, detail: 'Names, wording, prices, credits and features all go back to how they started. Clients see the change straight away.' }))) return;
@@ -167,7 +195,12 @@ route('/business/plans', async (el, _params, view) => {
         if (out) { state.plans = out; toast('Plans reset'); draw(); }
       }, { small: true });
       fill(body,
+        eyebrow('Memberships'),
         h('div', { class: 'pl-list' }, list.map(p => planCard(p, members(p.id), onEdit))),
+        h('div', { class: 'spread mt' }, eyebrow('One-off purchases'), button('New one-off', async () => { if (await packageSheet()) draw(); }, { small: true })),
+        packages.some(p => p.active)
+          ? h('div', { class: 'pl-list' }, packages.filter(p => p.active).map(p => packCard(p, async x => { if (await packageSheet(x)) draw(); }, showPack)))
+          : h('p', { class: 'small muted' }, 'Session packs paid for once, with no subscription. Add one and clients can buy it in the app.'),
         h('div', { class: 'row end' }, reset));
     } catch (err) {
       if (view.fresh()) fill(body, errorLine(err), button('Try again', () => draw(true), { small: true }));

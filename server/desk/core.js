@@ -297,9 +297,12 @@ export function clearDraft(key) {
 
 // MARK: - Components (the iPhone app's Theme.swift, for the web)
 
+/** A page's small line above its title. The simple desk has no menu groups, so it doesn't name them. */
+const GROUP_WORDS = ['Command', 'Clients', 'Engage', 'Schedule', 'Business', 'Build', 'Templates & automation'];
+export const eyebrowWord = word => (isSimple() && GROUP_WORDS.includes(word) ? null : word);
 /** A screen's title block: eyebrow over a large title, with buttons on the right. */
-export const screenHeader = (eyebrow, title, ...actions) => h('header', { class: 'screen-head' },
-  h('div', null, eyebrow ? h('div', { class: 'eyebrow m0' }, eyebrow) : null, h('h1', null, title)),
+export const screenHeader = (over, title, ...actions) => h('header', { class: 'screen-head' },
+  h('div', null, eyebrowWord(over) ? h('div', { class: 'eyebrow m0' }, over) : null, h('h1', null, title)),
   actions.length ? h('div', { class: 'row' }, actions) : null);
 
 /** Small caps section label, with optional text on the right. */
@@ -790,19 +793,65 @@ export const registerSearchRenderer = (type, render) => put('searchRenderer', ty
  */
 export const registerPanel = (kind, open, opts) => put('panel', kind, { kind, open }, opts);
 
+// MARK: - Simple or advanced (server/advanced.mjs)
+
+/*
+ * Unless the coach turns on Advanced tools (Settings), the website is these
+ * few things. Whatever a package registers that isn't named here stays out of
+ * the menus; its pages still open from a direct link.
+ */
+const SIMPLE = {
+  nav: [
+    { id: 'today', mobile: 1 }, { id: 'clients', mobile: 2 },
+    // One place for everything clients send: conversations, and the Inbox as its To do list.
+    { id: 'messages', mobile: 3, badge: true, badgeId: 'inbox', owns: ['inbox'] },
+    { id: 'schedule', label: 'Calendar', mobile: 4 }, { id: 'programs', label: 'Workouts', icon: 'fitness_center' },
+    { id: 'billing', label: 'Money', icon: 'payments', owns: ['business', 'plans'],
+      tabs: [{ label: 'Invoices', path: '/billing/invoices' }, { label: 'Payments', path: '/billing/payments' }, { label: 'Repeat invoices', path: '/billing/schedules' }, { label: 'Plans & prices', path: '/business/plans' }] }, { id: 'news' },
+  ],
+  widget: ['needs', 'today-sessions', 'overdue'],
+  quickCreate: ['booking', 'news', 'invoice', 'program'],
+  clientTab: ['overview', 'plan', 'sessions', 'billing', 'progress', 'letters', 'notes', 'health', 'voice', 'timeline'],
+  clientAction: ['message', 'book', 'invoice', 'note', 'pause', 'end'],
+  bulkAction: [],
+  composerTool: ['voice', 'attach', 'schedule'],
+  sendGuard: [],
+  slash: [],
+  settings: ['general', 'sign-in', 'coaches', 'desk', 'notifications', 'calendars', 'availability', 'billing', 'tools', 'data'],
+  command: ['new-invoice', 'billing-export', 'calendar.find', 'calendar.hold', 'calendar.conflicts', 'calendar.timeoff'],
+};
+/** A client's first tabs; the rest are under More. */
+export const MAIN_TABS = ['overview', 'plan', 'sessions', 'billing'];
+const TAB_LABEL = { billing: 'Money' };
+let advanced = false;
+export const isSimple = () => !advanced;
+/** Ask the server which one this coach has; simple when it can't say. */
+export async function loadAdvanced() {
+  advanced = !!(await foundationApi('GET', '/api/coach/advanced').catch(() => null))?.on;
+  document.documentElement.classList.toggle('simple', !advanced);
+  changed('nav');
+}
+const pick = kind => (advanced ? list(kind) : list(kind).filter(x => SIMPLE[kind].includes(x.id ?? x.key)));
+const simpleNav = () => SIMPLE.nav.filter(o => REG.nav.has(o.id)).map((o, i) => ({
+  ...REG.nav.get(o.id), ...o, group: 'main', order: i, badgeOn: [...(REG.nav.get(o.id).badgeOn ?? []), ...(o.owns ?? []).flatMap(id => REG.nav.get(id)?.badgeOn ?? [])],
+}));
+
 /** Read-only views of the registries, sorted by `order` (hosts call these when they draw). */
 export const registered = {
-  nav: () => list('nav'),
-  commands: () => list('command'),
-  quickCreates: () => list('quickCreate'),
-  widgets: () => list('widget'),
-  clientTabs: () => list('clientTab'),
-  clientActions: () => list('clientAction'),
-  bulkActions: scope => list('bulkAction').filter(a => !scope || a.scope === scope),
-  composerTools: () => list('composerTool'),
-  sendGuards: () => list('sendGuard'),
-  slash: () => list('slash'),
-  settings: () => list('settings'),
+  nav: () => (advanced ? list('nav') : simpleNav()),
+  /** Is this a page only the advanced menu has? */
+  hidden: key => !advanced && key !== 'account' && !simpleNav().some(n => n.id === key || n.owns?.includes(key) || (n.path || `/${n.id}`).split('/')[1] === key)
+    && list('nav').some(n => n.id === key || (n.path || `/${n.id}`).split('/')[1] === key),
+  commands: () => (advanced ? list('command') : list('command').filter(c => SIMPLE.command.includes(c.id) || simpleNav().some(n => c.id === `go-${n.id}`))),
+  quickCreates: () => pick('quickCreate'),
+  widgets: () => pick('widget'),
+  clientTabs: () => (advanced ? list('clientTab') : SIMPLE.clientTab.map(k => REG.clientTab.get(k)).filter(Boolean).map(t => ({ ...t, label: TAB_LABEL[t.key] ?? t.label }))),
+  clientActions: () => pick('clientAction'),
+  bulkActions: scope => pick('bulkAction').filter(a => !scope || a.scope === scope),
+  composerTools: () => pick('composerTool'),
+  sendGuards: () => pick('sendGuard'),
+  slash: () => pick('slash'),
+  settings: () => pick('settings'),
   searchRenderer: type => REG.searchRenderer.get(type)?.render ?? null,
   panel: kind => REG.panel.get(kind)?.open ?? null,
 };

@@ -34,6 +34,7 @@ export const feature = {
   variables: { balance: { label: 'Balance owed', value(db, coachId, client) {} } },
   needs, inbox, search, forecast, diary, timeline, exportFor, messageExtras, quiet, badges, meFeatures, renewals, offboarding, publicOffers,
   stripeEvent(db, config, e) {},         // a verified Stripe webhook event, inside its transaction (synchronous)
+  memberBy(db, user) {}, packSessions(db, clientId, kind) {}, inAppOffer(db, user, kind, pricePence) {},   // bought sessions and offers (billing)
   demo: { tables: { client: [], user: [], coach: [] }, media: [{ key, file, mime, durationSec }], build(db, ctx) {} },
 };
 ```
@@ -51,6 +52,11 @@ Shapes the foundation fixes (the rest are in each feature's section of the spec)
 | `badges(db, coach)` | `{navId: count}` |
 | `exportFor(db, user)` | an object, exported under `features.<name>` in `/api/me/export` |
 | `stripeEvent(db, config, e)` | `e = {type, eventId, object, session, invoice, subscription (our stripe_subscriptions row), user (row)}`; Stripe's objects are already fetched (`server/payments.mjs`). Runs inside the webhook's `tx` with the event's idempotency row, so a throw rolls everything back and Stripe retries. Synchronous; the loader refuses an async one |
+| `memberBy(db, user)` | true when a client on the free plan still counts as a member (a session pack in date); asked by `requireMember` when `GATE_SERVICES` is on |
+| `packSessions(db, clientId, kind)` | how many bought sessions could still cover a booking of this kind; `createBooking` allows the booking when the plan's credits are used up but this isn't 0 |
+| `inAppOffer(db, user, kind, pricePence)` | the best announced offer on a `plan`'s first payment or a `package`: `{id, name, endsOn, cutPence}` or null |
+| `unattended(db, coachId)` | what this feature does by itself from a hidden page: `[{count, one, many}]`; it must stop while advanced tools are off (`server/advanced.mjs`) |
+| `resumed(db, coachId, now)` | advanced tools are being turned on again: drop whatever fell due meanwhile |
 | `demo.build(db, ctx)` | `ctx = {coach, clients (rows), byName (first name → row), today, rng, config, media(key)}`; `media` returns the fixture's media row, or `null` without a data dir |
 | `demo.media[].file` | an absolute path, or a path relative to `server/` |
 

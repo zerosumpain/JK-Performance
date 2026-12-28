@@ -153,6 +153,16 @@ export function openStore(path) {
   addColumn(db, 'users', 'health_share_at', 'TEXT');
   addColumn(db, 'users', 'cal_feed_hash', 'TEXT');
   addColumn(db, 'sessions', 'kind', "TEXT NOT NULL DEFAULT 'app'");
+  // A coach's second step at sign-in (second.mjs): when a session passed it, the authenticator, and half-finished sign-ins.
+  addColumn(db, 'sessions', 'second_at', 'TEXT');
+  db.exec(`CREATE TABLE IF NOT EXISTS second_factors (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      secret TEXT NOT NULL, last_step INTEGER NOT NULL DEFAULT 0, backup TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS second_tickets (
+      hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL, secret TEXT, replacing INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS coach_emails (
+      email TEXT PRIMARY KEY, added_by TEXT REFERENCES users(id) ON DELETE SET NULL, added_at TEXT NOT NULL)`);
   // Sign in with Apple refresh token, kept only so deleting the account can revoke it (Apple requires that).
   addColumn(db, 'users', 'apple_refresh', 'TEXT');
   // Android signs in with Google (or Apple on the web); see auth.mjs.
@@ -262,6 +272,8 @@ function atelierSchema(db) {
  */
 function parSchema(db) {
   addColumn(db, 'bookings', 'purpose', 'TEXT');
+  // A group class anyone may join, free members included (server/features/news.mjs).
+  addColumn(db, 'bookings', 'free', 'INTEGER NOT NULL DEFAULT 0');
   addColumn(db, 'goals', 'aim', 'TEXT');
   addColumn(db, 'goals', 'planned_on', 'TEXT');
   addColumn(db, 'checkins', 'feeling', 'INTEGER');
@@ -306,6 +318,7 @@ function stripeSchema(db) {
   // subscription's item and quantity (sessions billed for the coming month).
   addColumn(db, 'plan_settings', 'session_pence', 'INTEGER');
   addColumn(db, 'plan_settings', 'max_per_week', 'INTEGER');
+  addColumn(db, 'plan_settings', 'listed', 'INTEGER NOT NULL DEFAULT 1');
   addColumn(db, 'plan_price_events', 'session_pence', 'INTEGER');
   db.exec(`CREATE TABLE IF NOT EXISTS stripe_subscriptions (
       id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,

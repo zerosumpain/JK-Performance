@@ -24,9 +24,13 @@ function Screens({ fonts }: { fonts: boolean }) {
         <Stack.Screen name="(client)" options={{ animation: 'fade' }} />
         <Stack.Screen name="workout/[id]" options={{ presentation: 'fullScreenModal', gestureEnabled: false }} />
         <Stack.Screen name="form/[id]" options={{ presentation: 'modal' }} />
-        {['sessions', 'workouts', 'progress', 'letters', 'letter/[id]', 'guides', 'guide/[id]', 'invoices'].map(name => <Stack.Screen key={name} name={name} />)}
+        {['sessions', 'workouts', 'progress', 'letters', 'letter/[id]', 'guides', 'guide/[id]', 'invoices', 'billing', 'news'].map(name => <Stack.Screen key={name} name={name} />)}
       </Stack.Protected>
-      <Stack.Protected guard={coach}><Stack.Screen name="coach" options={{ animation: 'fade' }} /></Stack.Protected>
+      <Stack.Protected guard={coach}>
+        <Stack.Screen name="(coach)" options={{ animation: 'fade' }} />
+        <Stack.Screen name="pay" options={{ presentation: 'modal' }} />
+        {['person/[id]', 'chat/[id]', 'security', 'team'].map(name => <Stack.Screen key={name} name={name} />)}
+      </Stack.Protected>
       <Stack.Protected guard={!!me}><Stack.Screen name="settings" /></Stack.Protected>
     </Stack>
   );

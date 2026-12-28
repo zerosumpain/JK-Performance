@@ -1,3 +1,4 @@
+import { ADVANCED_SQL } from '../advanced.mjs';
 import { initials, ownRow, requireCoach, requestNow } from '../access.mjs';
 import { emit } from '../events.mjs';
 import { attendedSessions, clientFacts, resolveAudience, validateRules } from '../facts.mjs';
@@ -469,7 +470,7 @@ function sendNow(_req, ctx) {
 export function runSurveys(db, config, now = new Date()) {
   if (londonClock(now) < SURVEY_HOUR) return { sent: 0 };
   let sent = 0;
-  for (const s of db.prepare("SELECT * FROM pulse_surveys WHERE status='active' ORDER BY created_at").all()) {
+  for (const s of db.prepare(`SELECT * FROM pulse_surveys WHERE status='active' AND ${ADVANCED_SQL('pulse_surveys.coach_id')} ORDER BY created_at`).all()) {
     try { sent += sendSurvey(db, config, s, { now }).sent; } catch (e) { console.error(`Survey ${s.id} failed`, e); }
   }
   return { sent };
@@ -661,6 +662,7 @@ export const feature = {
     r.add('DELETE', '/api/insights/surveys/:id', deleteSurvey);
     r.add('POST', '/api/insights/surveys/:id/send', sendNow);
   },
+  unattended: (db, coachId) => [{ count: db.prepare("SELECT COUNT(*) n FROM pulse_surveys WHERE coach_id=? AND status='active'").get(coachId).n, one: 'survey', many: 'surveys' }],
   clocks: [{ id: 'insights.pulse', everyMs: 10 * 60_000, run: (db, config, now) => runSurveys(db, config, now) }],
   on: { 'form.submitted': onSubmitted },
   emits: {

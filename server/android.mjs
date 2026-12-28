@@ -1,9 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { meOut } from './account.mjs';
 import { exchangeAppleCode } from './apple.mjs';
-import { codeMatches, issueSession, upsertIdentityUser, verifyAppleToken, verifyGoogleToken } from './auth.mjs';
+import { codeMatches, upsertIdentityUser, verifyAppleToken, verifyGoogleToken } from './auth.mjs';
+import { finishSignIn } from './second.mjs';
 import { fail, raw } from './http.mjs';
 import { hash, nowIso } from './store.mjs';
 
@@ -27,7 +27,7 @@ async function signInGoogle(_req, ctx) {
   const claims = await verifyGoogleToken(ctx.body.idToken, ctx.config.googleClientIds, { fetchImpl: ctx.config.fetchImpl });
   const fullName = { givenName: claims.given_name ?? ctx.body.fullName?.givenName, familyName: claims.family_name ?? ctx.body.fullName?.familyName };
   const user = upsertIdentityUser(ctx.db, ctx.config, 'google', claims, fullName);
-  return { token: issueSession(ctx.db, user.id), me: meOut(ctx.db, user) };
+  return finishSignIn(ctx, user);
 }
 
 /** Step 1: the app opens this in a Custom Tab with a random `state`; we send the browser to Apple. */
@@ -100,7 +100,7 @@ function appleWebFinish(_req, ctx) {
   const user = ctx.db.prepare('SELECT * FROM users WHERE id=?').get(row.user_id);
   const web = ctx.body.web === true;
   if (web && user.role !== 'coach') fail(403, COACH_ONLY);
-  return { token: issueSession(ctx.db, user.id, web ? 'web' : 'app'), me: meOut(ctx.db, user) };
+  return finishSignIn(ctx, user, web ? 'web' : 'app');
 }
 
 /** The coach web app's Google button: an ID token from Google Identity Services. Coaches only. */
@@ -110,7 +110,7 @@ async function signInGoogleWeb(_req, ctx) {
   const fullName = { givenName: claims.given_name, familyName: claims.family_name };
   const user = upsertIdentityUser(ctx.db, ctx.config, 'google', claims, fullName, { createClients: false });
   if (user?.role !== 'coach') fail(403, COACH_ONLY);
-  return { token: issueSession(ctx.db, user.id, 'web'), me: meOut(ctx.db, user) };
+  return finishSignIn(ctx, user, 'web');
 }
 
 /** The web app's demo code: DEMO_COACH_CODE gives a web session as the demo coach. */
@@ -127,7 +127,7 @@ function signInCodeWeb(_req, ctx) {
   }
   const user = ctx.db.prepare("SELECT * FROM users WHERE apple_sub='demo-coach'").get();
   if (!user) fail(503, 'The demo account is not set up');
-  return { token: issueSession(ctx.db, user.id, 'web'), me: meOut(ctx.db, user) };
+  return finishSignIn(ctx, user, 'web');
 }
 
 /** Which sign-in buttons the web app shows. */

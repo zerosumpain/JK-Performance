@@ -24,9 +24,9 @@ import { londonClock, londonDay } from './time.mjs';
 
 const KEYS = new Set(['name', 'namespaces', 'exact', 'schema', 'routes', 'clocks', 'on', 'emits', 'actions', 'facts', 'variables',
   'needs', 'inbox', 'search', 'forecast', 'diary', 'timeline', 'exportFor', 'messageExtras', 'quiet', 'badges', 'meFeatures',
-  'renewals', 'offboarding', 'publicOffers', 'stripeEvent', 'demo']);
+  'renewals', 'offboarding', 'publicOffers', 'stripeEvent', 'memberBy', 'packSessions', 'inAppOffer', 'unattended', 'resumed', 'demo']);
 const HOOKS = ['schema', 'routes', 'needs', 'inbox', 'search', 'forecast', 'diary', 'timeline', 'exportFor', 'messageExtras', 'quiet', 'badges',
-  'meFeatures', 'renewals', 'offboarding', 'publicOffers', 'stripeEvent'];
+  'meFeatures', 'renewals', 'offboarding', 'publicOffers', 'stripeEvent', 'memberBy', 'packSessions', 'inAppOffer', 'unattended', 'resumed'];
 const FILE = /^[a-z0-9-]+\.mjs$/;
 const NAMESPACE = /^[a-z][a-zA-Z0-9]*$/;
 const ID = /^[a-z][a-zA-Z0-9]*\.[a-zA-Z0-9.]+$/;

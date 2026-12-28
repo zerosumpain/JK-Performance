@@ -1,3 +1,4 @@
+import { ADVANCED_VIAS, advancedOn } from './advanced.mjs';
 import { clientFor, requireCoach, requireMember } from './access.mjs';
 import { emit } from './events.mjs';
 import { fail, instant, oneOf, str } from './http.mjs';
@@ -159,7 +160,7 @@ function send(_req, ctx) {
  */
 export const VIA_CLASS = {
   desk: 'coach', app: 'coach', scheduled: 'coach', coachAction: 'coach',
-  automation: 'automated', autoflow: 'automated', campaign: 'automated', nudge: 'automated',
+  automation: 'automated', autoflow: 'automated', campaign: 'automated', nudge: 'automated', referral: 'automated',
   broadcast: 'marketing',
   dunning: 'billing',
 };
@@ -216,6 +217,7 @@ export function sendMessage(db, config, { coachId, clientId, text, kind = 'text'
   return tx(db, () => {
     const client = db.prepare("SELECT * FROM users WHERE id=? AND role='client' AND coach_id=?").get(clientId, coachId);
     if (!client) fail(404, 'Not found');
+    if (ADVANCED_VIAS.has(via) && !advancedOn(db, coachId)) return { message: null, deferredUntil: null, skipped: 'advanced tools are off' };
     if (cls !== 'coach') {
       const flags = outreachOf(db, client.id);
       if ((cls === 'automated' || cls === 'marketing') && flags.paused) return { message: null, deferredUntil: null, skipped: 'outreach paused' };
