@@ -17,6 +17,7 @@ const form = (fields, ip = '203.0.113.1') => ({
 });
 const html = r => Buffer.isBuffer(r.body) ? r.body.toString('utf8') : JSON.stringify(r.body);
 const leadCount = (coachId = w.coach.id) => w.db.prepare('SELECT COUNT(*) n FROM leads WHERE coach_id=?').get(coachId).n;
+const leadCountIn = x => x.db.prepare('SELECT COUNT(*) n FROM leads').get().n;
 let ipSeq = 10;
 const nextIp = () => `198.51.100.${ipSeq++}`;
 
@@ -28,19 +29,21 @@ before(async () => {
 after(() => w.close());
 
 describe('the public enquiry page', () => {
-  test('GET answers HTML with its own CSP, and the stylesheet is served', async () => {
+  test('GET answers HTML with its own CSP and the look of the site', async () => {
     const r = await w.call('GET', '/enquire/train-with-jk?ref=sam-k7qp');
     assert.equal(r.status, 200);
-    assert.equal(r.headers.get('content-security-policy'), "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
+    assert.equal(r.headers.get('content-security-policy'), "default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; script-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
     const page = html(r);
     assert.match(page, /<form[^>]+action="\/enquire\/train-with-jk"/);
     assert.match(page, /name="website"/, 'the honeypot is there');
     assert.match(page, /name="ref" value="SAM-K7QP"/);
     assert.match(page, /My details are kept for up to 12 months/);
     assert.doesNotMatch(page, /<script/i);
-    const css = await w.call('GET', '/enquire.css');
-    assert.equal(css.status, 200);
-    assert.match(css.headers.get('content-type'), /text\/css/);
+    for (const [, css] of page.matchAll(/<link rel="stylesheet" href="([^"]+)"/g)) {
+      const got = await w.call('GET', css);
+      assert.equal(got.status, 200);
+      assert.match(got.headers.get('content-type'), /text\/css/);
+    }
     assert.equal((await w.call('GET', '/enquire/no-such-page')).status, 404);
   });
 
@@ -48,7 +51,7 @@ describe('the public enquiry page', () => {
     const before = leadCount();
     const r = await w.call('POST', '/enquire/train-with-jk', form({ name: 'Hannah <b>Lee</b>', email: 'Hannah@Example.com', phone: '07700 900412', goal: 'Deadlift my bodyweight', experience: 'some', times: 'early', budget: '80to150', consent: 'yes', website: '' }, nextIp()));
     assert.equal(r.status, 200, html(r));
-    assert.match(html(r), /Thanks, JK will be in touch within a day/);
+    assert.match(html(r), /Thank you\.[\s\S]*I have it\./);
     assert.equal(leadCount(), before + 1);
     const l = w.db.prepare('SELECT * FROM leads WHERE coach_id=? ORDER BY created_at DESC LIMIT 1').get(w.coach.id);
     assert.equal(l.name, 'Hannah <b>Lee</b>');
@@ -56,7 +59,7 @@ describe('the public enquiry page', () => {
     assert.equal(l.source, 'enquiryForm');
     assert.equal(l.value_pence, 12000, 'the budget answer estimates the value');
     assert.ok(l.consent_at);
-    assert.deepEqual(JSON.parse(l.answers), { goal: 'Deadlift my bodyweight', experience: 'some', times: ['early'], budget: '80to150' });
+    assert.deepEqual(JSON.parse(l.answers), { goal: 'Deadlift my bodyweight', experience: 'some', times: ['early'], budget: '£80 to £150 a month' }, 'kept in words, so a later price change can\'t reword it');
     await w.settle();
     const ev = eventsFor(w.db, { coachId: w.coach.id, types: ['lead.created'] })[0];
     assert.equal(ev.payload.leadId, l.id);
@@ -93,8 +96,84 @@ describe('the public enquiry page', () => {
     }
     const sixth = await w.call('POST', '/enquire/train-with-jk', form({ name: 'Person 6', email: 'p6@example.com', consent: 'yes' }, ip));
     assert.equal(sixth.status, 429);
-    assert.match(html(sixth), /Too many enquiries/);
+    assert.match(html(sixth), /Please try again in an hour\..*mailto:/);
     assert.equal(sixth.headers.get('content-security-policy')?.startsWith("default-src 'none'"), true);
+  });
+
+  test('junk can’t close the form to everyone else; one IPv6 network counts as one address', async () => {
+    const x = await makeWorld();
+    await x.ok('PUT', '/api/leads/form', { as: x.coach, body: { slug: 'busy-form', title: 'Hello', intro: '', active: true } });
+    const post = (fields, ip) => x.call('POST', '/enquire/busy-form', form(fields, ip)), good = { name: 'Ann', email: 'ann@example.com', consent: 'yes' };
+    for (let i = 0; i < 40; i++) await post(i % 2 ? { website: 'http://spam.example' } : { name: 'No address' }, `203.0.113.${i + 100}`);
+    assert.equal((await post(good, '192.0.2.1')).status, 200);
+    // Addresses from one home, however they are written.
+    const home = ['2001:db8:1:2::1', '2001:db8:1:2::2', '2001:0db8:0001:0002:0:0:0:3', '2001:DB8:1:2:a:b:c:d', '2001:db8:1:2:ffff::'];
+    for (const ip of home) assert.equal((await post(good, ip)).status, 200);
+    assert.equal((await post(good, '2001:db8:1:2::9')).status, 429);
+    assert.equal((await post(good, '2001:db8:1:3::9')).status, 200);
+    // Enough real ones still reach the overall limit, and the page says another way in.
+    let last;
+    for (let i = 0; i < 24; i++) last = await post(good, `192.0.2.${i + 10}`);
+    assert.equal(last.status, 429);
+    assert.match(html(last), /A lot of enquiries.*mailto:/);
+    assert.equal(leadCountIn(x), 30);
+    x.close();
+  });
+
+  test('a choice made in the price list keeps the price they were looking at', async () => {
+    const x = await makeWorld(), post = fields => x.call('POST', '/enquire/train-with-jk', form({ name: 'Ann', email: 'ann@example.com', consent: 'yes', ...fields }, nextIp()));
+    assert.match(html(await post({ consent: '', interest: 'plan:elite', term: 'year' })), /<input type="hidden" name="term" value="year">/);
+    const answers = async fields => { await post(fields); return JSON.parse(x.db.prepare('SELECT answers FROM leads ORDER BY rowid DESC LIMIT 1').get().answers); };
+    assert.deepEqual(await answers({ interest: 'plan:elite', term: 'year' }), { interest: 'Elite, £1,520 a year', term: 'year' });
+    assert.deepEqual(await answers({ interest: 'plan:elite', term: 'month' }), { interest: 'Elite, £149 a month', term: 'month' });
+    assert.deepEqual(await answers({ interest: 'plan:session', term: 'month' }), { interest: 'Per session, £45 a session', term: 'session' });
+    // A plan without the chosen price shows its own on the page, so that is the one kept. No term at all: only the name.
+    assert.deepEqual(await answers({ interest: 'plan:session', term: 'year' }), { interest: 'Per session, £45 a session', term: 'session' });
+    assert.deepEqual(await answers({ interest: 'plan:session' }), { interest: 'Per session' });
+    assert.deepEqual(await answers({ interest: 'plan:elite', term: '<b>' }), { interest: 'Elite' });
+    // Any frequency goes with the enquiry, and a plan that was hidden or deleted since the page was opened degrades politely.
+    await x.ok('PUT', '/api/coach/plans/elite', { as: x.coach, body: { prices: [{ every: 'quarter', pence: 40500 }, { every: 'once', pence: 60000, lasts: { count: 12, unit: 'week' } }] } });
+    assert.deepEqual(await answers({ interest: 'plan:elite', term: 'quarter' }), { interest: 'Elite, £405 every 3 months', term: 'quarter' });
+    assert.deepEqual(await answers({ interest: 'plan:elite', term: 'once' }), { interest: 'Elite, £600 for 12 weeks', term: 'once' });
+    assert.equal(x.db.prepare('SELECT value_pence FROM leads ORDER BY rowid DESC LIMIT 1').get().value_pence, 13500, '£405 every 3 months is £135 a month');
+    await x.ok('DELETE', '/api/coach/plans/elite', { as: x.coach });
+    assert.deepEqual(await answers({ interest: 'plan:elite', term: 'month' }), { interest: 'Elite, not on sale now' }, 'the coach still hears what they had chosen');
+    assert.deepEqual(await answers({ interest: 'plan:made-up', term: 'month' }), {});
+    // A link from the price list says what it chose, and at which price; one that is out of date says so and leaves the choice open.
+    const opened = async q => html(await x.call('GET', `/enquire/train-with-jk?${q}`));
+    assert.match(await opened('interest=plan:performance&term=year'), /You were looking at <b>Performance<\/b>, £1,010 a year\..*name="term" value="year"/s);
+    assert.match(await opened('interest=plan:performance&term=week'), /<b>Performance<\/b>, £99 a month\./);
+    assert.match(await opened('interest=plan:elite&term=year'), /What you chose isn’t on sale any more/);
+    assert.doesNotMatch(await opened('interest=plan:elite&term=year'), /value="plan:elite"/);
+    assert.doesNotMatch(await opened(''), /class="picked"/);
+    x.close();
+  });
+
+  test('the budget choices come from the coach\'s own prices, and are left out when nothing repeats', async () => {
+    const x = await makeWorld(), post = budget => x.call('POST', '/enquire/train-with-jk', form({ name: 'Ann', email: 'ann@example.com', consent: 'yes', budget }, nextIp()));
+    await x.ok('PUT', '/api/leads/form', { as: x.coach, body: { slug: 'train-with-jk', title: 'Train with JK', intro: 'Say hello.', fields: ['budget'], active: true } });
+    const choices = async () => [...html(await x.call('GET', '/enquire/train-with-jk')).matchAll(/name="budget" value="([^"]*)"[^>]*><span>([^<]*)/g)].map(m => [m[1], m[2]]);
+    assert.deepEqual(await choices(), [['0-8000', 'Up to £80 a month'], ['8000-12000', '£80 to £120 a month'], ['12000-', '£120 or more a month'], ['unsure', 'Not sure yet']]);
+    const saved = async budget => { await post(budget); const l = x.db.prepare('SELECT answers, value_pence FROM leads ORDER BY rowid DESC LIMIT 1').get(); return [JSON.parse(l.answers).budget, l.value_pence]; };
+    assert.deepEqual(await saved('8000-12000'), ['£80 to £120 a month', 10000]);
+    assert.deepEqual(await saved('under80'), ['Up to £80 a month', 8000], 'a page opened before the change');
+    assert.deepEqual(await saved('<b>'), [undefined, 0]);
+    for (const [id, week] of [['foundation', 1000], ['performance', 2500]]) await x.ok('PUT', `/api/coach/plans/${id}`, { as: x.coach, body: { prices: [{ every: 'week', pence: week }] } });
+    await x.ok('PUT', '/api/coach/plans/elite', { as: x.coach, body: { listed: false } });
+    assert.deepEqual((await choices()).map(c => c[1]), ['Up to £80 a month', '£80 or more a month', 'Not sure yet'], '£43.33 and £108.33 a month');
+    for (const id of ['foundation', 'performance']) await x.ok('PUT', `/api/coach/plans/${id}`, { as: x.coach, body: { prices: [{ every: 'adhoc', show: 'ask' }] } });
+    assert.deepEqual(await choices(), []);
+    x.close();
+  });
+
+  test('the standard words promise nothing about when, even on a form saved while they did', async () => {
+    const x = await makeWorld(), promise = /within a day/;
+    assert.doesNotMatch(html(await x.call('GET', '/enquire/train-with-jk')), promise);
+    await x.ok('PUT', '/api/leads/form', { as: x.coach, body: { slug: 'train-with-jk', title: 'Train with JK', intro: 'Tell me a little about you and what you want from coaching. I read every enquiry myself and reply within a day.', active: true } });
+    assert.doesNotMatch(html(await x.call('GET', '/enquire/train-with-jk')), promise);
+    assert.doesNotMatch(html(await x.call('GET', '/')), promise);
+    assert.doesNotMatch((await x.ok('GET', '/api/leads/form', { as: x.coach })).form.intro, promise);
+    x.close();
   });
 
   test('a demo coach’s slug is refused with a 403 page', async () => {

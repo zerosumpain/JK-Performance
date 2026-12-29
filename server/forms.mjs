@@ -21,7 +21,7 @@ export const FORM_TEMPLATES = [
   {
     name: 'Intake', intro: 'A few questions so your coaching starts from where you are.',
     questions: [
-      { id: 'goal', kind: 'long', label: 'What do you most want to achieve in the next 12 weeks?' },
+      { id: 'goal', kind: 'long', label: 'What do you most want to achieve?' },
       { id: 'why', kind: 'long', label: 'Why does that matter to you now?' },
       { id: 'experience', kind: 'choice', label: 'Training experience', options: ['New to it', 'Under a year', '1–3 years', '3+ years'] },
       { id: 'days', kind: 'choice', label: 'Days a week you can train', options: ['2', '3', '4', '5+'] },

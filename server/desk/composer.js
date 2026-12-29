@@ -35,7 +35,7 @@ export function composer({ clientId = null, audience = null, placeholder = 'Mess
   const errorBox = h('div', { class: 'cmp-error' });
   const toolsBox = h('div', { class: 'cmp-tools', role: 'toolbar', 'aria-label': 'Composer tools' });
   const count = h('span', { class: 'cmp-count', 'aria-hidden': 'true' });
-  const sendBtn = h('button', { type: 'button', class: 'cmp-send', 'aria-label': 'Send', title: 'Send (Enter)', onclick: () => send() }, icon('send', 18));
+  const sendBtn = h('button', { type: 'button', class: 'cmp-send', 'aria-label': 'Send', title: 'Send (Enter)', onclick: () => send() }, icon('send', 20), compact ? null : h('span', null, 'Send'));
   const el = h('div', { class: 'cmp' + (compact ? ' compact' : '') },
     panelBox, errorBox,
     h('div', { class: 'cmp-box' }, attachBox, input,
@@ -94,7 +94,7 @@ export function composer({ clientId = null, audience = null, placeholder = 'Mess
       onclick: e => {
         try { t.run(api, { clientId, audience, anchor: e.currentTarget }); } catch (err) { errorBox.replaceChildren(errorLine(err)); }
       },
-    }, icon(t.icon || 'bolt', 18), compact ? null : h('span', { class: 'cmp-tool-label' }, t.label))));
+    }, icon(t.icon || 'bolt', 20), compact ? null : h('span', { class: 'cmp-tool-label' }, t.label))));
     toolsBox.hidden = !tools.length;
   }
 

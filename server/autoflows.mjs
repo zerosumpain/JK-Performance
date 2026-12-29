@@ -33,11 +33,11 @@ function cleanSteps(db, coachId, list) {
     if (out.action === 'message') out.text = str(s.text, `${name}.text`, { max: 2000 });
     if (out.action === 'form') {
       out.formId = str(s.formId, `${name}.formId`, { max: 40 });
-      if (!db.prepare('SELECT 1 FROM forms WHERE id=? AND coach_id=?').get(out.formId, coachId)) fail(400, `${name}.formId is not one of your forms`);
+      if (!db.prepare('SELECT 1 FROM forms WHERE id=? AND coach_id=?').get(out.formId, coachId)) fail(400, `Day ${out.day}: choose a form. The one it had is gone`);
     }
     if (out.action === 'program') {
       out.programId = str(s.programId, `${name}.programId`, { max: 40 });
-      if (!db.prepare('SELECT 1 FROM programs WHERE id=? AND coach_id=?').get(out.programId, coachId)) fail(400, `${name}.programId is not one of your programs`);
+      if (!db.prepare('SELECT 1 FROM programs WHERE id=? AND coach_id=?').get(out.programId, coachId)) fail(400, `Day ${out.day}: choose a programme. The one it had is gone`);
     }
     return out;
   }).sort((a, b) => a.day - b.day);
@@ -46,8 +46,8 @@ function cleanSteps(db, coachId, list) {
 /** What a step does, in words: "Form · PAR-Q health check". */
 function stepLabel(db, s) {
   if (s.action === 'message') return `Message · ${s.text.length > 60 ? `${s.text.slice(0, 59)}…` : s.text}`;
-  if (s.action === 'form') return `Form · ${db.prepare('SELECT name FROM forms WHERE id=?').get(s.formId)?.name ?? 'removed form'}`;
-  return `Program · ${db.prepare('SELECT name FROM programs WHERE id=?').get(s.programId)?.name ?? 'removed program'}`;
+  if (s.action === 'form') return `Form · ${db.prepare('SELECT name FROM forms WHERE id=?').get(s.formId)?.name ?? 'one you have deleted'}`;
+  return `Programme · ${db.prepare('SELECT name FROM programs WHERE id=?').get(s.programId)?.name ?? 'one you have deleted'}`;
 }
 
 function runOut(db, flow, run) {
@@ -92,7 +92,7 @@ function doStep(db, config, flow, run, step, client, today) {
     return 'sent';
   }
   const program = db.prepare('SELECT * FROM programs WHERE id=?').get(step.programId);
-  if (!program) return 'skipped: the program was deleted';
+  if (!program) return 'skipped: the programme was deleted';
   // Programs are laid out from a Monday; workouts go live so the client sees them.
   const start = nextMonday(today);
   const n = layProgram(db, program, client.id, start, flow.coach_id, { publish: true });

@@ -5,9 +5,10 @@
  * events (onRefresh), so the screen never redraws as a whole.
  */
 import {
-  api, avatar, clients, fill, firstName, fmtCountdown, fmtRelative, fmtTime, h, hasFeature, icon, link, live, registerWidget, state, todayLondon,
+  api, avatar, clients, failed, fill, firstName, fmtCountdown, fmtRelative, fmtTime, h, hasFeature, icon, link, live,
+  pill, registerWidget, state, todayLondon,
 } from './core.js';
-import { getLettersOnly, load, needsYou, onLetters, onRefresh, setLettersOnly } from './f-command-core.js';
+import { firstStep, getLettersOnly, load, needsYou, onLetters, onRefresh, sentence, setLettersOnly, summary } from './f-command-core.js';
 import { avatarStack, countUp, emptyHero, flash, openPanel, skeleton } from './ui.js';
 
 const enc = encodeURIComponent;
@@ -20,45 +21,42 @@ function bigNumber(value, { cls = '' } = {}) {
   countUp(el, value);
   return el;
 }
-const errorBox = (err, retry) => h('div', { class: 'cmd-tile-error' }, h('p', { class: 'error', role: 'alert' }, err.message || String(err)),
-  h('button', { type: 'button', class: 'btn small', onclick: retry }, 'Try again'));
 
 // MARK: - needs (l, tall, hero): who needs you, ranked, one action each
 
-const ACTION_PATH = {
-  writeLetter: c => clientPath(c.id, 'letter'),
-  reply: c => `/messages/${enc(c.id)}`,
-  nudge: c => `/messages/${enc(c.id)}`,
-  readAnswers: c => clientPath(c.id, 'forms'),
-  readThoughts: c => clientPath(c.id),
-};
-const ACTION_ICON = { writeLetter: 'drafts', reply: 'reply', nudge: 'send', readAnswers: 'description', readThoughts: 'lightbulb' };
-const REASON_TONE = { pain: 'urgent', priorityUnread: 'attention' };
+const SHOW = 8; // rows before "Show all"
+const needPill = i => (i.rank === 1 ? pill('Urgent', 'urgent') : i.reasons?.[0]?.kind === 'priorityUnread' ? pill('Priority', 'attention') : null);
+
+/** The one to start with, on steel. `later` moves on to the next person without doing anything to this one. */
+function firstNeed(item, n, total, later) {
+  const c = item.client, { label, path: to } = firstStep(item);
+  return h('section', { class: 'steel cmd-first', 'aria-labelledby': 'cmd-first', 'data-client': c.id },
+    h('div', { class: 'cmd-first-k' }, h('span', null, item.rank === 1 ? 'Start here, urgent' : 'Start here'), total > 1 ? h('span', null, `${n} of ${total}`) : null),
+    h('h2', { class: 'cmd-first-name cast', id: 'cmd-first', style: { '--len': Math.max(8, Math.min(26, c.name.length)) } }, c.name),
+    h('p', null, (item.reasons || []).slice(0, 4).map(sentence).join(' ') || item.reasonLine),
+    h('div', { class: 'cmd-first-do' },
+      to ? link(to, { class: 'btn ink', 'aria-label': `${label}, ${c.name}` }, label) : null,
+      h('button', { type: 'button', class: 'btn', onclick: () => openPanel('client', c.id) }, 'Open'),
+      total > 1 ? h('button', { type: 'button', class: 'btn', title: 'Show the next person. This one stays on the list.', onclick: later }, 'Later') : null));
+}
 
 function needsRow(item) {
-  const c = item.client;
-  const seen = new Set();
-  const glyphs = (item.reasons || []).filter(r => !seen.has(r.iconKey) && seen.add(r.iconKey)).slice(0, 3)
-    .map(r => h('span', { class: `cmd-glyph tone-${REASON_TONE[r.kind] || 'muted'}`, title: r.text }, icon(r.iconKey || r.kind, 17, { label: r.text })));
-  const a = item.primaryAction;
-  const to = a && ACTION_PATH[a.kind] ? ACTION_PATH[a.kind](c) : a?.kind === 'feature' ? a.path : null;
-  const urgent = item.rank === 1;
-  return h('li', { class: `cmd-need${urgent ? ' urgent' : ''}`, 'data-client': c.id },
+  const c = item.client, { label, path: to } = firstStep(item);
+  return h('li', { class: 'cmd-need', 'data-client': c.id },
     h('button', { type: 'button', class: 'cmd-need-main', 'aria-label': `${c.name}: ${item.reasonLine}. Open a quick view.`, onclick: () => openPanel('client', c.id) },
-      avatar(c.initials || c.name, 40),
+      avatar(c.initials || c.name, 52),
       h('span', { class: 'cmd-need-text' },
-        h('span', { class: 'cmd-need-name' }, h('span', { class: 'strong clamp1' }, c.name),
-          urgent ? h('span', { class: 'cmd-flag tone-urgent' }, icon('healing', 14), 'Urgent')
-            : item.reasons?.[0]?.kind === 'priorityUnread' ? h('span', { class: 'cmd-flag tone-attention' }, icon('arrow_circle_up', 14), 'Priority') : null),
-        h('span', { class: 'cmd-need-why clamp1' }, item.reasonLine))),
-    h('span', { class: 'cmd-need-glyphs' }, glyphs),
-    to ? link(to, { class: `btn small cmd-need-act${urgent ? ' primary' : ''}` }, icon(ACTION_ICON[a.kind] || 'chevron_right', 16), a.label || 'Open') : null);
+        h('span', { class: 'cmd-need-name' }, h('span', { class: 'ui-name' }, c.name), needPill(item)),
+        h('span', { class: 'cmd-need-why' }, (item.reasons || []).slice(0, 2).map(sentence).join(' ') || item.reasonLine))),
+    to ? link(to, { class: 'btn small cmd-need-act', 'aria-label': `${label}, ${c.name}` }, label) : null);
 }
 
 registerWidget({
   id: 'needs', title: 'Needs you', icon: 'front_hand', size: 'l', tall: true, hero: true, order: 10,
+  skeleton: () => [h('div', { class: 'steel cmd-first wait', 'aria-hidden': 'true' }), h('div', { class: 'cmd-then' }, skeleton('people', { rows: 5 }))],
   render: async (body, view) => {
-    let data = null;
+    let data = null, inbox = 0, all = false;
+    const passed = []; // ids moved on from with Later, in order
     const draw = () => {
       if (!data || !view.fresh()) return;
       const only = getLettersOnly();
@@ -72,21 +70,31 @@ registerWidget({
           reasonLine: c.media ? 'Letter due · with a voice or video note' : 'Letter due', primaryAction: { kind: 'writeLetter', label: 'Write letter' },
         });
       }
-      const urgent = items.filter(i => i.rank === 1).length;
-      const head = h('div', { class: 'cmd-need-head' },
-        bigNumber(items.length, { cls: 'serif' }),
-        h('div', { class: 'cmd-need-sub' },
-          h('div', { class: 'strong' }, only ? (items.length === 1 ? 'letter due' : 'letters due') : items.length === 1 ? 'person needs you' : 'people need you'),
-          h('div', { class: 'small muted' }, only ? 'Showing letters only' : urgent ? `${urgent} urgent · most pressing first` : 'Most pressing first')),
-        only ? h('button', { type: 'button', class: 'btn small text', onclick: () => setLettersOnly(false) }, 'Show everyone') : null);
+      const everything = inbox ? link('/inbox', { class: 'ui-tile-action' }, `Everything to do, ${inbox}`) : null;
       if (!items.length) {
-        fill(body, head, emptyHero({ title: 'All caught up.', line: 'Nobody is waiting on you. Go coach someone.' }));
+        fill(body, h('div', { class: 'cmd-then' }, only ? h('div', { class: 'ui-tile-head' }, h('h2', { class: 'ui-tile-title grow' }, 'Letters due'), h('button', { type: 'button', class: 'ui-tile-action', onclick: () => setLettersOnly(false) }, 'Show everyone')) : null,
+          emptyHero({ title: only ? 'Every letter is written' : 'All caught up', line: only ? 'Nothing is due this week.' : 'Nobody is waiting on you.', action: !only && inbox ? { label: `Everything to do, ${inbox}`, path: '/inbox' } : null })));
         return;
       }
-      fill(body, head, h('ol', { class: 'cmd-needs', 'aria-label': 'Needs you, most pressing first' }, items.map(needsRow)));
+      if (items.every(i => passed.includes(i.client.id))) passed.length = 0;
+      const at = i => passed.indexOf(i.client.id);
+      items = [...items].sort((a, b) => at(a) - at(b)); // stable: the ones passed over go last, in the order they were passed
+      const [first, ...rest] = items;
+      const later = () => { passed.push(first.client.id); draw(); body.querySelector('.cmd-first')?.classList.add('next'); body.querySelector('.cmd-first .btn')?.focus({ preventScroll: true }); };
+      const rows = all ? rest : rest.slice(0, SHOW);
+      fill(body, firstNeed(first, passed.length + 1, items.length, later),
+        rest.length || everything || only ? h('section', { class: 'cmd-then', 'aria-label': only ? 'Letters due' : 'Then these' },
+          h('div', { class: 'ui-tile-head' }, h('h2', { class: 'ui-tile-title grow' }, only ? `${items.length} ${items.length === 1 ? 'letter' : 'letters'} due` : rest.length ? `Then ${rest.length === 1 ? 'this one' : `these\u00a0${rest.length}`}` : 'Nobody else is waiting'),
+            only ? h('button', { type: 'button', class: 'ui-tile-action', onclick: () => setLettersOnly(false) }, 'Show everyone') : everything),
+          h('ol', { class: 'cmd-needs', 'aria-label': 'Needs you, most pressing first' }, rows.map(needsRow)),
+          rows.length < rest.length ? h('button', { type: 'button', class: 'btn cmd-more', onclick: () => { all = true; draw(); } }, `Show all ${rest.length}`) : null) : null);
     };
     const reload = async () => {
-      try { data = await needsYou(); draw(); } catch (err) { if (view.fresh()) fill(body, errorBox(err, reload)); }
+      try {
+        const [needs, sum] = await Promise.all([needsYou(), summary().catch(() => null)]);
+        data = needs; inbox = sum?.inbox || 0;
+        draw();
+      } catch (err) { if (view.fresh()) fill(body, failed(err, reload)); }
     };
     await reload();
     if (view.fresh()) view.onLeave(onLetters(draw));
@@ -94,9 +102,9 @@ registerWidget({
   },
 });
 
-// MARK: - today-sessions (l): the day as a rail, then the list
+// MARK: - today-sessions (l): the next one in big figures, the day as a loaded bar, then the list
 
-const KIND_LABEL = { video: 'Video call', group: 'Class', inperson: '1:1' };
+const KIND_LABEL = { video: 'Video call', group: 'Group', inperson: '1:1' };
 const minutesOf = iso => { const [hh, mm] = fmtTime(iso).split(':').map(Number); return hh * 60 + mm; };
 
 /** Pairs of sessions that overlap (a local check; F20 conflicts join when present). */
@@ -107,48 +115,48 @@ function overlaps(list) {
   }
   return out;
 }
-const who = b => (b.kind === 'group' ? (b.title || 'Class') : b.client?.name || b.title || 'Session');
+const who = b => (b.kind === 'group' ? (b.title || 'Group').replace(/ · Group$/, '') : b.client?.name || b.title || 'Session');
+/** What it is, beside who it is: a group called by its type's name says how full it is, not its name again (as the calendar does). */
+const full = b => b.kind === 'group' && who(b) === (b.typeName ?? KIND_LABEL.group);
+const what = b => (full(b) ? `${b.attendeeCount ?? people(b).length} of ${b.capacity ?? '–'} places taken` : b.purpose === 'planning' ? 'Planning session' : b.purpose === 'review' ? 'Review call' : b.typeName ?? KIND_LABEL[b.kind]);
+const people = b => (b.kind === 'group' ? b.attendees || [] : []);
 
-function dayRail(list, clash) {
-  const now = new Date();
+/** The day drawn as a bar with a plate for each session: the one on now is steel, a line marks the time. */
+function dayBar(list, clash) {
+  const now = Date.now();
   const lo = Math.min(6 * 60, ...list.map(b => minutesOf(b.start))), hi = Math.max(21 * 60, ...list.map(b => minutesOf(b.end)));
   const pct = m => `${(((m - lo) / (hi - lo)) * 100).toFixed(2)}%`;
-  const nowM = minutesOf(now.toISOString());
+  const nowM = minutesOf(new Date(now).toISOString());
   const marks = [];
   for (let m = Math.ceil(lo / 180) * 180; m <= hi; m += 180) marks.push(m);
-  return h('div', { class: 'cmd-rail', role: 'img', 'aria-label': `${plural(list.length, 'session')} between ${fmtTime(list[0]?.start) || '06:00'} and ${fmtTime(list.at(-1)?.end) || '21:00'}` },
-    h('div', { class: 'cmd-rail-track' },
-      list.map(b => h('span', {
-        class: `cmd-rail-block k-${b.kind}${Date.parse(b.end) < now.getTime() ? ' past' : ''}${clash.has(b.id) ? ' clash' : ''}`,
-        style: { left: pct(minutesOf(b.start)), width: `max(6px, ${(((minutesOf(b.end) - minutesOf(b.start)) / (hi - lo)) * 100).toFixed(2)}%)` },
-        title: `${fmtTime(b.start)} ${who(b)}`,
-      })),
-      nowM >= lo && nowM <= hi ? h('span', { class: 'cmd-rail-now', style: { left: pct(nowM) } }) : null),
-    h('div', { class: 'cmd-rail-scale', 'aria-hidden': 'true' }, marks.map(m => h('span', { style: { left: pct(m) } }, `${String(Math.floor(m / 60)).padStart(2, '0')}:00`))));
+  return h('div', { class: 'cmd-day', role: 'img', 'aria-label': `Your day: ${list.map(b => `${fmtTime(b.start)} ${who(b)}`).join(', ')}` },
+    list.map(b => h('i', {
+      class: `cmd-plate k-${b.kind}${Date.parse(b.start) <= now && Date.parse(b.end) > now ? ' on' : ''}${Date.parse(b.end) <= now ? ' past' : ''}${clash.has(b.id) ? ' clash' : ''}`,
+      style: { left: pct(minutesOf(b.start)), width: `max(10px, ${(((minutesOf(b.end) - minutesOf(b.start)) / (hi - lo)) * 100).toFixed(2)}%)` },
+      title: `${fmtTime(b.start)} ${who(b)}`,
+    })),
+    nowM >= lo && nowM <= hi ? h('u', { style: { left: pct(nowM) } }) : null,
+    marks.map(m => h('span', { style: { left: pct(m) } }, String(Math.floor(m / 60)).padStart(2, '0'))));
 }
 
 function sessionRow(b, clash, nextId) {
   const now = Date.now();
   const done = Date.parse(b.end) <= now, on = Date.parse(b.start) <= now && !done;
-  const status = on ? h('span', { class: 'cmd-sess-now' }, h('span', { class: 'cmd-live-dot', 'aria-hidden': 'true' }), 'Now')
-    : done ? h('span', { class: 'cmd-sess-done' }, icon('check', 15), 'Done')
-      : b.id === nextId ? h('span', { class: 'cmd-sess-next' }, fmtCountdown(b.start) || 'Next') : null;
-  const people = b.kind === 'group' ? b.attendees || [] : [];
-  return h('li', { class: `cmd-sess k-${b.kind}${done ? ' past' : ''}${on ? ' on' : ''}` },
-    h('span', { class: 'cmd-sess-time t-num' }, fmtTime(b.start)),
-    h('span', { class: 'cmd-sess-bar', 'aria-hidden': 'true' }),
+  const soon = !done && Date.parse(b.start) - now < 15 * 60_000;
+  const status = clash.has(b.id) || b.conflict ? pill('Clash', 'attention') : null;
+  return h('li', { class: `cmd-sess${done ? ' past' : ''}${on ? ' on' : ''}` },
+    h('time', { class: 'cmd-sess-time' }, fmtTime(b.start)),
     link(b.client ? clientPath(b.client.id, 'sessions') : '/schedule', { class: 'cmd-sess-main' },
-      h('span', { class: 'strong clamp1' }, who(b)),
-      h('span', { class: 'small muted clamp1' },
-        [...new Set([b.purpose === 'planning' ? 'Planning session' : b.purpose === 'review' ? 'Review call' : KIND_LABEL[b.kind], b.location || null,
-          people.length ? plural(people.length, 'person', 'people') : null].filter(Boolean))].join(' · '))),
-    people.length ? avatarStack(people, { max: 3, size: 24 }) : null,
-    clash.has(b.id) || b.conflict ? h('span', { class: 'cmd-flag tone-attention' }, icon('event_busy', 14), 'Clash') : null,
-    status);
+      h('span', { class: 'cmd-sess-top' }, h('span', { class: 'ui-name' }, who(b)), status),
+      h('span', { class: 'cmd-need-why' }, [what(b), b.location && b.location !== 'Video call' ? b.location : null, people(b).length && !full(b) ? plural(people(b).length, 'person', 'people') : null].filter(Boolean).join(', '))),
+    done ? h('span', { class: 'cmd-need-why' }, 'Done')
+      : b.meetingUrl && (on || soon || b.id === nextId) ? h('a', { class: 'btn small', href: b.meetingUrl, target: '_blank', rel: 'noopener noreferrer', 'aria-label': `Join the call with ${who(b)}` }, 'Join')
+        : on ? pill('Now', 'ok') : null);
 }
 
 registerWidget({
   id: 'today-sessions', title: 'Today’s sessions', icon: 'calendar_month', size: 'l', order: 40, action: { label: 'Calendar', path: '/schedule' },
+  skeleton: () => skeleton('table', { rows: 4 }),
   render: async (body, view) => {
     const reload = async () => {
       try {
@@ -156,23 +164,25 @@ registerWidget({
         const { bookings } = await load(`/api/bookings?from=${day}&to=${day}`);
         if (!view.fresh()) return;
         const list = bookings.filter(b => !b.cancelled);
-        if (!list.length) { fill(body, emptyHero({ icon: 'event_available', title: 'No sessions today.', line: 'A clear day: letters, programming, or a rest.', action: { label: 'Open the calendar', path: '/schedule' } })); return; }
+        if (!list.length) { fill(body, emptyHero({ title: 'No sessions today', line: 'The day is clear.', action: { label: 'Open the calendar', path: '/schedule' } })); return; }
         const clash = overlaps(list);
         // With calendar sync on, a session that clashes with the coach's calendar, time off or a buffer is badged too (WP7 F20).
         if (await hasFeature('calsync').catch(() => false)) {
-          const { conflicts = [] } = await api('GET', `/api/calendar/conflicts?from=${day}&to=${day}`).catch(() => ({}));
+          const conflicts = (await api('GET', `/api/calendar/conflicts?from=${day}&to=${day}`).catch(() => null))?.conflicts ?? [];
           for (const c of conflicts) for (const side of [c.a, c.b]) if (side?.id && list.some(b => b.id === side.id)) clash.add(side.id);
           if (!view.fresh()) return;
         }
-        const next = list.find(b => Date.parse(b.start) > Date.now());
-        const done = list.filter(b => Date.parse(b.end) <= Date.now()).length;
+        const now = Date.now();
+        const on = list.find(b => Date.parse(b.start) <= now && Date.parse(b.end) > now), next = list.find(b => Date.parse(b.start) > now);
+        const lead = next ?? on;
         fill(body,
-          h('div', { class: 'cmd-sess-head' }, bigNumber(list.length), h('span', { class: 'small muted' }, `${list.length === 1 ? 'session' : 'sessions'} · ${done} done`),
-            next ? h('span', { class: 'cmd-sess-up' }, 'Next ', h('strong', null, firstName(who(next))), ` at ${fmtTime(next.start)}`) : null),
-          dayRail(list, clash),
+          lead ? h('div', { class: 'cmd-next' }, h('span', { class: 'num' }, fmtTime(lead.start)),
+            h('p', null, h('b', null, who(lead)), lead === next ? `${what(lead)}, ${fmtCountdown(lead.start) || 'now'}` : `On now, until ${fmtTime(lead.end)}`))
+            : h('p', { class: 'cmd-next-done' }, h('b', { class: 'cast' }, 'All done'), list.length === 1 ? 'The one session is finished.' : `All ${list.length} are finished.`),
+          dayBar(list, clash),
           h('ol', { class: 'cmd-sessions' }, list.slice(0, 6).map(b => sessionRow(b, clash, next?.id))),
-          list.length > 6 ? link('/schedule', { class: 'small muted' }, `and ${list.length - 6} more`) : null);
-      } catch (err) { if (view.fresh()) fill(body, errorBox(err, reload)); }
+          list.length > 6 ? link('/schedule', { class: 'ui-tile-action' }, `And ${list.length - 6} more`) : null);
+      } catch (err) { if (view.fresh()) fill(body, failed(err, reload)); }
     };
     await reload();
     onRefresh(view, reload, { types: ['booking.', 'calendar.', 'hold.'] });
@@ -202,7 +212,7 @@ registerWidget({
           h('ul', { class: 'cmd-legend' }, parts.map(([k, label, tone]) => h('li', null,
             link(`/inbox/${k}`, null, h('span', { class: `cmd-key t-${tone}`, 'aria-hidden': 'true' }), label, h('span', { class: 't-num strong' }, String(counts[k])))))),
           counts.snoozed ? h('div', { class: 'tiny faint cmd-snoozed' }, icon('snooze', 13), ` ${counts.snoozed} snoozed`) : null);
-      } catch (err) { if (view.fresh()) fill(body, errorBox(err, reload)); }
+      } catch (err) { if (view.fresh()) fill(body, failed(err, reload)); }
     };
     await reload();
     onRefresh(view, reload);
@@ -231,7 +241,7 @@ registerWidget({
           icon(only ? 'visibility' : 'filter_alt', 15), only ? 'Showing letters only' : 'Show only letters'));
     };
     const reload = async () => {
-      try { data = await needsYou(); draw(); } catch (err) { if (view.fresh()) fill(body, errorBox(err, reload)); }
+      try { data = await needsYou(); draw(); } catch (err) { if (view.fresh()) fill(body, failed(err, reload)); }
     };
     await reload();
     if (view.fresh()) view.onLeave(onLetters(draw));
@@ -316,7 +326,7 @@ registerWidget({
     try {
       await page();
       if (view.fresh() && list.children.length) fill(body, list, more);
-    } catch (err) { if (view.fresh()) fill(body, errorBox(err, () => page())); return; }
+    } catch (err) { if (view.fresh()) fill(body, failed(err, () => page())); return; }
     clients().catch(() => null);
     if (!view.fresh()) return;
     const off = live.on('*', ev => {

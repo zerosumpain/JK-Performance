@@ -11,8 +11,8 @@
  * Everything from the server (transcripts, quotes, summaries) is set with textContent through h().
  */
 import {
-  api, apiBlob, apiUpload, avatar, errorLine, fill, firstName, fmtRelative, h, icon, isSimple, link, live, q, registerClientTab, registerComposerTool,
-  registerNav, registerWidget, toast,
+  api, apiBlob, apiUpload, avatar, errorLine, failed, fill, firstName, fmtRelative, h, icon, isSimple, link, live, q,
+  registerClientTab, registerComposerTool, registerNav, registerWidget, toast,
 } from './core.js';
 import { emptyHero, skeleton } from './ui.js';
 
@@ -530,10 +530,9 @@ registerClientTab({
     const state = { q: '', flagged: false };
     const list = h('div', { class: 'vc-list' }, skeleton('card', { rows: 3 }));
     const consent = h('span', { class: 'vc-consent' });
-    const search = h('input', { type: 'search', class: 'vc-search', placeholder: 'Search what they said', 'aria-label': 'Search transcripts' });
-    const flagBtn = h('button', { type: 'button', class: 'vc-filter', 'aria-pressed': 'false' }, icon('flag', 16), 'Flagged');
-    box.append(h('div', { class: 'vc-tab-head' }, h('div', { class: 'vc-tab-title' }, h('h3', { class: 't-title' }, 'Voice notes'), consent),
-      h('div', { class: 'vc-tab-tools' }, search, flagBtn)), list);
+    const search = h('input', { type: 'search', placeholder: 'Search what they said', 'aria-label': 'Search transcripts' });
+    const flagBtn = h('button', { type: 'button', class: 'btn vc-filter', 'aria-pressed': 'false' }, icon('flag', 20), 'Flagged');
+    box.append(h('div', { class: 'vc-tab-head' }, h('label', { class: 'find grow' }, icon('search', 20), search), flagBtn, consent), list);
     api('GET', `/api/coach/clients/${enc(client.id)}/ai-consent`).then(c => fill(consent, consentChip(c.voice)), () => {});
     let t = 0;
     const load = async () => {
@@ -541,8 +540,8 @@ registerClientTab({
         const out = await api('GET', `/api/voice?${q({ clientId: client.id, q: state.q.length >= 2 ? state.q : '', flagged: state.flagged ? '1' : '' })}`);
         if (view && !view.fresh()) return;
         fill(list, out.items.length ? out.items.map(i => voiceRow(i, { onChanged: load }))
-          : emptyHero({ icon: 'mic', title: state.q || state.flagged ? 'Nothing matches.' : 'No voice notes yet.', line: state.q || state.flagged ? 'Try another word, or clear the filter.' : `Voice notes between you and ${firstName(client.name)} show here, with their transcripts.` }));
-      } catch (err) { fill(list, errorLine(err)); }
+          : emptyHero({ icon: 'mic', title: state.q || state.flagged ? 'Nothing matches' : 'No voice notes yet', line: state.q || state.flagged ? 'Try another word, or clear the filter.' : `Voice notes between you and ${firstName(client.name)} show here, with their transcripts.` }));
+      } catch (err) { fill(list, failed(err, load)); }
     };
     search.addEventListener('input', () => { clearTimeout(t); state.q = search.value.trim(); t = setTimeout(load, 250); });
     flagBtn.addEventListener('click', () => { state.flagged = !state.flagged; flagBtn.setAttribute('aria-pressed', String(state.flagged)); flagBtn.classList.toggle('on', state.flagged); load(); });
@@ -564,7 +563,7 @@ registerWidget({
     fill(body, skeleton('lines', { rows: 4 }));
     const draw = async () => {
       let out;
-      try { out = await api('GET', '/api/voice?limit=30'); } catch (err) { fill(body, errorLine(err)); return; }
+      try { out = await api('GET', '/api/voice?limit=30'); } catch (err) { fill(body, failed(err, draw)); return; }
       if (view && !view.fresh?.()) return;
       const fromClients = out.items.filter(i => i.message.fromRole === 'client');
       const toHear = fromClients.filter(i => !i.voice?.listenedAt);

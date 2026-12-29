@@ -6,14 +6,15 @@
  * (docs/design/atelier-spec.md, "Coach screens" 3.)
  */
 import {
-  DAYS, HABIT_KEYS, HABIT_KEY_LABEL, addDays, api, button, busy, capabilities, card, confirmBox, daysBetween, errorLine, field,
-  fill, fmtShort, fmtTime, fmtWeekday, h, icon, isSimple, link, loading, londonParts, mediaImage, parseDay, pill, q, ring, segmented,
-  sheet, sparkline, state, toast, todayLondon, weekDots,
+  addDays, api, busy, button, capabilities, card, confirmBox, DAYS, daysBetween, failed, field, fill, fmtShort,
+  fmtTime, fmtWeekday, h, HABIT_KEY_LABEL, HABIT_KEYS, icon, isSimple, link, loading, londonParts, mediaImage,
+  parseDay, pill, q, ring, segmented, sheet, sparkline, state, toast, todayLondon, weekDots, wrong,
 } from './core.js';
 import { letterComposer } from './letters.js';
 import { parSection } from './par.js';
 import { lineChart } from './charts.js';
-import { tile } from './ui.js';
+import { skeleton, tile } from './ui.js';
+import { firstStep, needsYou, sentence } from './f-command-core.js';
 import { factorBars, healthRing, openNote, trendChip } from './f-crm.js';
 import { onboardingCard } from './f-onboard.js';
 
@@ -24,7 +25,7 @@ const fmtHM = m => { const t = Math.round(m); return `${Math.floor(t / 60)}h ${p
 const weekdayOf = s => DAYS[parseDay(s).getUTCDay()];
 const parseNum = s => { const v = Number(String(s ?? '').replace(',', '.').trim()); return String(s ?? '').trim() !== '' && Number.isFinite(v) ? v : null; };
 
-/** A section heading: sans headline with optional actions on the right. */
+/** A slab's heading, with optional actions on the right. */
 export const sectionHead = (title, ...actions) => h('div', { class: 'ov-head' }, h('h2', null, title), actions.length ? h('div', { class: 'row gap4' }, actions) : null);
 
 /** The features of a client's plan, once the coach's plans have loaded (null: unknown, show everything). */
@@ -42,7 +43,7 @@ export function statusPills(detail) {
   const out = [];
   const ci = detail.latestCheckin;
   if (c.demand?.urgent?.length || (ci && ci.pain?.length && !ci.reviewedAt)) out.push(pill('Pain flagged', 'urgent'));
-  if (ci && !ci.reviewedAt) out.push(pill('Check-in in', 'attention'));
+  if (ci && !ci.reviewedAt) out.push(pill('Checked in', 'attention'));
   if (c.unread > 0) out.push(pill('Unread message', 'attention'));
   if (c.demand?.kind === 'quiet') out.push(pill('Gone quiet', 'attention'));
   if (c.demand?.kind === 'inactive') out.push(pill('No training lately', 'attention'));
@@ -53,12 +54,12 @@ export function statusPills(detail) {
 // MARK: - Overview
 
 export async function overviewTab(box, ctx, { openLetter = false } = {}) {
-  fill(box, loading());
+  fill(box, h('div', { class: 'stacks' }, h('div', null, skeleton('card', { rows: 4 }), skeleton('card', { rows: 5 })), h('div', null, skeleton('card', { rows: 2 }), skeleton('card', { rows: 3 }))));
   let detail;
   try {
     detail = await ctx.detail();
   } catch (err) {
-    if (ctx.view.fresh()) fill(box, errorLine(err), button('Try again', () => overviewTab(box, ctx), { small: true }));
+    if (ctx.view.fresh()) fill(box, failed(err, () => { ctx.reloadDetail(); overviewTab(box, ctx, { openLetter }); }));
     return;
   }
   if (!ctx.view.fresh()) return;
@@ -71,20 +72,22 @@ export async function overviewTab(box, ctx, { openLetter = false } = {}) {
   const habitBox = h('section', { class: 'ov-sec' });
   const checkinBox = h('section', { class: 'ov-sec' });
   const healthBox = h('section', { class: 'ov-sec' });
-  const top = h('div', { class: 'ov-top ui-bento' });
-  fill(box, top, h('div', { class: 'ov-grid' },
+  const start = h('div', { class: 'ov-top' });
+  const tiles = isSimple() ? null : h('div', { class: 'ui-bento ov-tiles' });
+  fill(box, start, tiles, h('div', { class: 'stacks' },
     h('div', { class: 'ov-main' },
       has(features, 'progress') ? goalBox : null,
       has(features, 'progress') || has(features, 'checkin') ? parBox : null,
-      has(features, 'habits') ? habitBox : null,
-      has(features, 'checkin') ? checkinBox : null),
+      has(features, 'habits') ? habitBox : null),
     h('div', { class: 'ov-side' },
       nextSection(detail),
+      has(features, 'checkin') ? checkinBox : null,
       detail.healthShared ? healthBox : null,
       isSimple() ? doSection(ctx, features, writeLetter) : rowsSection(ctx, detail, features, writeLetter),
       aboutSection(detail.profile, ctx.first()))));
 
-  if (isSimple()) pinnedNotes(top, ctx, detail); else topTiles(top, ctx, detail);
+  startWith(start, ctx);
+  if (tiles) topTiles(tiles, ctx, detail);
   goalSection(goalBox, ctx, detail, reload);
   if (has(features, 'progress') || has(features, 'checkin')) parSection(parBox, ctx, sectionHead);
   if (has(features, 'checkin')) checkinSection(checkinBox, ctx, detail, writeLetter);
@@ -93,7 +96,24 @@ export async function overviewTab(box, ctx, { openLetter = false } = {}) {
   if (openLetter && ctx.view.fresh()) writeLetter({});
 }
 
-// MARK: - The top of the Overview: health, onboarding, pinned notes, the AI brief (desk v2, F5 and F27)
+// MARK: - What to do first, on steel, beside what never to forget
+
+async function startWith(top, ctx) {
+  const [need, pinned] = await Promise.all([
+    needsYou().then(d => d.items?.find(i => i.client.id === ctx.id)).catch(() => null),
+    isSimple() ? api('GET', `/api/coach/clients/${enc(ctx.id)}/notes`).then(r => r.notes.filter(n => n.pinned).slice(0, 2)).catch(() => []) : [],
+  ]);
+  if (!ctx.view.fresh()) return;
+  const { label, path: to } = need ? firstStep(need) : {};
+  fill(top,
+    need ? h('section', { class: 'steel ov-start' }, h('h2', null, need.rank === 1 ? 'Do this first, it’s urgent' : 'Do this first'),
+      h('p', null, (need.reasons || []).slice(0, 4).map(sentence).join(' ') || need.reasonLine),
+      to && to !== `/clients/${enc(ctx.id)}` ? link(to, { class: 'btn ink' }, label) : null) : null,
+    pinned.length ? h('section', { class: 'slab' }, h('div', { class: 'slab-head' }, h('h2', null, 'Remember'), link(`/clients/${enc(ctx.id)}/notes`, { class: 'btn small' }, 'Notes')),
+      h('div', { class: 'ov-pins' }, pinned.map(n => h('p', { class: 'ov-pin' }, n.body)))) : null);
+}
+
+// MARK: - The top of the advanced Overview: health, onboarding, pinned notes, the AI brief (desk v2, F5 and F27)
 
 async function topTiles(top, ctx, detail) {
   const client = { id: ctx.id, name: ctx.name, plan: detail.client.plan };
@@ -103,7 +123,7 @@ async function topTiles(top, ctx, detail) {
     action: { label: 'All notes', path: `/clients/${enc(ctx.id)}/notes` } });
   top.append(health, notes);
   // Health: ring, 90 days, and the four parts.
-  api('GET', `/api/coach/clients/${enc(ctx.id)}/score`).then(s => {
+  const loadHealth = () => api('GET', `/api/coach/clients/${enc(ctx.id)}/score`).then(s => {
     if (!ctx.view.fresh()) return;
     const series = (s.series || []).map(p => ({ x: p.day, y: p.health }));
     fill(health.body, h('div', { class: 'ov-health' },
@@ -115,7 +135,8 @@ async function topTiles(top, ctx, detail) {
         : h('p', { class: 'small muted' }, 'The line fills in night by night.')),
       h('div', { class: 'ov-health-parts' }, factorBars(s.factors))));
     health.classList.add(`band-${s.band}`);
-  }).catch(err => fill(health.body, errorLine(err)));
+  }).catch(err => fill(health.body, failed(err, loadHealth)));
+  loadHealth();
   // Onboarding while the checklist is open; otherwise the notes tile widens.
   const shown = await onboardingCard(onb.body, client, { onChange: () => ctx.reloadDetail() }).catch(() => false);
   if (!ctx.view.fresh()) return;
@@ -125,12 +146,13 @@ async function topTiles(top, ctx, detail) {
     notes.classList.replace('ui-s-m', 'ui-s-full');
   }
   // Pinned notes.
-  api('GET', `/api/coach/clients/${enc(ctx.id)}/notes`).then(({ notes: list }) => {
+  const loadNotes = () => api('GET', `/api/coach/clients/${enc(ctx.id)}/notes`).then(({ notes: list }) => {
     if (!ctx.view.fresh()) return;
     const pinned = list.filter(n => n.pinned).slice(0, 2);
-    fill(notes.body, pinned.length ? h('div', { class: 'ov-pins' }, pinned.map(n => h('blockquote', { class: 'ov-pin' }, n.body))) : h('p', { class: 'small muted' }, 'Pin what you must never forget: injuries, life, what works.'),
+    fill(notes.body, pinned.length ? h('div', { class: 'ov-pins' }, pinned.map(n => h('p', { class: 'ov-pin' }, n.body))) : h('p', { class: 'small muted' }, 'Pin what you must never forget: injuries, life, what works.'),
       h('button', { type: 'button', class: 'btn small', onclick: () => openNote(client).then(saved => { if (saved && ctx.view.fresh()) { top.replaceChildren(); topTiles(top, ctx, detail); } }) }, icon('add', 16), 'Add a note'));
-  }).catch(err => fill(notes.body, errorLine(err)));
+  }).catch(err => fill(notes.body, failed(err, loadNotes)));
+  loadNotes();
   // The AI brief (WP6), only when that feature is here.
   const caps = await capabilities();
   if (caps.features.includes('aireview') && ctx.view.fresh()) {
@@ -161,28 +183,24 @@ function goalSection(box, ctx, detail, reload) {
   if (active) {
     const g = active;
     const weeksLeft = g.weekOf ? Math.max(0, g.weekOf.weeks - g.weekOf.week) : null;
-    const figure = (k, v) => h('div', { class: 'ov-fig' }, h('div', { class: 'small muted' }, k), h('div', { class: 't-num ov-fig-v' }, v === null || v === undefined ? '–' : `${fmtN(v)}${g.unit ? ` ${g.unit}` : ''}`));
-    fill(box, sectionHead('Goal', button('Edit', () => edit(g), { small: true })),
+    const figure = (k, v, cls = '') => h('div', { class: `ov-fig ${cls}` }, h('div', { class: 'small muted' }, k), h('div', { class: 'ov-fig-v' }, v === null || v === undefined ? '–' : `${fmtN(v)}${g.unit ? ` ${v === 1 ? g.unit.replace(/^days$/, 'day') : g.unit}` : ''}`));
+    const at = Math.max(0, Math.min(100, g.progressPct ?? 0));
+    fill(box, sectionHead('Goal', g.onTrack === true ? pill('On track', 'ok') : g.onTrack === false ? pill('Worth a look', 'attention') : null, button('Edit', () => edit(g), { small: true })),
       card({ class: 'ov-goal' },
-        h('div', { class: 'ov-goal-top' },
-          ring(g.progressPct ?? 0, { size: 44, label: `${g.progressPct ?? 0}% of the way` }),
-          h('div', { class: 'grow' },
-            h('div', { class: 't-title' }, g.title),
-            g.chapterName ? h('div', { class: 'small muted' }, `Chapter: ${g.chapterName}`) : null)),
-        h('div', { class: 'ov-figs' }, figure('Start', g.baseline), figure('Now', g.current), figure('Target', g.target)),
-        h('div', { class: 'row ov-goal-foot' },
-          h('span', { class: 'small' }, [g.reached ? 'Reached' : g.remainingLabel, weeksLeft !== null ? `${weeksLeft} week${weeksLeft === 1 ? '' : 's'} left` : null].filter(Boolean).join(' · ')),
-          g.onTrack === true ? pill('On track', 'ok') : g.onTrack === false ? pill('Worth a look', 'attention') : null),
-        g.sourceLabel ? h('div', { class: 'small muted' }, g.sourceLabel) : null));
+        h('div', { class: 't-title' }, g.title),
+        g.chapterName ? h('p', { class: 'ov-note' }, g.chapterName) : null,
+        h('div', { class: 'bar goal-bar', role: 'img', 'aria-label': `${at}% of the way`, style: { '--at': String(at / 100) } }, h('i', { class: 'col' }), h('i', { class: 'pl st' })),
+        h('div', { class: 'ov-figs' }, figure('Start', g.baseline), figure('Now', g.current, 'now'), figure('Target', g.target)),
+        h('p', { class: 'ov-goal-foot' }, [g.reached ? 'Reached' : g.remainingLabel, weeksLeft !== null ? `${weeksLeft} week${weeksLeft === 1 ? '' : 's'} left` : null].filter(Boolean).join(', ')),
+        g.sourceLabel ? h('p', { class: 'ov-note' }, g.sourceLabel) : null));
     return;
   }
   if (draft) {
-    fill(box, sectionHead('Goal'),
+    fill(box, sectionHead('Goal', pill('Draft', 'attention')),
       card({ class: 'ov-goal' },
-        h('div', { class: 'row' }, h('span', { class: 'muted' }, icon('goal', 20)), h('span', { class: 'small muted' }, 'Draft')),
         draft.title ? h('div', { class: 't-title' }, draft.title) : null,
         h('p', { class: 'muted' }, draft.suggestion ? `Suggested from onboarding: ${draft.suggestion}. Set the goal.` : 'A goal is waiting to be set.'),
-        button('Set the goal', () => edit(draft, { activate: true }))));
+        h('div', { class: 'mt' }, button('Set the goal', () => edit(draft, { activate: true })))));
     return;
   }
   fill(box, sectionHead('Goal'),
@@ -256,7 +274,7 @@ function goalSheet(ctx, goal, { activate = false } = {}) {
 
     fill(body,
       goal?.suggestion ? h('p', { class: 'muted m0' }, `Suggested from onboarding: ${goal.suggestion}.`) : null,
-      field('The sentence', title, `${ctx.first()} sees this on Today, in the serif.`),
+      field('The sentence', title, `${ctx.first()} sees this on Today.`),
       field('Measured by', metricSel), measureRow, exRow, habitRow,
       h('div', { class: 'grid3' }, field('Start', baseline), field('Target', target), field('Unit', unit)),
       currentRow,
@@ -264,7 +282,7 @@ function goalSheet(ctx, goal, { activate = false } = {}) {
       field('Why', why), field('Chapter name', chapter), status);
     sync();
     setTimeout(() => title.focus(), 0);
-    return h('div', { class: 'spread' }, remove, h('div', { class: 'row end' }, button('Cancel', () => close(false)), save));
+    return h('div', { class: 'spread' }, remove, h('div', { class: 'row end' }, button('Cancel', () => close.leave()), save));
   }).then(v => v === true);
 }
 
@@ -292,12 +310,12 @@ function trendGlyph(now, prev) {
 
 async function habitSection(box, ctx, detail, features, reload) {
   const today = todayLondon();
-  fill(box, sectionHead('Habits this week'), loading());
+  fill(box, sectionHead('Habits this week'), skeleton('lines', { rows: 4 }));
   let hist;
   try {
     hist = await api('GET', `/api/habits/history?${q({ clientId: ctx.id, from: addDays(today, -6), to: today })}`);
   } catch (err) {
-    if (ctx.view.fresh()) fill(box, sectionHead('Habits this week'), errorLine(err));
+    if (ctx.view.fresh()) fill(box, sectionHead('Habits this week'), failed(err, () => habitSection(box, ctx, detail, features, reload)));
     return;
   }
   if (!ctx.view.fresh()) return;
@@ -316,7 +334,7 @@ async function habitSection(box, ctx, detail, features, reload) {
       const doneToday = hb.days.at(-1)?.done;
       const nonRest = hb.days.filter(d => !d.rest);
       return h('div', { class: 'hw-row', role: 'row' },
-        h('span', { class: 'hw-name', role: 'cell' }, h('span', { class: doneToday ? 'tone-accent' : 'muted' }, icon(hb.iconKey || 'custom', 20, { filled: !!doneToday })),
+        h('span', { class: 'hw-name', role: 'cell' }, h('span', { class: doneToday ? 'tone-accent' : 'muted' }, icon(hb.iconKey || 'custom', 24, { filled: !!doneToday })),
           h('span', { class: 'clamp1' }, hb.name), hb.healthKind ? h('span', { class: 'muted', title: 'From Apple Health or Health Connect' }, icon('fromHealth', 12, { label: 'From Health' })) : null),
         h('span', { class: 'hw-dotcell', role: 'cell' }, weekDots(hb.days.map(d => ({ date: d.date, done: d.done, rest: d.rest })), { big: true })),
         h('span', { class: 'small t-num', role: 'cell' }, `${nonRest.filter(d => d.done).length} of ${nonRest.length}`),
@@ -343,7 +361,7 @@ async function habitSection(box, ctx, detail, features, reload) {
   fill(box, sectionHead('Habits this week', restBtn, editBtn),
     hist.habits.length
       ? card({ class: 'hw-card' }, grid,
-        h('p', { class: 'small muted hw-rule' }, `A day is done at ${minimum} of ${hist.habits.length}${settings.dayMinimumIsDefault ? ' (the default)' : ''}. A miss lowers the count; rest days count neither way.`),
+        h('p', { class: 'muted hw-rule' }, `A day is done at ${minimum} of ${hist.habits.length}${settings.dayMinimumIsDefault ? ' (the default)' : ''}. A miss lowers the count; rest days count neither way.`),
         restList)
       : card(null, h('p', { class: 'muted m0' }, 'No habits yet. Up to five, from the catalogue.'), restList));
 }
@@ -380,7 +398,7 @@ function habitsSheet(ctx, current, settings, features) {
     const draw = () => {
       fill(list, rows.map((r, i) => habitEditor(r, i)),
         rows.length < 5
-          ? h('button', { class: 'he-add', type: 'button', onclick: () => { rows.push({ id: null, name: '', kind: 'check', target: 1, unit: '', step: null, iconKey: 'custom', healthKind: null }); draw(); } }, icon('add', 18), `Add a habit (${rows.length} of 5)`)
+          ? h('button', { class: 'add-row', type: 'button', onclick: () => { rows.push({ id: null, name: '', kind: 'check', target: 1, unit: '', step: null, iconKey: 'custom', healthKind: null }); draw(); } }, icon('add', 18), `Add a habit (${rows.length} of 5)`)
           : h('p', { class: 'small muted' }, 'Five habits is the most. Remove one to add another.'));
       drawMin();
     };
@@ -415,7 +433,8 @@ function habitsSheet(ctx, current, settings, features) {
 
     const save = button('Save', async () => {
       await busy(save, status, async () => {
-        for (const r of rows) if (!String(r.name).trim()) throw new Error('Every habit needs a name.');
+        const unnamed = rows.findIndex(r => !String(r.name).trim());
+        if (unnamed >= 0) throw wrong('Every habit needs a name.', list.querySelectorAll('.he-top')[unnamed]);
         for (const r of removed) await api('DELETE', `/api/habits/${enc(r.id)}`);
         for (const [i, r] of rows.entries()) {
           const withTarget = r.kind === 'count' || r.healthKind;
@@ -439,7 +458,8 @@ function habitsSheet(ctx, current, settings, features) {
           const any = Object.values(vals).some(v => v !== null);
           const same = macrosLoaded && macroInputs.every(m => vals[m.k] === (macrosLoaded[m.k] ?? null));
           if (any && !same) {
-            if (Object.values(vals).some(v => v === null)) throw new Error('Fill in all four macro targets, or none.');
+            const gap = macroInputs.find(m => vals[m.k] === null);
+            if (gap) throw wrong('Fill in all four macro targets, or none.', gap.input);
             await api('PUT', '/api/nutrition/targets', { clientId: ctx.id, ...vals });
           }
         }
@@ -455,7 +475,7 @@ function habitsSheet(ctx, current, settings, features) {
         h('div', { class: 'grid4 mt-s' }, macroInputs.map(m => field({ kcal: 'kcal', protein: 'Protein g', carbs: 'Carbs g', fat: 'Fat g' }[m.k], m.input)))) : null,
       status);
     draw();
-    return h('div', { class: 'row end' }, button('Cancel', () => close(false)), save);
+    return h('div', { class: 'row end' }, button('Cancel', () => close.leave()), save);
   }, { wide: true }).then(v => v === true);
 }
 
@@ -475,7 +495,7 @@ function restDaySheet(ctx) {
     }, { kind: 'primary' });
     body.append(h('p', { class: 'muted m0' }, 'A rest day is neither done nor missed. Their habits show “Rest” that day.'),
       field('Day', date), field('Reason (optional)', reason, `${ctx.first()} sees it beside the day.`), status);
-    return h('div', { class: 'row end' }, button('Cancel', () => close(false)), give);
+    return h('div', { class: 'row end' }, button('Cancel', () => close.leave()), give);
   }).then(v => v === true);
 }
 
@@ -483,26 +503,27 @@ function restDaySheet(ctx) {
 
 function checkinSection(box, ctx, detail, writeLetter) {
   const c = detail.latestCheckin;
-  const letterBtn = h('button', { class: 'btn primary block', type: 'button', onclick: () => writeLetter({}) }, icon('letter', 20), 'Write this week’s letter');
+  const letterBtn = h('div', { class: 'ov-letter' }, button('Write this week’s letter', () => writeLetter({})));
   if (!c) {
-    fill(box, sectionHead('Latest check-in'), card(null, h('p', { class: 'muted m0' }, `No check-in from ${ctx.first()} yet.`)), letterBtn);
+    fill(box, sectionHead('Last check-in'), card(null, h('p', { class: 'muted m0' }, `No check-in from ${ctx.first()} yet.`)), letterBtn);
     return;
   }
   const w = c.week || {};
-  const score = (k, v) => h('div', { class: 'ov-fig' }, h('div', { class: 'small muted' }, k), h('div', { class: 't-num ov-fig-v' }, v === null || v === undefined ? '–' : `${v} of 5`));
+  const score = (k, v) => h('div', { class: 'ov-fig' }, h('div', { class: 'small muted' }, k), h('div', { class: 'ov-fig-v' }, v === null || v === undefined ? '–' : [String(v), h('span', { class: 'small muted' }, ' of 5')]));
   const when = c.submittedAt ? `${fmtWeekday(londonParts(c.submittedAt).day)} ${fmtTime(c.submittedAt)}` : '';
-  fill(box, sectionHead('Latest check-in', h('span', { class: 'small muted' }, `Week of ${fmtShort(w.week || c.week)}`)),
+  fill(box, sectionHead('Last check-in', h('span', { class: 'muted' }, `Week of ${fmtShort(w.week || c.week)}`)),
     card({ class: 'ov-checkin' },
-      h('div', { class: 'small muted' }, [`Checked in ${when}`, c.reviewedAt ? 'letter written' : null].filter(Boolean).join(' · ')),
       h('div', { class: 'ov-figs' }, score('Energy', c.energy), score('Sleep', c.sleep), score('Stress', c.stress)),
-      c.pain?.length ? h('div', { class: 'row gap4 tone-urgent ov-pain' }, icon('pain', 18), h('span', null, `Sore: ${c.pain.join(', ')}`)) : null,
+      c.pain?.length ? h('div', { class: 'row gap4 tone-urgent ov-pain' }, icon('pain', 20), h('span', null, `Sore: ${c.pain.join(', ')}`)) : null,
       c.win ? h('div', { class: 'ov-quote' }, h('div', { class: 'small muted' }, 'Win'), h('div', null, c.win)) : null,
       c.struggle ? h('div', { class: 'ov-quote' }, h('div', { class: 'small muted' }, 'Struggle'), h('div', null, c.struggle)) : null,
       c.note ? h('div', { class: 'ov-quote' }, h('div', { class: 'small muted' }, 'Note'), h('div', null, c.note)) : null,
       c.photoIds?.length ? h('div', { class: 'ov-photos' }, c.photoIds.map(id => mediaImage(`/api/media/${enc(id)}`, 'Check-in photo', { loading: 'lazy' }))) : null,
       w.feel?.length ? h('div', { class: 'ov-feel' }, h('div', { class: 'small muted' }, 'Sessions'),
-        w.feel.map(f => h('div', { class: 'spread small' }, h('span', null, `${weekdayOf(f.date)} · ${f.title}`), h('span', { class: 'muted' }, f.word ?? '–')))) : null,
-      w.sessionsPlanned ? h('div', { class: 'small muted' }, `${w.sessionsDone} of ${w.sessionsPlanned} sessions · habits ${w.habits ? `${w.habits.done} of ${w.habits.days} days` : '–'}${w.avgSteps ? ` · ${fmtN(w.avgSteps, 0)} steps a day` : ''}`) : null),
+        w.feel.map(f => h('div', { class: 'spread' }, h('span', null, `${weekdayOf(f.date)}, ${f.title}`), h('span', { class: 'muted' }, f.word ?? '–')))) : null,
+      h('p', { class: 'ov-note' }, [`Checked in ${when}`, c.reviewedAt ? 'letter written' : null,
+        w.sessionsPlanned ? `${w.sessionsDone} of ${w.sessionsPlanned} sessions` : null, w.sessionsPlanned && w.habits ? `habits on ${w.habits.done} of ${w.habits.days} days` : null,
+        w.sessionsPlanned && w.avgSteps ? `${fmtN(w.avgSteps, 0)} steps a day` : null].filter(Boolean).join(', '))),
     letterBtn);
 }
 
@@ -511,17 +532,16 @@ function checkinSection(box, ctx, detail, writeLetter) {
 function nextSection(detail) {
   const b = detail.nextBooking, w = detail.nextWorkout;
   if (!b && !w) return null;
-  const row = (glyph, title, when) => h('div', { class: 'ov-next-row' }, h('span', { class: 'muted' }, icon(glyph, 20)),
-    h('div', { class: 'grow' }, h('div', null, title), h('div', { class: 'small muted' }, when)));
+  const row = (when, what) => h('div', { class: 'ov-next-row' }, h('div', { class: 'ov-next-when' }, when), h('div', { class: 'muted' }, what));
+  const day = d => (d === todayLondon() ? 'Today' : d === addDays(todayLondon(), 1) ? 'Tomorrow' : `${weekdayOf(d)} ${fmtShort(d)}`);
   return h('section', { class: 'ov-sec' }, sectionHead('Next'),
-    card({ class: 'next flush' },
-      w ? row('workout', w.title, [`${weekdayOf(w.date)} ${fmtShort(w.date)}`, w.startsAt, w.location].filter(Boolean).join(' · ')) : null,
-      b ? row(b.kind === 'video' ? 'video' : b.kind === 'group' ? 'group' : 'oneToOne', b.title || (b.kind === 'video' ? 'Video call' : '1:1'),
-        [`${weekdayOf(londonParts(b.start).day)} ${fmtShort(londonParts(b.start).day)}`, fmtTime(b.start), b.location].filter(Boolean).join(' · ')) : null));
+    card({ class: 'flush' },
+      b ? row(`${day(londonParts(b.start).day)}, ${fmtTime(b.start)}`, [b.title || (b.typeName && b.typeName !== '1:1' ? b.typeName : '1:1 session'), b.location].filter(Boolean).join(', ')) : null,
+      w ? row([day(w.date), w.startsAt].filter(Boolean).join(', '), [w.title, w.location].filter(Boolean).join(', ')) : null));
 }
 
 async function healthSection(box, ctx) {
-  fill(box, sectionHead('Health'), loading());
+  fill(box, sectionHead('Health'), skeleton('lines', { rows: 3 }));
   try {
     const w = await api('GET', `/api/health/week?${q({ clientId: ctx.id })}`);
     if (!ctx.view.fresh()) return;
@@ -530,26 +550,20 @@ async function healthSection(box, ctx) {
     const line = (label, key, fmt) => h('div', { class: 'ov-health-row' },
       h('div', { class: 'grow' }, h('div', { class: 'small muted' }, label), h('div', { class: 't-num' }, latest(key) === null ? '–' : fmt(latest(key)))),
       h('span', { class: 'tone-data' }, sparkline(days.map(d => d[key]), { label: `${label}, last 7 days` })));
-    fill(box, sectionHead('Health', h('span', { class: 'small muted' }, 'Last 7 days')),
-      card({ class: 'flush' }, line('Steps', 'steps', v => fmtN(v, 0)), line('Sleep', 'sleepMinutes', fmtHM), line('Resting HR', 'restingHr', v => `${fmtN(v, 0)} bpm`)));
+    fill(box, sectionHead('Health', h('span', { class: 'muted' }, 'Last 7 days')),
+      card({ class: 'flush' }, line('Steps', 'steps', v => fmtN(v, 0)), line('Sleep', 'sleepMinutes', fmtHM), line('Resting heart rate', 'restingHr', v => `${fmtN(v, 0)} bpm`)));
   } catch (err) {
-    if (ctx.view.fresh()) fill(box, sectionHead('Health'), errorLine(err));
+    if (ctx.view.fresh()) fill(box, sectionHead('Health'), failed(err, () => ctx.reloadDetail()));
   }
 }
 
 /** The simple desk's shortcuts: the few things a coach does here that the tabs don't. */
 function doSection(ctx, features, writeLetter) {
-  return h('section', { class: 'ov-sec' }, sectionHead('Do'), h('div', { class: 'row wrap' },
-    has(features, 'programme') ? button('Assign a programme', () => ctx.assignProgram(), { small: true }) : null,
-    button('Send a form', () => ctx.sendForm(), { small: true }),
-    has(features, 'checkin') ? button('Write a letter', () => writeLetter({}), { small: true }) : null));
+  return h('section', { class: 'ov-sec' }, sectionHead('Give them something'), h('div', { class: 'ov-do' },
+    has(features, 'programme') ? button('Give a programme', () => ctx.assignProgram()) : null,
+    button('A form to fill in', () => ctx.sendForm()),
+    has(features, 'checkin') ? button('A letter', () => writeLetter({})) : null));
 }
-/** Pinned notes, only when there are any: what the coach must not forget comes first. */
-async function pinnedNotes(top, ctx) {
-  const pinned = await api('GET', `/api/coach/clients/${enc(ctx.id)}/notes`).then(r => r.notes.filter(n => n.pinned).slice(0, 2)).catch(() => []);
-  if (pinned.length && ctx.view.fresh()) top.append(tile({ id: 'notes', eyebrow: 'Remember', icon: 'sticky_note_2', size: 'full', body: h('div', { class: 'ov-pins' }, pinned.map(n => h('blockquote', { class: 'ov-pin' }, n.body))) }));
-}
-
 function rowsSection(ctx, detail, features, writeLetter) {
   const base = `/clients/${enc(ctx.id)}`;
   const row = (glyph, title, detailText, attrs) => {
@@ -558,17 +572,17 @@ function rowsSection(ctx, detail, features, writeLetter) {
   };
   const since = detail.client.since;
   const day = since ? daysBetween(since, todayLondon()) + 1 : null;
-  return h('section', { class: 'ov-sec' }, sectionHead('Studio'),
+  return h('section', { class: 'ov-sec' }, sectionHead('More'),
     day !== null && day <= 7 ? h('p', { class: 'small muted' }, `Week 1 onboarding · day ${day} of 7`) : null,
     card({ class: 'flush' },
       has(features, 'programme') ? row('week', 'Plan', 'This week, write and publish', { href: `${base}/plan` }) : null,
-      has(features, 'programme') ? row('programs', 'Assign programme', 'Lay one down from a start date', { onclick: () => ctx.assignProgram() }) : null,
+      has(features, 'programme') ? row('programs', 'Give a programme', 'Lay one down from a start date', { onclick: () => ctx.assignProgram() }) : null,
       has(features, 'sessions') ? row('oneToOne', 'Sessions', 'Booked and past', { href: `${base}/sessions` }) : null,
       has(features, 'checkin') ? row('letter', 'Letters', 'Weekly and milestone', { href: `${base}/letters` }) : null,
       has(features, 'checkin') ? null : row('reply', 'Message', null, { href: `/messages/${enc(ctx.id)}` }),
       row('form', 'Send a form', null, { onclick: () => ctx.sendForm() }),
-      row('checklist', 'Read answers', 'Forms and autoflows', { href: `${base}/forms` }),
-      row('record', 'Progress', 'Weight, records and photos', { href: `${base}/progress` })));
+      row('checklist', 'Read answers', 'Forms and automatic steps', { href: `${base}/forms` }),
+      row('record', 'Progress', 'Weight, best lifts and photos', { href: `${base}/progress` })));
 }
 
 const GOAL_WORD = { strength: 'Get stronger', muscle: 'Build muscle', fatloss: 'Lose fat', fitness: 'Get fitter', performance: 'Perform in my sport', mobility: 'Move better', health: 'Feel healthier' };
@@ -576,12 +590,11 @@ const EXPERIENCE = { new: 'New to training', some: 'Some experience', experience
 const TIME = { morning: 'mornings', midday: 'middays', evening: 'evenings', varies: 'times vary' };
 
 function aboutSection(profile, first) {
-  if (!profile) return h('section', { class: 'ov-sec' }, sectionHead('About'), h('p', { class: 'small muted' }, `${first} hasn’t answered the first-run questions yet.`));
+  if (!profile) return h('section', { class: 'ov-sec' }, sectionHead(`About ${first}`), h('p', { class: 'muted m0' }, `${first} hasn’t answered the first questions yet.`));
   const week = [profile.daysPerWeek ? `${profile.daysPerWeek} day${profile.daysPerWeek === 1 ? '' : 's'} a week` : null, TIME[profile.preferredTime] ?? null].filter(Boolean).join(', ');
-  return h('section', { class: 'ov-sec' }, sectionHead('About'),
-    card(null,
-      profile.goals?.length ? h('div', null, profile.goals.map(g => GOAL_WORD[g] ?? g).join(' · ')) : null,
-      h('div', { class: 'small muted' }, [EXPERIENCE[profile.experience], week].filter(Boolean).join(' · ') || 'No answers about training yet'),
-      profile.injuries ? h('div', { class: 'small mt-s' }, h('span', { class: 'muted' }, 'To know: '), profile.injuries) : null));
+  return h('section', { class: 'ov-sec' }, sectionHead(`About ${first}`), h('div', { class: 'ov-about' },
+    profile.goals?.length ? h('div', { class: 'big' }, profile.goals.map((g, i) => { const w = GOAL_WORD[g] ?? g; return i ? w.toLowerCase() : w; }).join(', ')) : null,
+    h('div', { class: 'muted' }, [EXPERIENCE[profile.experience], week].filter(Boolean).join(', ') || 'No answers about training yet.'),
+    profile.injuries ? h('div', null, h('span', { class: 'muted' }, 'To know: '), profile.injuries) : null));
 }
 

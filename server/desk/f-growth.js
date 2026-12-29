@@ -13,9 +13,10 @@
  * Leads are reached by copy and mailto: only (D14): nothing here sends e-mail.
  */
 import {
-  addDays, api, avatar, busy, button, capabilities, clients, confirmBox, errorLine, field, fill, firstName, fmtDay, fmtMoney, fmtRelative, fmtShort,
-  go, h, icon, isSimple, link, live, londonParts, registerCommand, registerNav, registerPanel, registerQuickCreate, registerSettingsSection, registerWidget,
-  route, sheet, state, toast, todayLondon, daysBetween,
+  addDays, api, avatar, busy, button, capabilities, clients, confirmBox, daysBetween, errorLine, failed, fault,
+  field, fill, firstName, fmtDay, fmtMoney, fmtRelative, fmtShort, go, h, icon, isSimple, link, live, londonParts,
+  plans, registerCommand, registerNav, registerPanel, registerQuickCreate, registerSettingsSection, registerWidget, route,
+  sheet, state, toast, todayLondon, wrong,
 } from './core.js';
 import { countUp, emptyHero, inlineEdit, kanban, menu, moneyInput, openPanel, pageHead, segmentedNav, skeleton, tile, timeline } from './ui.js';
 import { funnel } from './charts.js';
@@ -44,6 +45,7 @@ const LOST_REASONS = [['price', 'Price'], ['timing', 'Timing'], ['location', 'Lo
 const ANSWERS = {
   experience: { new: 'New to training', some: 'Some experience', regular: 'Trains regularly', athlete: 'Competitive athlete' },
   times: { early: 'Early mornings', daytime: 'Daytime', evening: 'Evenings', weekend: 'Weekends' },
+  // Budgets come in words now; these are the ones saved before.
   budget: { under80: 'Up to £80 a month', '80to150': '£80 to £150 a month', over150: '£150 or more a month', unsure: 'Not sure yet' },
 };
 const ACTIVITY_ICON = { note: 'sticky_note_2', call: 'forum', email: 'mail', message: 'chat_bubble', stage: 'east', created: 'add', converted: 'how_to_reg' };
@@ -118,7 +120,7 @@ route('/pipeline/:id?', async (el, params, view) => {
   if (params.id) { go(`/pipeline?panel=lead:${enc(params.id)}`, { replace: true }); return; }
   const sub = h('p', { class: 'ui-head-sub' }, ' ');
   const head = pageHead({
-    eyebrow: 'Clients · Growth', title: 'Pipeline',
+    eyebrow: 'Clients', title: 'Pipeline',
     actions: [
       link('/account/enquiry-form', { class: 'btn' }, icon('description', 18), 'Enquiry form'),
       h('button', { type: 'button', class: 'btn primary', onclick: () => addLeadSheet() }, icon('add', 18), 'Add lead'),
@@ -154,7 +156,7 @@ route('/pipeline/:id?', async (el, params, view) => {
       board = kanban({
         label: 'Leads by stage', columns, items: shown(), columnOf: l => l.stage, itemKey: l => l.id,
         render: leadCard, onOpen: l => openLead(l.id),
-        sum: list => { const w = list.reduce((n, l) => n + (l.weightedPence || 0), 0); return w ? `${money(w)} wtd` : ''; },
+        sum: list => { const w = list.reduce((n, l) => n + (l.weightedPence || 0), 0); return w ? `${money(w)} likely` : ''; },
         onMove: async (l, to, index) => {
           const body = { stage: to, position: index };
           if (to === 'lost' && l.stage !== 'lost') {
@@ -197,7 +199,7 @@ route('/pipeline/:id?', async (el, params, view) => {
         h('ul', { class: 'ld-legend' }, OPEN.map(s => h('li', null, h('span', { class: `ld-key ld-st-${s}` }), stageOf(s).label, h('b', { class: 't-num' }, String(open.filter(l => l.stage === s).length))))),
         h('div', { class: 'ld-stats' },
           h('div', null, h('b', { class: 't-num' }, String(won.length)), h('span', null, 'won in 90 days')),
-          h('div', null, h('b', { class: 't-num' }, rate === null ? '—' : `${rate}%`), h('span', null, 'win rate')),
+          h('div', null, h('b', { class: 't-num' }, rate === null ? '–' : `${rate}%`), h('span', null, 'win rate')),
           h('div', null, h('b', { class: 't-num' }, String(recent.length)), h('span', null, 'new leads'))),
       ],
     });
@@ -231,7 +233,7 @@ route('/pipeline/:id?', async (el, params, view) => {
         return;
       }
       drawBoard();
-    } catch (err) { if (view.fresh() && !quiet) fill(boardBox, errorLine(err)); }
+    } catch (err) { if (view.fresh() && !quiet) fill(boardBox, failed(err, () => load())); }
   };
   await load();
   let timer = null;
@@ -323,6 +325,7 @@ const fact = (k, v) => [h('dt', null, k), h('dd', null, v)];
 function answersBlock(lead) {
   const a = lead.answers || {};
   const rows = [
+    a.interest ? ['Interested in', a.interest] : null,
     a.experience ? ['Training so far', ANSWERS.experience[a.experience] ?? a.experience] : null,
     a.times?.length ? ['Prefers', a.times.map(t => ANSWERS.times[t] ?? t).join(', ')] : null,
     a.budget ? ['Budget', ANSWERS.budget[a.budget] ?? a.budget] : null,
@@ -375,7 +378,7 @@ function lostSheet(lead) {
         },
       }, label))),
       field('Note', note));
-    return h('div', { class: 'row end' }, button('Cancel', () => close(null)), ok);
+    return h('div', { class: 'row end' }, button('Cancel', () => close.leave()), ok);
   });
 }
 
@@ -394,7 +397,7 @@ export function addLeadSheet() {
       h('div', { class: 'ld-two' }, field('Source', source), field('Monthly value', value, 'What they would likely pay a month')), field('Where from', detail), field('Note', note), status);
     const save = button('Add lead', async e => {
       const pence = value.pence();
-      if (Number.isNaN(pence)) { fill(status, errorLine('Type the value in pounds, like 120')); return; }
+      if (Number.isNaN(pence)) { fault(status, 'Type the value in pounds, like 120', value); return; }
       await busy(e.currentTarget, status, async () => {
         const { lead } = await api('POST', '/api/leads', { name: name.value, email: email.value.trim() || undefined, phone: phone.value.trim() || undefined, source: source.value, sourceDetail: detail.value.trim(), valuePence: pence ?? 0, note: note.value.trim() || undefined });
         changed();
@@ -402,7 +405,7 @@ export function addLeadSheet() {
         toast(`${firstName(lead.name)} added to Enquiry`, { action: { label: 'Open', run: () => { if (!location.hash.startsWith('#/pipeline')) go('/pipeline'); setTimeout(() => openLead(lead.id), 50); } } });
       });
     }, { kind: 'primary' });
-    return h('div', { class: 'row end' }, button('Cancel', () => close()), save);
+    return h('div', { class: 'row end' }, button('Cancel', () => close.leave()), save);
   });
 }
 
@@ -418,14 +421,14 @@ function planSheet(lead, kind) {
     const status = h('div');
     body.append(h('div', { class: 'ld-two' }, field('Day', day), field('Start', time)), field('Length', length), field('Calendar title', title, 'Holds are yours alone: clients just see the time as taken.'), status);
     const go2 = button(kind === 'consult' ? 'Hold the consult' : 'Hold the trial', async e => {
-      if (!day.value || !time.value) { fill(status, errorLine('Pick a day and a start time.')); return; }
+      if (!day.value || !time.value) { fault(status, 'Pick a day and a start time.', day.value ? time : day); return; }
       await busy(e.currentTarget, status, async () => {
         const start = londonIso(day.value, time.value);
         const end = new Date(Date.parse(start) + mins * 60_000).toISOString();
         let held = false;
         if ((await capabilities()).features.includes('calsync')) {
           try { await api('POST', '/api/calendar/holds', { leadId: lead.id, kind, start, end, title: title.value.trim() || (kind === 'consult' ? 'Consult' : 'Trial') }); held = true; } catch (err) {
-            if (err.status === 409) throw new Error('That time overlaps a booking. Pick another.');
+            if (err.status === 409) throw wrong('That time overlaps a booking. Pick another.', time);
             if (err.status !== 404) throw err;
           }
         }
@@ -440,7 +443,7 @@ function planSheet(lead, kind) {
         toast(held ? `Held on your calendar for ${fmtDay(day.value)}` : `Next action set for ${fmtDay(day.value)}`);
       });
     }, { kind: 'primary' });
-    return h('div', { class: 'row end' }, button('Cancel', () => close(false)), go2);
+    return h('div', { class: 'row end' }, button('Cancel', () => close.leave()), go2);
   });
 }
 
@@ -464,9 +467,10 @@ function convertSheet(lead) {
       }) }, avatar(c.name, 32), h('span', { class: 'grow' }, h('b', null, c.name), h('span', { class: 'small muted' }, c.email ?? '')), icon('chevron_right', 18)))
         : h('p', { class: 'muted' }, 'No client matches.'));
     };
-    clients().then(c => { all = c; draw(); }).catch(err => fill(list, errorLine(err)));
+    const load = () => clients().then(c => { all = c; draw(); }).catch(err => fill(list, failed(err, load)));
+    load();
     q.addEventListener('input', draw);
-    return h('div', { class: 'row end' }, button('Cancel', () => close(false)));
+    return h('div', { class: 'row end' }, button('Cancel', () => close.leave()));
   });
 }
 
@@ -492,8 +496,8 @@ async function offerTrialBooking(lead, client) {
 export function followUpSheet(leadId) {
   return sheet('Follow up', (body, close) => {
     body.append(skeleton('card', { rows: 4 }));
-    const foot = h('div', { class: 'row end' }, button('Close', () => close(false)));
-    api('GET', `/api/leads/${enc(leadId)}/followups`).then(({ lead, options, suggestedId }) => {
+    const foot = h('div', { class: 'row end' }, button('Close', () => close.leave()));
+    const load = () => api('GET', `/api/leads/${enc(leadId)}/followups`).then(({ lead, options, suggestedId }) => {
       if (!options.length) { fill(body, emptyHero({ icon: 'description', title: 'No templates', line: 'Add follow-up templates in Marketing › Follow-ups.', action: { label: 'Open Follow-ups', onclick: () => { close(false); go('/marketing/followups'); } } })); return; }
       let pick = options.find(o => o.template.id === suggestedId) ?? options[0];
       const subject = h('input', { type: 'text', 'aria-label': 'Subject' });
@@ -525,11 +529,12 @@ export function followUpSheet(leadId) {
         h('div', { class: 'ld-fu-to' }, avatar(lead.name, 36), h('div', { class: 'grow' }, h('b', null, lead.name), h('div', { class: 'small muted' }, lead.email || 'No e-mail: copy it into a DM or text')), stagePill(lead.stage)),
         picker, field('Subject', subject), field('Message', text), status,
         h('p', { class: 'tiny faint' }, 'Nothing is sent from here. Copy it into WhatsApp, Instagram or a text, or open it in your mail app. Either way it is logged on the lead.'));
-      foot.replaceChildren(button('Cancel', () => close(false)),
+      foot.replaceChildren(button('Cancel', () => close.leave()),
         h('button', { type: 'button', class: 'btn', onclick: async () => { if (await copyText(`${text.value}`, 'Message copied')) log('copy'); } }, icon('content_copy', 18), 'Copy'),
         mail);
       sync();
-    }).catch(err => fill(body, errorLine(err)));
+    }).catch(err => fill(body, failed(err, load)));
+    load();
     return foot;
   }, { wide: true });
 }
@@ -561,37 +566,37 @@ registerWidget({
 registerSettingsSection({
   id: 'enquiry-form', label: 'Enquiry form', icon: 'description', order: 40,
   render: async box => {
-    const { form, url } = await api('GET', '/api/leads/form');
-    const slug = h('input', { type: 'text', value: form.slug, maxlength: '40', pattern: '[a-z0-9-]{3,40}', 'aria-label': 'Page address', spellcheck: 'false', autocomplete: 'off' });
+    const [{ form, url }, sold, packs] = await Promise.all([api('GET', '/api/leads/form'), plans().catch(() => null), api('GET', '/api/billing/packages').catch(() => null)]);
+    const names = [...(sold?.plans ?? []).filter(p => p.id !== 'none' && p.listed !== false), ...(packs?.packages ?? []).filter(p => p.active && p.listed)].map(p => p.name);
+    const slug = h('input', { type: 'text', value: form.slug, maxlength: '40', pattern: '[a-z0-9\\-]{3,40}', 'aria-label': 'Page address', spellcheck: 'false', autocomplete: 'off' });
     const title = h('input', { type: 'text', value: form.title, maxlength: '80' });
     const intro = h('textarea', { rows: '4', maxlength: '600' }, form.intro);
     const picked = new Set(form.fields);
-    const FIELDS = [['goal', 'Their goal', 'What would you like to achieve?'], ['experience', 'Training so far', 'New, some, regular or competitive'], ['times', 'Preferred times', 'Mornings, daytime, evenings, weekends'], ['budget', 'Budget', 'Also sets the lead’s expected value']];
+    const FIELDS = [['goal', 'Their goal', 'What would you like to achieve?'], ['experience', 'Training so far', 'New, some, regular or competitive'], ['times', 'Preferred times', 'Mornings, daytime, evenings, weekends'], ['budget', 'Budget', 'Up to three choices, drawn from your own monthly prices. It also sets the lead’s expected value']];
     let active = form.active;
     const activeSeg = segmentedNav([[true, 'Open'], [false, 'Closed']], active, v => { active = v; }, { label: 'Form open' });
     const status = h('div');
     const linkBox = h('div');
-    const drawLink = u => fill(linkBox, u ? h('div', { class: 'ld-link-card' },
-      h('div', { class: 'ld-p-k' }, 'Your public page'),
+    const drawLink = u => fill(linkBox, h('section', { class: 'slab' }, h('h2', null, 'Your public page'), u ? [
       h('div', { class: 'ld-link-row' }, h('code', { class: 'ld-url' }, u),
-        h('button', { type: 'button', class: 'btn small', onclick: () => copyText(u, 'Link copied') }, icon('content_copy', 16), 'Copy'),
-        h('a', { class: 'btn small', href: u, target: '_blank', rel: 'noopener noreferrer' }, icon('open_in_new', 16), 'Open')),
+        h('button', { type: 'button', class: 'btn', onclick: () => copyText(u, 'Link copied') }, icon('content_copy', 18), 'Copy'),
+        h('a', { class: 'btn', href: u, target: '_blank', rel: 'noopener noreferrer' }, icon('open_in_new', 18), 'Open')),
       h('ul', { class: 'ld-link-notes' },
-        h('li', null, 'Referral codes are supported: ', h('code', null, '?ref=SAM-K7QP'), ' credits the client who sent them.'),
-        h('li', null, 'Public offers add ', h('code', null, '?campaign=…'), ': find each link in Marketing › Offers.'),
-        h('li', null, 'No script, a strict security policy, a spam trap and a limit of five enquiries an hour per connection.')))
-      : h('p', { class: 'muted' }, 'Save the form to get your public link.'));
+        h('li', null, 'Add ', h('code', null, '?ref=SAM-K7QP'), ' and the client who sent them gets the credit.'),
+        h('li', null, 'Public offers add ', h('code', null, '?campaign=…'), '. Each link is in Marketing, Offers.'),
+        h('li', null, 'Five enquiries an hour from one connection, with a spam trap.'))]
+      : h('p', { class: 'muted' }, 'Save the form to get your public link.')));
     drawLink(url);
     box.append(
-      h('h2', { class: 'set-h' }, 'Enquiry form'),
-      h('p', { class: 'muted' }, 'A public page where anyone can ask about coaching. Every enquiry lands in your Pipeline and pings the bell.'),
-      h('div', { class: 'card ld-form-card' },
+      h('p', null, 'A public page where anyone can ask about coaching. Every enquiry lands in your Pipeline and rings the bell.'),
+      h('section', { class: 'slab' },
         field('Page address', h('div', { class: 'ld-slug' }, h('span', { class: 'faint' }, '/enquire/'), slug), 'Lower-case letters, numbers and dashes.'),
         field('Title', title), field('Introduction', intro),
         h('fieldset', { class: 'ld-fields' }, h('legend', null, 'Questions to ask'),
-          FIELDS.map(([id, label, hint]) => h('label', { class: 'ld-field-opt' }, h('input', { type: 'checkbox', checked: picked.has(id), onchange: e => { if (e.target.checked) picked.add(id); else picked.delete(id); } }),
-            h('span', null, h('b', null, label), h('span', { class: 'small muted' }, hint))))),
-        h('p', { class: 'small muted' }, 'Name, e-mail, phone (optional) and the consent box are always on the form: “JK may contact me about coaching. My details are kept for up to 12 months if I don’t become a client.”'),
+          FIELDS.map(([id, label, hint]) => h('label', { class: 'bl-check' }, h('input', { type: 'checkbox', checked: picked.has(id), onchange: e => { if (e.target.checked) picked.add(id); else picked.delete(id); } }),
+            h('span', null, label, h('span', { class: 'bl-check-d muted' }, hint))))),
+        h('p', { class: 'muted' }, names.length ? `They can also say what they are interested in, from what you have on sale now: ${names.join(', ')}. ` : 'Nothing is on sale now, so they are not asked what they are interested in. ', 'This follows ', link('/business/plans', {}, 'Plans & prices'), ' by itself.'),
+        h('p', { class: 'muted' }, 'Name, e-mail, phone (optional) and the consent box are always on the form: “JK may contact me about coaching. My details are kept for up to 12 months if I don’t become a client.”'),
         field('Status', activeSeg),
         status,
         h('div', { class: 'row end' }, h('button', { type: 'button', class: 'btn primary', onclick: e => busy(e.currentTarget, status, async () => {

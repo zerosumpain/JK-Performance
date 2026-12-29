@@ -6,11 +6,12 @@
  * cap and quiet hours), the "Message" bulk action and + New broadcast.
  */
 import {
-  api, busy, clients as loadClients, confirmBox, fill, fmtDay, go, h, icon, londonParts, prefs, registerBulkAction, registerCommand, registerComposerTool,
-  registerNav, registerQuickCreate, registerSettingsSection, registerWidget, route, setCrumbs, toast, todayLondon,
+  api, avatar, busy, clients as loadClients, confirmBox, fill, firstName, fmtDay, go, h, icon, londonParts, prefs,
+  registerBulkAction, registerCommand, registerComposerTool, registerNav, registerQuickCreate,
+  registerSettingsSection, registerWidget, route, setCrumbs, switchRow, toast, todayLondon, wrong,
 } from './core.js';
 import { composer } from './composer.js';
-import { avatarStack, countUp, dataTable, emptyHero, pageHead, popover, progressBar, segmentedNav, skeleton, tagPicker, wizard } from './ui.js';
+import { avatarStack, countUp, dataTable, emptyHero, factRow, pageHead, popover, progressBar, segmentedNav, skeleton, tagPicker, wizard } from './ui.js';
 
 const enc = encodeURIComponent;
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -117,12 +118,12 @@ function editScheduled(item, done) {
     const picker = pickTime(item.sendAt);
     const status = h('div');
     body.append(h('div', { class: 'field' }, h('label', null, 'Message'), ta), h('div', { class: 'field' }, h('label', null, 'Send at'), picker.el), status);
-    return h('div', { class: 'ob-foot' }, h('span', { class: 'grow' }), h('button', { type: 'button', class: 'btn', onclick: () => close() }, 'Cancel'),
+    return h('div', { class: 'ob-foot' }, h('span', { class: 'grow' }), h('button', { type: 'button', class: 'btn', onclick: () => close.leave() }, 'Cancel'),
       h('button', { type: 'button', class: 'btn primary', onclick: e => busy(e.currentTarget, status, async () => {
         await api('PATCH', `/api/scheduled-messages/${enc(item.id)}`, { text: ta.value, sendAt: picker.value() });
         close(); toast('Scheduled message updated'); done();
       }) }, 'Save'));
-  }));
+  }, { guard: true }));
 }
 
 async function drawTray(tray, clientId) {
@@ -165,7 +166,7 @@ registerWidget({
     const s = await api('GET', '/api/outreach/summary');
     const rows = [
       ...s.broadcasts.map(b => ({ at: b.sendAt, title: b.name, detail: `Broadcast · ${plural(b.recipients, 'person', 'people')}`, path: `/broadcasts/${b.id}`, glyph: 'campaign' })),
-      ...s.upcoming.map(u => ({ at: u.sendAt, title: u.client?.name ?? 'Client', detail: u.text, path: `/messages/${u.clientId}`, glyph: 'schedule_send' })),
+      ...s.upcoming.map(u => ({ at: u.sendAt, title: u.client?.name ?? 'Client', detail: u.text.replaceAll('{first}', firstName(u.client?.name)).replaceAll('{name}', u.client?.name ?? ''), path: `/messages/${u.clientId}`, glyph: 'schedule_send' })),
     ].sort((a, b) => a.at.localeCompare(b.at)).slice(0, 5);
     if (!rows.length) { fill(body, h('p', { class: 'small muted' }, 'Nothing queued. Use the clock in any composer to send later.')); return; }
     fill(body, h('ul', { class: 'ob-widget' }, rows.map(r => h('li', null, h('a', { href: `#${r.path}`, class: 'ob-widget-row' },
@@ -186,32 +187,29 @@ registerSettingsSection({
     const status = h('div');
     const capN = h('b', { class: 'ob-cap-n t-num' }, String(cap));
     const step = d => { cap = Math.max(0, Math.min(10, cap + d)); capN.textContent = String(cap); };
-    const on = h('input', { type: 'checkbox', role: 'switch', checked: !!quiet, onchange: e => { start.disabled = end.disabled = !e.target.checked; } });
+    let quietOn = !!quiet;
     const start = h('input', { type: 'time', value: quiet?.start ?? '21:00', step: '900', disabled: !quiet, 'aria-label': 'Quiet from' });
     const end = h('input', { type: 'time', value: quiet?.end ?? '07:30', step: '900', disabled: !quiet, 'aria-label': 'Quiet until' });
     fill(box,
-      h('p', { class: 'muted' }, 'Rules for every message the desk sends on its own: automations, sequences, campaign nudges and broadcasts. What you type yourself is never held.'),
-      h('section', { class: 'ob-set' },
-        h('div', { class: 'ob-set-row' }, h('div', { class: 'grow' }, h('b', null, 'Daily limit per client'), h('div', { class: 'small muted' }, 'Automated and broadcast messages a client can get in one day. Extra ones wait for the next morning.')),
-          h('div', { class: 'ob-stepper' }, h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Fewer', onclick: () => step(-1) }, '−'), capN, h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'More', onclick: () => step(1) }, icon('add', 16)))),
-        h('div', { class: 'ob-set-row' }, h('div', { class: 'grow' }, h('b', null, 'Quiet hours'), h('div', { class: 'small muted' }, 'London time. Automated messages that fall inside wait until it ends.')),
-          h('label', { class: 'au-switch' }, on)),
-        h('div', { class: 'ob-quiet' }, h('span', { class: 'small muted' }, 'From'), start, h('span', { class: 'small muted' }, 'until'), end)),
-      h('section', { class: 'ob-govern' },
-        h('h3', null, 'Who follows which rule'),
-        h('ul', null,
-          [['edit', 'Messages you type', 'Sent straight away, always.'], ['schedule_send', 'Scheduled one-offs', 'Sent at exactly the time you picked.'],
-            ['bolt', 'Automations, sequences, nudges', 'Daily limit and quiet hours; skipped if a client’s outreach is paused.'],
-            ['campaign', 'Broadcasts', 'As above, and never to clients who opted out of broadcasts.']].map(([g, t, d]) => h('li', null, icon(g, 16), h('div', null, h('b', null, t), h('div', { class: 'small muted' }, d)))))),
-      h('div', { class: 'ob-set-stats small muted' }, `${plural(s.held, 'message')} waiting now · ${plural(s.atCap, 'client')} at today’s limit · ${plural(s.scheduled, 'one-off')} scheduled`),
-      status,
-      h('div', { class: 'row end' }, h('button', { type: 'button', class: 'btn primary', onclick: e => busy(e.currentTarget, status, async () => {
-        if (on.checked && start.value === end.value) throw new Error('Quiet hours need different start and end times');
-        await prefs.set('outreach.dailyCap', cap);
-        await prefs.set('outreach.quietHours', on.checked ? { start: start.value, end: end.value } : null);
-        quiet = on.checked ? { start: start.value, end: end.value } : null;
-        toast('Outreach rules saved');
-      }) }, 'Save')));
+      h('p', null, 'Rules for every message the desk sends on its own: automations, sequences, campaign nudges and broadcasts. What you type yourself is never held.'),
+      h('section', { class: 'slab' },
+        h('div', { class: 'ob-set-row' }, h('div', { class: 'grow' }, h('div', { class: 'ui-name' }, 'Daily limit for each client'), h('p', { class: 'muted' }, 'Automated and broadcast messages one client can get in a day. Extra ones wait for the next morning.')),
+          h('div', { class: 'ob-stepper' }, h('button', { type: 'button', class: 'btn', 'aria-label': 'Fewer', onclick: () => step(-1) }, '−'), capN, h('button', { type: 'button', class: 'btn', 'aria-label': 'More', onclick: () => step(1) }, icon('add', 18)))),
+        switchRow('Quiet hours', quietOn, v => { quietOn = v; start.disabled = end.disabled = !v; }, { detail: 'London time. Automated messages that fall inside wait until it ends.' }),
+        h('div', { class: 'ob-quiet' }, h('span', { class: 'muted' }, 'From'), start, h('span', { class: 'muted' }, 'until'), end),
+        status,
+        h('div', { class: 'row end' }, h('button', { type: 'button', class: 'btn primary', onclick: e => busy(e.currentTarget, status, async () => {
+          if (quietOn && start.value === end.value) throw wrong('Quiet hours need different start and end times', start);
+          await prefs.set('outreach.dailyCap', cap);
+          await prefs.set('outreach.quietHours', quietOn ? { start: start.value, end: end.value } : null);
+          toast('Outreach rules saved');
+        }) }, 'Save'))),
+      h('section', { class: 'slab' }, h('h2', null, 'Right now'),
+        factRow([{ label: 'Waiting to go', value: String(s.held) }, { label: 'Clients at today’s limit', value: String(s.atCap) }, { label: 'One-offs scheduled', value: String(s.scheduled) }])),
+      h('section', { class: 'slab ob-govern' }, h('h2', null, 'Who follows which rule'),
+        h('dl', null, [['Messages you type', 'Sent straight away, always.'], ['Scheduled one-offs', 'Sent at exactly the time you picked.'],
+          ['Automations, sequences, nudges', 'Daily limit and quiet hours. Skipped if a client’s outreach is paused.'],
+          ['Broadcasts', 'As above, and never to clients who opted out of broadcasts.']].map(([t, d]) => [h('dt', null, t), h('dd', null, d)]))));
   },
 });
 
@@ -242,7 +240,7 @@ route('/broadcasts', async (el, _p, view) => {
   setCrumbs([{ label: 'Engage' }, { label: 'Broadcasts', path: '/broadcasts' }]);
   const kpis = h('div', { class: 'ob-kpis' }, [1, 2, 3, 4].map(() => h('div', { class: 'ob-kpi' }, skeleton('lines', { rows: 2 }))));
   const listBox = h('div', { class: 'ob-list' }, skeleton('table', { rows: 4 }));
-  fill(el, pageHead({ eyebrow: 'Engage', title: 'Broadcasts', accent: 'personal, at scale', sub: 'One message, written once, arriving in each client’s thread with their name in it.',
+  fill(el, pageHead({ eyebrow: 'Engage', title: 'Broadcasts', sub: 'One message, written once, arriving in each client’s thread with their name in it.',
     actions: [h('a', { href: '#/broadcasts/new', class: 'btn primary' }, icon('add', 18), 'New broadcast')] }), kpis, listBox);
   const { broadcasts } = await api('GET', '/api/broadcasts');
   if (!view.fresh()) return;
@@ -307,10 +305,10 @@ async function report(el, b, view) {
   const table = dataTable({
     label: 'Recipients', rowKey: r => r.client.id, initialSort: { key: 'name', dir: 1 },
     columns: [
-      { key: 'name', label: 'Client', sort: r => r.client.name, render: r => h('a', { href: `#/messages/${enc(r.client.id)}`, class: 'ob-who' }, h('span', { class: 'avatar', style: { width: '28px', height: '28px', fontSize: '11px' } }, r.client.initials), r.client.name) },
-      { key: 'outcome', label: 'Delivery', render: r => h('span', { class: 'small' + (r.delivered ? '' : r.status === 'scheduled' ? ' muted' : ' tone-attention') }, r.delivered ? `Delivered ${whenWords(r.deliveredAt)}` : r.outcome ?? 'Queued') },
-      { key: 'read', label: 'Read', sort: r => r.readAt ?? '', render: r => (r.readAt ? h('span', { class: 'ob-yes' }, icon('done_all', 16), whenWords(r.readAt)) : h('span', { class: 'faint' }, '—')) },
-      { key: 'replied', label: 'Replied', sort: r => r.repliedAt ?? '', render: r => (r.repliedAt ? h('span', { class: 'ob-yes ob-reply' }, icon('reply', 16), whenWords(r.repliedAt)) : h('span', { class: 'faint' }, '—')) },
+      { key: 'name', phone: 'main', label: 'Client', sort: r => r.client.name, render: r => h('a', { href: `#/messages/${enc(r.client.id)}`, class: 'ob-who' }, avatar(r.client.initials, 34), r.client.name) },
+      { key: 'outcome', phone: 'sub', label: 'Delivery', render: r => h('span', { class: 'small' + (r.delivered ? '' : r.status === 'scheduled' ? ' muted' : ' tone-attention') }, r.delivered ? `Delivered ${whenWords(r.deliveredAt)}` : r.outcome ?? 'Queued') },
+      { key: 'read', phone: 'end', label: 'Read', sort: r => r.readAt ?? '', render: r => (r.readAt ? h('span', { class: 'ob-yes' }, icon('done_all', 16), whenWords(r.readAt)) : h('span', { class: 'faint' }, '–')) },
+      { key: 'replied', phone: 'end2', label: 'Replied', sort: r => r.repliedAt ?? '', render: r => (r.repliedAt ? h('span', { class: 'ob-yes ob-reply' }, icon('reply', 16), whenWords(r.repliedAt)) : h('span', { class: 'faint' }, '–')) },
     ],
     rows: b.people, empty: 'Nobody yet.',
   });
@@ -318,7 +316,7 @@ async function report(el, b, view) {
     pageHead({ eyebrow: `Broadcast · ${when}`, title: b.name, sub: b.audienceLabel, actions }),
     h('div', { class: 'ob-report' },
       h('section', { class: 'ob-message' }, h('div', { class: 'ui-eyebrow' }, 'The message'), h('div', { class: 'ob-bubble' }, withVars(b.body)),
-        h('p', { class: 'tiny faint' }, 'Each client got it with their own details filled in.')),
+        h('p', { class: 'tiny faint' }, b.status === 'scheduled' ? 'Each client gets it with their own details filled in.' : 'Each client got it with their own details filled in.')),
       h('section', { class: 'ob-stats' },
         big('Recipients', String(s.recipients ?? b.recipients), s.skipped ? `${s.skipped} skipped` : s.held ? `${s.held} held for quiet hours` : null, 'ob-stat-hero'),
         big('Delivered', String(s.delivered ?? 0), null),
@@ -396,7 +394,7 @@ async function draftWizard(el, b, view) {
               const q = search.value.trim().toLowerCase();
               fill(list, people.filter(c => !q || c.name.toLowerCase().includes(q)).map(c => h('label', { class: 'ob-person' + (data.clientIds.includes(c.id) ? ' on' : '') },
                 h('input', { type: 'checkbox', checked: data.clientIds.includes(c.id), onchange: e => { data.clientIds = e.target.checked ? [...data.clientIds, c.id] : data.clientIds.filter(x => x !== c.id); drawPeople(); update(); } }),
-                h('span', { class: 'avatar', style: { width: '28px', height: '28px', fontSize: '11px' } }, c.initials || c.name.split(' ').map(w => w[0]).join('').slice(0, 2)), c.name)));
+                avatar(c.initials || c.name.split(' ').map(w => w[0]).join('').slice(0, 2), 34), c.name)));
             };
             search.addEventListener('input', drawPeople);
             drawPeople();

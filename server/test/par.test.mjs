@@ -118,6 +118,7 @@ describe('client endpoints', () => {
     for (const h of w.today.habits) assert.equal(h.week.length, 7);
     assert.ok(w.today.progress > 0 && w.today.progress < 1);
     assert.equal(w.today.restDay, false);
+    assert.equal(w.today.programme, true, 'there is a programme to rest from');
     assert.match(w.plan.title, /^Plan [A-Z][a-z]+ with JK$/);
     assert.match(w.plan.when, /^(Today|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)[^,]*, 7:30am$/);
     assert.equal(w.review.title, 'Accountability with JK');
@@ -131,6 +132,7 @@ describe('client endpoints', () => {
     assert.equal(w.today.workout, null);
     assert.deepEqual(w.today.habits, []);
     assert.equal(w.today.restDay, true);
+    assert.equal(w.today.programme, false);
     assert.equal(w.plan, null);
     assert.equal(w.footer, null);
     const preview = await ok('GET', `/api/week?clientId=${elite.id}`, { token: coach.token });
@@ -172,6 +174,7 @@ describe('client endpoints', () => {
     assert.deepEqual(r.commitments.map(c => [c.text, c.outcome]), [['Three sessions', 'kept'], ['Lights out by eleven', 'mostly'], ['A run for joy', 'missed']]);
     assert.equal(r.reflection.feelingWord, 'Steady');
     assert.equal(r.session.pending, true);
+    assert.deepEqual([r.booking.title, r.booking.start > today], ['Accountability with JK', true]);
     assert.match(r.session.with, /^With JK · .+, 6pm$/);
     assert.equal(r.session.notes, 'Steady is exactly right, Sam. You spotted the link between the walk and your sleep yourself. The run slipped again, so we\'ve made it smaller.');
     assert.deepEqual(r.session.shape.weeks.map(w => w.word), ['Flat', 'Stretched', 'Steady', 'Steady']);
@@ -204,6 +207,29 @@ describe('prep, reflection and accept', () => {
     const w = await ok('GET', '/api/week', { token: elite.token });
     assert.equal(w.plan.bookingId, b.id);
     assert.match(w.footer, /^Planning with JK /);
+  });
+
+  test('a day without a workout is a rest day only once a programme has been written, and not long after it ran out', async () => {
+    const programme = async () => (await ok('GET', '/api/week', { token: elite.token })).today.programme;
+    assert.equal(await programme(), false, 'the plan has one; nothing is written yet');
+    const w = await ok('POST', '/api/workouts', { token: coach.token, body: { clientId: elite.id, title: 'Next week', date: addDays(today, 5), items: [] } });
+    db.prepare('UPDATE workouts SET published=0 WHERE id=?').run(w.id);
+    assert.equal(await programme(), false, 'a draft is the coach\'s own');
+    db.prepare('UPDATE workouts SET published=1 WHERE id=?').run(w.id);
+    assert.equal(await programme(), true);
+    db.prepare('UPDATE workouts SET date=? WHERE id=?').run(addDays(today, -15), w.id);
+    assert.equal(await programme(), false);
+    db.prepare('DELETE FROM workouts WHERE id=?').run(w.id);
+  });
+
+  test('a session has the same name wherever a client meets it', async () => {
+    const d = slotDay(), names = async () => {
+      const list = await ok('GET', `/api/bookings?from=${d}&to=${d}`, { token: elite.token }), dir = await ok('GET', '/api/direction', { token: elite.token });
+      return [list.bookings.find(x => x.id === planningId).called, dir.planning.title, (await ok('GET', '/api/week', { token: elite.token })).plan?.title];
+    };
+    const [called, title, week] = await names();
+    assert.match(called, /^Plan [A-Z][a-z]+ with JK$/);
+    assert.deepEqual([title, week], [called, called]);
   });
 
   test('the client prepares: autosaves merge, share hands it to JK and shows in Needs you until he reads it', async () => {

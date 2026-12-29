@@ -32,7 +32,7 @@ const TYPES = {
   'video/mp4': ['video', 'mp4'],
 };
 const MIME_OF = { jpg: 'image/jpeg', png: 'image/png', heic: 'image/heic', m4a: 'audio/mp4', mp4: 'video/mp4' };
-export const PURPOSES = ['letter', 'formCheck', 'mealPhoto', 'checkin', 'avatar', 'signature', 'other', 'voice', 'guide'];
+export const PURPOSES = ['letter', 'formCheck', 'mealPhoto', 'checkin', 'avatar', 'signature', 'other', 'voice', 'guide', 'site'];
 const MAX_SECONDS = 90;
 
 /** Purposes whose audio is sniffed and re-encoded, with their caps (seconds) and too-long copy. */
@@ -195,7 +195,7 @@ function upload(req, ctx) {
   const purpose = ctx.query.purpose ? oneOf(ctx.query.purpose, 'purpose', PURPOSES) : 'other';
   if (isAudioUpload(purpose, mime)) return uploadAudio(req, ctx, { purpose, mime, client });
   const durationSec = ctx.query.durationSec === undefined ? null : num(Number(ctx.query.durationSec), 'durationSec', { min: 0, max: MAX_SECONDS });
-  if (['avatar', 'signature'].includes(purpose) && ctx.user.role !== 'coach') fail(403, 'Coaches only');
+  if (['avatar', 'signature', 'site'].includes(purpose) && ctx.user.role !== 'coach') fail(403, 'Coaches only');
   const m = storeMedia(ctx.db, ctx.config, { ownerId: ctx.user.id, clientId: client?.id ?? null, bytes: ctx.rawBody, mime, purpose, durationSec });
   if (ctx.user.role === 'coach' && ['avatar', 'signature'].includes(purpose)) {
     const s = coachSettings(ctx.db, ctx.user.id);

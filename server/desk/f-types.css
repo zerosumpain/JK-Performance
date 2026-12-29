@@ -1,0 +1,40 @@
+/* Session types: the list, and the coloured edge the calendar draws beside each one's name. */
+.ty-list{list-style:none;margin:var(--gap) 0 0;padding:0;border-radius:var(--r);background:var(--tile)}
+.ty-row{display:flex;align-items:stretch}
+.ty-row+.ty-row{border-top:1px solid var(--hairline)}
+.ty-main{flex:1;min-width:0;display:flex;align-items:center;gap:18px;min-height:84px;padding:14px 12px 14px var(--pad);border:0;background:none;color:var(--text);font:inherit;text-align:left;cursor:pointer}
+.ty-main:hover{background:var(--tile-hover)}
+.ty-main:focus-visible{outline:none;box-shadow:inset 0 0 0 3px var(--text)}
+.ty-bar{width:9px;height:46px;flex:none;border-radius:2px;background:linear-gradient(90deg,var(--kc) 0 5px,transparent 5px)}
+.ty-words{flex:1;min-width:0;display:grid;gap:3px;overflow-wrap:anywhere}
+.ty-detail{font-size:var(--fs-m);line-height:1.35;color:var(--text-secondary)}
+.ty-price{font-weight:750;font-size:18px;white-space:nowrap}
+.ty-row.off :is(.ui-name,.ty-price){color:var(--text-secondary)}
+.ty-move{display:flex;align-items:center;gap:8px;padding-right:16px}
+.ty-move .ui-icon-btn:disabled{opacity:.3;cursor:default}
+.ty-add{margin-top:var(--gap)}
+.ty-foot{display:flex;align-items:center;justify-content:space-between;gap:12px 24px;flex-wrap:wrap;margin-top:20px}
+.ty-inuse{font-size:var(--fs-m);line-height:1.35;max-width:24em}
+
+/* A second in-person type is a lighter shade of the same colour, the next a double line, the next both */
+.ty-1,.ty-3{--kc:color-mix(in srgb,var(--kb) 45%,var(--text))}
+.k-inperson{--kb:var(--kind-inperson)}.k-video{--kb:var(--kind-video)}.k-group{--kb:var(--kind-group)}
+:is(.ty-2,.ty-3):is(.cal-ev,.cal-sess-head),.cal-key:is(.ty-2,.ty-3){background-image:linear-gradient(90deg,transparent 8px,var(--kc) 8px 10px,transparent 10px)}
+:is(.ty-2,.ty-3) :is(.ty-bar,.cal-arow-bar){background:linear-gradient(90deg,var(--kc) 0 4px,transparent 4px 7px,var(--kc) 7px 9px)}
+:is(.ty-2,.ty-3) .cal-arow-bar{width:9px}
+
+/* The calendar's filter once there are more types than fit in a row of buttons */
+.cal-filter-pick{width:auto;max-width:100%;min-height:52px;margin-left:16px}
+@media (max-width:1180px){.cal-filter-pick{margin-left:0}}
+@media (max-width:820px){
+  .cal-filter-pick{width:100%;border-radius:0;border-right:12px solid var(--control)}
+  .ty-list,.ty-add{border-radius:0}
+  .ty-main{gap:14px;padding:14px 6px 14px var(--pad);flex-wrap:nowrap}
+  .ty-move{flex-direction:column;justify-content:center;gap:8px;padding-right:10px}
+  .ty-main:has(.pill){flex-wrap:wrap}
+  .ty-main .pill{margin-left:23px}
+  .ty-foot{padding:0 var(--gutter)}
+}
+
+/* Nothing to book here yet, and the way to change that */
+.cal-none{gap:12px 16px;align-items:center;margin:12px 0}

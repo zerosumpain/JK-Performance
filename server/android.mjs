@@ -5,6 +5,8 @@ import { exchangeAppleCode } from './apple.mjs';
 import { codeMatches, upsertIdentityUser, verifyAppleToken, verifyGoogleToken } from './auth.mjs';
 import { finishSignIn } from './second.mjs';
 import { fail, raw } from './http.mjs';
+import { plainPage } from './pages.mjs';
+import { csp, esc, shortPage } from './sitekit.mjs';
 import { hash, nowIso } from './store.mjs';
 
 /**
@@ -19,7 +21,6 @@ import { hash, nowIso } from './store.mjs';
 const APP_SCHEME = 'jkperformance://auth';
 const HANDOFF_SECONDS = 120;
 const STATE = /^[A-Za-z0-9_-]{16,128}$/;
-const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const callbackUrl = config => `${new URL(config.publicUrl).origin}/api/auth/apple/callback`;
 
 async function signInGoogle(_req, ctx) {
@@ -46,11 +47,8 @@ function appleWebStart(_req, ctx) {
 /** A page that hands the browser back to the app (a plain redirect to a custom scheme is sometimes blocked). */
 function backToApp(params) {
   const link = `${APP_SCHEME}?${new URLSearchParams(params)}`;
-  const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>JK Performance</title><style>body{font:16px system-ui;background:#0b0b0c;color:#f2f2f2;display:grid;place-items:center;min-height:90vh;text-align:center}a{display:inline-block;margin-top:16px;padding:12px 22px;border-radius:12px;background:#fff;color:#000;text-decoration:none;font-weight:600}</style>
-<div><p>${params.error ? esc(params.error) : 'Signed in. Returning to the app…'}</p><a href="${esc(link)}">Open JK Performance</a></div>
-<script>location.replace(${JSON.stringify(link)})</script>`;
-  return raw(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" }, html);
+  return plainPage(200, params.error ? 'Sign in again' : 'Signed in', `<h1>${params.error ? 'That didn’t work.' : 'Signed in.'}</h1><p>${params.error ? esc(params.error) : 'Returning to the app…'}</p><p><a class="btn btn-steel lit" href="${esc(link)}"><span>Open JK Performance</span></a></p>`,
+    { script: `location.replace(${JSON.stringify(link)})` });
 }
 
 /**
@@ -159,15 +157,12 @@ function downloadPage(_req, ctx) {
   checkToken(ctx);
   const info = apkInfo(ctx.config);
   const built = info ? new Date(info.builtAt).toLocaleString('en-GB', { timeZone: 'Europe/London', dateStyle: 'medium', timeStyle: 'short' }) : null;
-  const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex"><title>JK Performance for Android</title>
-<style>body{font:16px/1.5 system-ui;background:#0b0b0c;color:#f2f2f2;max-width:520px;margin:0 auto;padding:32px 16px}.badge{width:56px;height:56px;border-radius:14px;border:1px solid #999;display:grid;place-items:center;font-weight:800;font-size:22px}a.btn{display:block;text-align:center;margin:24px 0;padding:14px;border-radius:12px;background:#fff;color:#000;text-decoration:none;font-weight:700}small,li{color:#aaa}</style>
-<div class="badge">JK</div><h1>JK Performance for Android</h1>
-${info ? `<p>Version ${esc(info.version ?? '')} · built ${esc(built)} · ${(info.bytes / 1048576).toFixed(1)} MB</p>
-<a class="btn" href="/android/${esc(ctx.params.token)}/jk-performance.apk">Download the app</a>
-<ol><li>Tap <b>Download the app</b>, then open the file.</li><li>If Android asks, allow your browser to install unknown apps.</li><li>Open JK Performance and sign in.</li></ol>
-<small>Installing a newer version over the top keeps you signed in.</small>` : '<p>No build yet. Check back soon.</p>'}`;
-  return raw(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-robots-tag': 'noindex', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'" }, html);
+  const body = `<h1>JK Performance for Android</h1>
+${info ? `<p><a class="btn btn-steel lit" href="/android/${esc(ctx.params.token)}/jk-performance.apk" rel="nofollow" download><span>Download the app</span></a></p>
+<p class="meta">Version ${esc(info.version ?? '')}, built ${esc(built)}, ${(info.bytes / 1048576).toFixed(1)} MB</p>
+<div class="parts"><section class="part"><h2>How to install it</h2><div><ol><li>Tap Download the app, then open the file.</li><li>If Android asks, allow your browser to install unknown apps.</li><li>Open JK Performance and sign in.</li></ol></div></section>
+<section class="part"><h2>Updating</h2><div><p>Installing a newer version over the top keeps you signed in.</p></div></section></div>` : '<p>No build yet. Check back soon.</p>'}`;
+  return raw(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-robots-tag': 'noindex', 'content-security-policy': csp() }, shortPage({ title: 'Android', body }));
 }
 
 function downloadApk(_req, ctx) {

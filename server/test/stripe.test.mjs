@@ -86,7 +86,13 @@ describe('configuration', () => {
     const demo = newClient('Demo Dana', { isDemo: true });
     assert.equal((await w.ok('GET', '/api/payments?platform=android', { as: demo })).canPurchase, false);
     const off = await makeWorld();
-    try { assert.deepEqual(await off.ok('GET', '/api/payments?platform=android'), { enabled: false, provider: null, canPurchase: false }); } finally { off.close(); }
+    try { assert.deepEqual(await off.ok('GET', '/api/payments?platform=android'), { enabled: false, provider: null, canPurchase: false });
+      off.config.gateServices = true;
+      const path = '/api/payments?platform=android', free = off.user('Free Fran', 'client', off.coach.id), on = off.user('Paid Pat', 'client', off.coach.id);
+      off.db.prepare("UPDATE users SET plan='elite' WHERE id=?").run(on.id);
+      assert.equal((await off.ok('GET', path, { as: free })).canMessage, false);
+      for (const as of [on, off.coach]) assert.ok(!('canMessage' in await off.ok('GET', path, { as })));
+    } finally { off.close(); }
   });
 
   test('the free plan picker is refused with payments on, without mentioning the App Store', async () => {
@@ -404,7 +410,7 @@ describe('pages', () => {
     assert.equal(done.headers.get('cache-control'), 'no-store');
     assert.match(html, /<a class="btn" href="jkperformance:\/\/billing\?status=success&amp;kind=subscription">Back to the app<\/a>/, 'a visible link as well as the redirect');
     const portal = (await w.call('GET', '/pay/done?kind=portal&platform=ios')).body.toString();
-    assert.match(portal, /All done — back to the app/);
+    assert.match(portal, /All done\. Back to the app/);
     assert.match(portal, /location\.replace\("jkperformance:\/\/billing\?status=success&kind=portal"\)/);
     const cancelled = (await w.call('GET', '/pay/cancelled?platform=android')).body.toString();
     assert.match(cancelled, /status=cancelled/);

@@ -2,7 +2,7 @@
 
 The contract between `server/` and the iPhone app. Change both sides together.
 
-- Base URL: `https://jk.strangeramblings.com` (prod). Local preview: `http://100.83.68.108:5671`.
+- Base URL: `https://jk.strangeramblings.com` (prod).
 - JSON in and out, **camelCase**. Dates are `"YYYY-MM-DD"` (the client's local day). Instants are ISO 8601 UTC
   (`"2026-11-20T11:00:00.000Z"`). Ids are opaque strings.
 - Auth: `Authorization: Bearer <token>` on every `/api/*` call except `/api/auth/*`, `/api/plans`, `/api/payments`, `/api/stripe/webhook` and `/health`.
@@ -42,10 +42,10 @@ The contract between `server/` and the iPhone app. Change both sides together.
 | PATCH | `/api/me` | `{name?}` | `Me` |
 | DELETE | `/api/me` | – | `{ok:true, appleRevoked, subscriptionCancelled}` (cancels a live Stripe subscription at once, erases the account and all its data, photos included, then revokes Sign in with Apple; Stripe being down is logged and the deletion goes on) |
 | GET | `/api/me/export` | – | JSON download of everything stored about the caller |
-| POST | `/api/me/membership` | `{plan, perWeek?, days?}` (testing only, while `PAYMENTS=off`; 403 "Plans are paid for by card: subscribe in Membership" once on). `plan:'session'` needs `perWeek` and `days`; already on it, the new schedule is pending from the 1st of next month | `Me` |
+| POST | `/api/me/membership` | `{plan, interval?, perWeek?, days?}` (testing only, while `PAYMENTS=off`; 403 "Plans are paid for by card: subscribe in Membership" once on). `plan:'session'` needs `perWeek` and `days`; already on it, the new schedule is pending from the 1st of next month | `Me` |
 | GET | `/api/plans/session-quote` | `?perWeek=2&days=tue,thu[&start=YYYY-MM-DD]` (public; a client gets their coach's price, or the one they joined on) | `{perWeek, days, sessionPence, first:{from, to, sessions, pence}, months:[{month, sessions, pence}] (3)}`; 400 for repeats, unknown codes, a count other than `perWeek`, or `perWeek` outside 1–`maxPerWeek` |
 | PUT | `/api/me/onboarding` | `{goals?:[Goal], experience?, daysPerWeek?, preferredTime?, injuries?, done?}` (clients) | `Me` |
-| GET | `/api/plans` | – | `{plans:[Plan], features:[Feature]}` (public; signed in: your coach's prices, or a coach's own). A Plan has `listed` (shown to clients) and `soldOnPhones` (the phone apps may sell it), and `offer` `{name, endsOn, monthlyPence, annualPence}` while an offer comes off this client's first payment, else null |
+| GET | `/api/plans` | `?v=2` for every price, see [Plans, prices and session types](#plans-prices-and-session-types); without it only what app build 3000 can draw | `{plans:[Plan], features:[Feature]}` (public; signed in: your coach's prices, or a coach's own). A Plan has `listed` (shown to clients) and `soldOnPhones` (the phone apps may sell it), and `offer` `{name, endsOn, monthlyPence, annualPence}` while an offer comes off this client's first payment, else null |
 
 **A coach's second step.** Wherever the table says `Session`, a coach (never a client, never the demo coach) gets `{second: {ticket, setup}}` and no
 session. `setup` is null, or the first time `{key, uri, qr: {size, path}}` for an authenticator app (RFC 6238: SHA-1, 6 digits, 30 seconds; `path` is an
@@ -61,8 +61,9 @@ main coach), `POST /api/coach/team/:id/remove {code}` (their clients come to the
 {"token":"…","me":Me}
 // Me
 {"id":"u_…","name":"Sam Carter","email":"…","role":"client","createdAt":"…",
- "membership":{"plan":"elite","planName":"Elite","since":"…","renewsOn":"2026-12-01","creditsLeft":3,"creditsTotal":4,"creditsResetOn":"2026-12-01",
-   "subscription":null},  // null for a coach. subscription: see Payments; renewsOn is the Stripe period end while subscribed
+ "membership":{"plan":"elite","planName":"Elite","since":"…","renewsOn":"2026-12-01","endsOn":null,"price":Price|null,"creditsLeft":3,"creditsTotal":4,"creditsPer":"month","creditsResetOn":"2026-12-01",
+   "paidAhead":null,       // or {"plan","planName","startsOn","endsOn"}: a one-payment plan that starts later
+   "subscription":null},  // null for a coach. subscription: see Payments; renewsOn is the Stripe period end while subscribed, else null
  "coach":{"id":"u_…","name":"Coach JK"},       // null for a coach
  "isDemo":false, "healthSharing":true,          // healthSharing: clients only (null for a coach)
  "onboarded":true,                               // false: a new client who hasn't answered the first-run questions (show onboarding)
@@ -79,21 +80,91 @@ main coach), `POST /api/coach/team/:id/remove {code}` (their clients come to the
  "features":["programme","messaging",…],          // Feature ids, catalogue order
  "updatedAt":"…"}                                 // only once the coach has changed it
 // Feature (fixed catalogue; the apps draw each with its own icon and preview)
-{"id":"sessions","title":"1:1 sessions","detail":"Book sessions with your coach…","points":["Session credits every month",…]}
-// ids: programme, messaging, habits, progress, checkin, sessions, nutrition, priority, guides
+{"id":"sessions","title":"1:1 sessions","short":"1:1 sessions","detail":"Book sessions with your coach…","points":["Session credits every month",…]}
+// `short`: its name on a plate. ids: programme, messaging, habits, progress, checkin, sessions, nutrition, priority, guides
 ```
-Plans: `none` (free, info only), `foundation`, `performance`, `elite`, `session` (Per session: priced per session, billed monthly
-by the client's weekdays; monthly/annual/credits 0, see Payments below). The ids are fixed; each coach sets the name,
-prices, credits, features and wording for their own clients (`PUT /api/coach/plans/:id`). PUT `/api/me/onboarding`
+Above is the older shape. Plans are each coach's own list; `none` (free) and `session` (paid by the session) are the two special ids,
+and nothing may take a name or a level from an id. PUT `/api/me/onboarding`
 with `done:false` saves answers without finishing.
+
+## Plans, prices and session types
+
+Nothing about what a coach sells is fixed in code. `server/prices.mjs` is the one place that knows how often money is taken and turns a price
+into words; `plans.mjs` keeps the plans, `planterms.mjs` what each client agreed to pay, `sessiontypes.mjs` the kinds of session.
+
+```jsonc
+// Price, stored: {"every","pence"}; once adds "lasts"; adhoc is {"every":"adhoc","show":"from|session|ask","pence"?} and stands alone
+{"every":"quarter",            // week twoWeeks fourWeeks month quarter halfYear year | once | adhoc
+ "pence":16500,                // null when show is "ask"
+ "lasts":null,                 // once only: {"count":12,"unit":"week|month"}
+ "show":null,                  // adhoc only
+ "label":"Every 3 months",     // for a control
+ "per":"every 3 months",       // to stand beside a big figure; "" for adhoc
+ "text":"£165 every 3 months", // the whole price in words
+ "terms":"£165 is taken today and then every 3 months, until you cancel. …",   // say this before anyone pays; with an offer, "£75 is taken today, then £150 every 3 months, …". In `membership.price` of someone the coach put on a plan by hand: "£165 every 3 months, paid to JK directly."
+ "monthlyPence":5500,          // for sums; 0 for once and adhoc
+ "saving":null,                // or {"pence","pct","text"}: only when it really costs less than the plan's most frequent price
+ "offer":null}                 // or {"name","endsOn","pence","text"}: this person's first payment
+// `membership.price` also has "direct": true when the coach put them on it by hand and is paid directly, so nothing may say "paid"
+// Plan, GET /api/plans?v=2
+{"id","name","detail","pitch","listed","featured","pricing":"monthly|perSession","prices":[Price],
+ "priceText":"£165 every 3 months",   // the lead price: monthly if there is one, else the most frequent
+ "terms":null,                         // the session plan's terms; other plans have them on each price
+ "features":[id],"lines":["A call each season"],
+ "credits":2,"creditsPer":"week|month|plan","sessionsText":"2 sessions a week","creditTypes":[typeId]|null,"sessionTypes":[{"id","name"}]|null,
+ "plates":4,                          // 0 to 5, by how much the plan holds: its glyph
+ "buyable":true,"soldOnPhones":true,"monthlyPence":0,"annualPence":0,"offer":…,"sessionPence"?,"maxPerWeek"?,"updatedAt"?}
+```
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/api/coach/plans` | – | `{plans:[Plan + inUse, canDelete], features, frequencies:[{id,label,per,repeats,perYear}], limits:{plans:12,lines:8,line:90,prices:9}, canAdd, canAddPerSession}` (the free plan isn't counted in the 12) |
+| POST | `/api/coach/plans` | `{name, prices, features, lines?, detail?, pitch?, credits?, creditsPer?, creditTypes?, listed?, featured?}`, or `{pricing:'perSession', …}` | the same + `added` |
+| PUT | `/api/coach/plans/:id` | any of those (`sessionPence`, `maxPerWeek` for `session`; `monthlyPence`/`annualPence` still work) | the same |
+| PUT | `/api/coach/plans/order` | `{ids}`: every plan | the same; 409 if the list has changed |
+| DELETE | `/api/coach/plans/:id` | – | the same; 409 `{error, clients:[{id,name}]}` while anyone is on it, subscribed to it, moving to it or has paid for it |
+| POST | `/api/coach/plans/reset` | – | the first list; a plan someone is on stays, hidden |
+| GET | `/api/site` | – | "About JK": the public page's words for a client's own coach, [below](#what-the-home-page-says-coach-only) |
+| GET | `/api/session-types` | – | `{types:[{id,name,kind,minutes,place,pricePence,description,active,kindLabel,priceText,standard,canDelete}]}` (a client: the active ones, no `canDelete`) |
+| POST / PUT / DELETE | `/api/coach/session-types[/:id]` | `{name, kind, minutes, place, pricePence, description, active}` | `{types}` (+ `added`); DELETE 409 `{error, uses}` while in use: switch it off |
+| PUT | `/api/coach/session-types/order` | `{ids}` | `{types}` |
+
+- A deleted plan or type keeps its row (`deleted_at`): its id is never used again and history keeps its name.
+- Deleting a type takes its own bookable times with it; `uses` names what holds it back (`sessions in your calendar`, `a plan`, `a pack`,
+  `the waitlist`, `an automation`, `a campaign`). Changing its length or place moves the bookable times that had the old one, and a change of
+  `kind` takes them along (to a group: they go, a group has none).
+- A session type's new name goes on the sessions still to come (and into a title that was the automatic one), never on the past.
+- `renewsOn` is when a card is next charged, so it is null for everyone who doesn't pay by card; `endsOn` when the plan stops by itself (one payment, or a cancelled membership, which has both).
+  One payment bought again before it ends moves `endsOn` to the end of everything paid for. The coach sees the same day as `plan.endsOn` in
+  `GET /api/coach/clients/:id/billing`, with `plan.paid` (a card paid for it) and `plan.paidAhead` (`membership.paidAhead` + `paid`).
+- `PUT /api/coach/clients/:id/plan` puts a client who doesn't pay by card on a plan (or `none`), today, at today's price, and tells them.
+  `interval` is the `every` of one of the plan's prices (default: its lead price); the session plan needs `perWeek` and `days`. Nothing is
+  charged. A one-payment plan given again follows on; any other change ends paid time left, today, and refunds nothing. 409 when they have a
+  live card subscription (they change it themselves) or are already on exactly that.
+- `DELETE /api/coach/clients/:id/paid-ahead` takes off a one-payment plan that hasn't started, tells the client and answers their `membership`;
+  404 when there is none. Nothing is refunded. While one waits, keeping or changing the membership before it is 409 (they would pay twice).
+- A client has one open payment page for a plan: a second checkout closes the first, or is 409 when that one has just been paid. If two
+  payments go through all the same, the one-payment time waits until the membership ends and the coach is told (`paidTwice`).
+- `membership.switch` (a change waiting for the 1st) has `pence` and `priceText`: the price agreed to, which is what the 1st charges whatever
+  the plan costs by then. A plan that isn't sold at that `interval` is 400 before anything changes.
+- The automation "invoice for the plan" bills every week that has begun since the last one, up to about a month, and names the days it covers.
+- `GET /api/plans` signed out gives the plans of the coach the home page shows.
+- On Stripe a plan is a Product that carries its name: renamed here, it is renamed there at the next checkout (`stripe_prices.product_name`).
+- One payment is Checkout mode `payment`: a `plan_terms` row on the webhook, an invoice issued and paid, a note to both a week before the end,
+  then `none`. Bought again it follows on. While one runs, another plan is 409 with the date; from a subscription, cancel first.
+- `monthlyPence` everywhere is the monthly equivalent of what repeats. Recurring figures use the price each client joined on.
+- Packs take `types:[typeId]|null` (or the older `bookingKind`) and answer `types:[{id,name}]|null, countsFor:"(Sports massage)"`, which follows "10 sessions".
+  Repeat invoices take any repeating `interval` and answer `per` and `text`.
 
 ## Exercises
 
-| GET | `/api/exercises?q=&category=` | – | `{exercises:[Exercise]}` |
+| GET | `/api/exercises?q=&category=` | – | `{exercises:[Exercise], categories:[name]}`: the ones everyone starts with and your coach's own (`own: true`); `categories` are the kinds there are, the coach's own after the first six |
 |---|---|---|---|
-| POST | `/api/exercises` (coach) | `{name, equipment, pattern, category, videoUrl?}` | `Exercise` |
+| POST | `/api/exercises` (coach) | `{name, category, equipment?, pattern?, videoUrl?}` | `Exercise`; 409 for a name already in the library |
+| PUT / DELETE | `/api/exercises/:id` (coach, their own only) | the same | `Exercise` / `{ok:true}`. A deleted one leaves the library; workouts and programmes that have it keep it |
 
-`Exercise`: `{id, name, equipment, pattern, category, videoUrl}`. ~60 seeded; ids like `ex_back-squat`. Categories: `Legs Push Pull Core Mobility Conditioning`.
+`Exercise`: `{id, name, equipment, pattern, category, videoUrl}`. ~60 seeded; ids like `ex_back-squat`. `category` starts as `Legs Push Pull Core
+Mobility Conditioning`, and a coach may write any other (up to 24 characters); one that differs only in capitals joins the kind already there.
 
 ## Workouts (plan → completion)
 
@@ -127,7 +198,7 @@ the client logs sets against its items. A client may also create their own (alwa
 
 ## Programs (coach templates)
 
-| GET | `/api/programs` | – | `{programs:[Program]}` (+`clientCount`) |
+| GET | `/api/programs` | – | `{programs:[Program]}` (+`clientCount`, `usedBy:[name]`: automatic steps, automations and campaigns that give it). `weeks` (up to 104) is never less than its last workout's week, and `daysPerWeek` is counted from the workouts once there are any |
 |---|---|---|---|
 | POST | `/api/programs` | `ProgramInput` | `Program` |
 | PUT | `/api/programs/:id` | `ProgramInput` | `Program` |
@@ -182,17 +253,18 @@ The app polls every 15 s while a thread is open (push comes later).
 ## Bookings & calendar
 
 The coach sets weekly availability. The server cuts it into slots, less existing bookings. A 1:1 booking uses a credit,
-and cancelling 24 h or more ahead refunds it. A group class is coach-created with a capacity, and clients join it free.
+and cancelling in time (the coach's own notice, 24 h unless changed) refunds it. A group class is coach-created with a capacity. Joining one
+uses a session only when the client's plan or pack names its type; leaving in time gives it back.
 
 | GET | `/api/availability` (coach) | – | `{rules:[Rule]}` |
 |---|---|---|---|
-| PUT | `/api/availability` (coach) | `{rules:[Rule]}` | `{rules:[Rule]}` |
-| GET | `/api/slots?from=&to=&kind=` | – | `{slots:[{start,end,kind,location,open}]}` |
+| PUT | `/api/availability` (coach) | `{rules:[Rule]}` (up to 140) | `{rules:[Rule]}` |
+| GET | `/api/slots?from=&to=&typeId=` (or `&kind=`: the standard type of that kind) | – | `{slots:[{start,end,kind,typeId,typeName,location,open}]}` |
 | GET | `/api/bookings?from=&to=&clientId=` | – | `{bookings:[Booking]}` (coach: all clients unless filtered) |
-| POST | `/api/bookings` | `{start, kind, clientId?, purpose?}` | `Booking` |
+| POST | `/api/bookings` | `{start, typeId \| kind, clientId?, purpose?, anyway?}` | `Booking` (with `typeId`, `typeName`). Outside what their plan and packs cover it is 409 `{error, code:"not_covered"}`; the coach can send `anyway:true`, which uses no session |
 | DELETE | `/api/bookings/:id` | – | `{ok:true, refunded:true}` |
-| POST | `/api/classes` (coach) | `{title, start, end, capacity, location}` | `Booking` (kind `group`) |
-| POST | `/api/classes/:id/join` / `leave` | – | `Booking`. A `free` one (an event from News) needs no membership and uses no session |
+| POST | `/api/classes` (coach) | `{typeId?, title?, start, end?, capacity, location?, anyway?, weeks?}` (a type of kind `group` fills in what is left out) | `Booking` (kind `group`). A time that clashes is 409 `That time won't do: …` unless `anyway:true`. `weeks` (2 to 26) repeats it: `Booking` + `{seriesId, booked:[Booking], skipped:[{start, reason}]}`, weeks that clash being skipped; 409 when none is free |
+| POST | `/api/classes/:id/join` / `leave` | – | `Booking`. A `free` one (an event from News) needs no membership and uses no session. Joining with none left is 409 `code:"not_covered"`; `usesCredit` says whether this place used one |
 | GET | `/api/news` | – | `{news: Post[], notify}`: a client's coach's news, free events still to come and offers still on; a coach's own, all of them |
 | POST | `/api/news` (coach) | `{kind: 'news'\|'event'\|'offer', title, body?, notify?}`, an event adds `{start, end, location, capacity}`, an offer `{off: 'percent'\|'fixed', value, appliesTo: 'any'\|'plan'\|'package', endsOn}` | `{post, told}` |
 | PUT / DELETE | `/api/news/:id` (coach) | the words, and an event's time, place and places | `{post}` / `{ok}`. Deleting cancels the event (those coming are told) or ends the offer |
@@ -201,12 +273,17 @@ and cancelling 24 h or more ahead refunds it. A group class is coach-created wit
 
 ```jsonc
 // Rule: weekday 1=Mon…7=Sun, local times
-{"weekday":3,"start":"07:00","end":"19:00","kind":"inperson","slotMinutes":60,"location":"Studio 2"}
+{"weekday":3,"start":"07:00","end":"19:00","kind":"inperson","typeId":"inperson","slotMinutes":60,"location":"The gym"}
 // Booking
-{"id":"b_…","kind":"inperson|video|group","start":"…","end":"…","location":"Studio 2","title":"1:1 with Coach JK","purpose":"planning|review|null",
+{"id":"b_…","kind":"inperson|video|group","start":"…","end":"…","location":"The gym","typeId":"inperson","typeName":"In person","seriesId":null,"title":"1:1 with Coach JK","called":"Plan December with JK","purpose":"planning|review|null",
  "client":{"id","name"},"attendees":[{"id","name"}],"attendeeCount":0,"capacity":null,"usesCredit":true,
  "joined":true,"cancellable":true,"refundable":true}   // a client sees every group class of their coach; joined says if they're in it
+// called: what to call it to a client, the same name Week, Direction and Review give it: `title`, or for a planning or review session with no title
+// of its own "Plan {month} with JK" / "Accountability with JK".
 ```
+A `location` is only what the coach typed on the session, its hours or its type; with none it is empty. Ending the rest of a weekly group
+(`POST /api/bookings/series/:seriesId/cancel`) tells each person who had a place once.
+
 Times are Europe/London. The server stores UTC and returns ISO instants.
 
 ## Progress
@@ -265,8 +342,8 @@ Health-filled habit values, the Health line in a client's detail) only while `sh
 | GET | `/api/coach/clients/:id` | – | `{client:ClientSummary, profile:Profile?, health, nextWorkout:Workout?}` |
 | GET | `/api/coach/business?period=week|month` | – | `Business` |
 | GET | `/api/guides` | – | `{featured:Guide, tips:[Guide]}` — `Guide`: `{id, title, minutes, tags, body}` |
-| PUT | `/api/coach/plans/:id` | any of `{name, detail, pitch, monthlyPence, annualPence, credits, featured, features}`; `session` takes `sessionPence` (100–50,000) and `maxPerWeek` (1–5) instead of prices and credits, and must include `sessions` | `{plans, features}` |
-| POST | `/api/coach/plans/reset` | – | `{plans, features}` (every plan back to the defaults) |
+| PUT | `/api/coach/clients/:id/plan` | `{plan, interval?, perWeek?, days?}` | the client's `membership` (as in `Me`); see [below](#plans-prices-and-session-types) |
+| – | `/api/coach/plans…`, `/api/coach/session-types…` | – | see [Plans, prices and session types](#plans-prices-and-session-types) |
 
 ```jsonc
 // ClientSummary (adherence null when nothing was due)
@@ -280,7 +357,7 @@ Health-filled habit values, the Health line in a client's detail) only while `sh
 // Business
 {"mrrPence":248600,"mrrDeltaPct":12,"series":[{"date","pence"}],"active":18,"new":2,"churned":1,"adherence":86,
  "attention":[{"client":{id,name,initials},"reason":"No workout logged in 9 days","kind":"inactive|checkin|payment"}],
- "plans":[{"id":"elite","name":"Elite","monthlyPence":14900,"members":3}]}   // every plan, Free ("none") included; mrrDeltaPct and adherence may be null
+ "plans":[{"id":"elite","name":"Elite","monthlyPence":14900,"priceText":"£149 a month","prices":[Price],"plates":3,"pricing":"monthly","members":3}]}   // every plan, Free ("none") included; mrrDeltaPct and adherence may be null
 ```
 Plan edits: the free plan (`none`) has no price or credits; a plan with `sessions` needs credits ≥ 1; one plan is
 `featured` at a time (featuring one un-features the rest). A price change applies from now: MRR for earlier days uses
@@ -393,8 +470,8 @@ Every payment route answers a demo account 403 `Demo accounts can't pay`.
 
 | Method | Path | Who | Body | Response |
 |---|---|---|---|---|
-| GET | `/api/payments` | public | `?platform=ios\|android\|web` | `{enabled, provider:'stripe'\|null, canPurchase}`; `enabled` = `PAYMENTS=on`; `canPurchase` false on iOS with `IOS_PURCHASE=off`, and for a demo account |
-| POST | `/api/me/checkout` | client | `{plan, interval:'month'\|'year', platform}` (+ `perWeek, days` for `session`, monthly only) | `{url}` (Checkout, mode subscription). 409 with a live subscription (change it instead), 403 payments off / iPhone with purchasing off, 400 a plan with no price |
+| GET | `/api/payments` | public | `?platform=ios\|android\|web` | `{enabled, provider:'stripe'\|null, canPurchase}`; `enabled` = `PAYMENTS=on`; `canPurchase` false on iOS with `IOS_PURCHASE=off`, and for a demo account. `canMessage: false` is there only for someone signed in whom `GATE_SERVICES` keeps out of messages |
+| POST | `/api/me/checkout` | client | `{plan, interval, platform}`, `interval` being the `every` of one of the plan's prices (+ `perWeek, days` for `session`, monthly only) | `{url}` (Checkout: mode subscription, or payment for `once`). 409 with a live subscription (change it instead), 403 payments off / iPhone with purchasing off, 400 a plan with no price |
 | POST | `/api/me/subscription` | client | `{plan, interval?, platform?, perWeek?, days?}` | `Me` (bare, as `POST /api/me/membership`). Another plan or interval: prorated switch (`proration_behavior=create_prorations`); `plan:'none'`: cancel at period end; the current plan and interval while cancelling: resume (and calls off a scheduled switch). `session` → `session` with a new schedule: pending from the 1st of next month. Monthly plan ↔ `session`: from the 1st of next month (`membership.switch`); 409 `{"error":"checkout_required"}` without a saved card. 404 without a live subscription |
 | POST | `/api/me/billing-portal` | client | `{platform}` | `{url}` (Customer Portal: card, receipts, cancel); comes back to `/pay/done?kind=portal`. 404 without a Stripe customer |
 | POST | `/api/stripe/webhook` | Stripe | the event (raw body ≤ 256 KB, `Stripe-Signature`) | 200 `{received:true}` (a replayed event id too, ignored); 400 bad, missing or stale (> 5 min) signature |
@@ -403,7 +480,7 @@ Every payment route answers a demo account 403 `Demo accounts can't pay`.
 
 ```jsonc
 // membership.subscription (null if never subscribed; the newest live one, else the newest)
-{"status":"active|trialing|past_due|canceled|unpaid|incomplete|incomplete_expired|paused","interval":"month|year",
+{"status":"active|trialing|past_due|canceled|unpaid|incomplete|incomplete_expired|paused","interval":"week|twoWeeks|fourWeeks|month|quarter|halfYear|year",
  "currentPeriodEnd":"2026-12-28T10:00:00.000Z","cancelAtPeriodEnd":false}
 ```
 
@@ -441,11 +518,35 @@ separate demo world with five other clients and a few weeks of history. Demo acc
 
 `/android/<ANDROID_DOWNLOAD_TOKEN>` (private download page for the Android APK while there's no Play Store listing; the
 file is `<DATA_DIR>/android/jk-performance.apk` + `version.json`, put there by `scripts/android-publish.sh`),
-`/` (the landing page, `server/landing.mjs`: a five-second CSS-only intro, then Client login and Coach login → `/desk`. Client login shows the Android APK download, whose link carries `ANDROID_DOWNLOAD_TOKEN`, so the home page makes the APK public, and the iPhone button: `IOS_APP_URL` (an https App Store link) when set, else `/ios`, a coming-soon holding page), `/ios`, `/privacy`, `/support`, `/health` (liveness, JSON `{ok:true}`), `/desk` (the coach web app:
+`/` (the home page, `server/landing.mjs`, drawn from `sitePage()` in `server/site.mjs`: services, plans, packs and offers as `GET /api/plans` and `GET /api/packages` give them to someone new, the enquiry form, and the ways in. The Android link carries `ANDROID_DOWNLOAD_TOKEN`, so the home page makes the APK public; iPhone goes to `IOS_APP_URL` (an https App Store link) when set, else `/ios`, a coming-soon holding page), `/site/:file` (its styles, script, font and pictures), `/site/photo/:id` (only the photos on the page now, and the portrait while it is turned on; without the camera's notes, 404 otherwise), `/ios`, `/privacy`, `/support`, `/enquire/:slug` (docs/api/wp11-growth.md), `/sitemap.xml`, `/robots.txt`, `/health` (liveness, JSON `{ok:true}`), `/desk` (the coach web app:
 everything the coach can do in the apps, over this API; sign in with Google, Apple, a link code from the app or the demo
 coach code; `/login` redirects there). Its files are the ES modules and stylesheets in `server/desk/`, plus the
-self-hosted Newsreader serif at `/desk/fonts/<name>.woff2` (SIL OFL 1.1, text in `server/desk/fonts/OFL-Newsreader.txt`).
+self-hosted typefaces at `/desk/fonts/<name>.woff2` (SIL OFL 1.1, licences beside the files).
 Icons are Material Symbols Rounded (Apache 2.0) drawn inline from `server/desk/symbols.js`.
+HEAD is answered on every page and file (GET without the body), and is 405 under `/api/`.
+
+### What the home page says (coach only)
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/coach/site` | `{page, hasPortrait, live, url, limits}`. `page`: `headline`, `intro`, `about`, `where`, `instagram` (text), `portrait` (is it shown), `qualifications` `[text]`, `quotes` `[{text, name}]`, `questions` `[{q, a}]`, `photos` `[{id, url, alt}]`, `services` `[{id, on, title, text}]`. `live`: this coach's page is the public one. `autoPrices` `{serviceId: words or null}`: what price `auto` stands for today beside each of the first five services. `usual` `{questions, services}`: true while that part is still the standard one. |
+| PUT | `/api/coach/site` | Any of the same parts; a part left out stays, an empty one comes off the page. `questions: null`, or the standard set sent back unchanged, means the standard set. `photos` `[{id, alt}]`: the coach's own JPEG or PNG uploads (`POST /api/media?purpose=site`). Answers as GET. |
+
+**About JK in the app.** `GET /api/site` (any signed-in person, a free member too; read only): a client gets their own coach, a coach themselves. Only what
+the public page says, in the same words; an empty part is `""` or `[]` and the app leaves it out. `about` is never empty: until the coach writes one it is
+the standard two paragraphs the page shows (split on `\n`).
+
+```jsonc
+{"name":"Coach JK","avatarUrl":"/api/media/…"|null,   // the photo clients already have as coach.avatarUrl; send the token
+ "headline":"","intro":"","about":"I coach.\nSecond paragraph.","where":"","qualifications":["…"],"instagram":"",
+ "services":[{"id","title","text","cost":{"pence":4500|null,"per":"a session","text":"£45 a session","onPhones":true}|null}],
+   // onPhones false: the price of a plan that is all in the app, which the phone apps leave out (docs/APP-STORE.md)
+ "quotes":[{"text","name"}],"questions":[{"q","a"}],
+ "photos":[{"url":"/site/photo/…","alt":""}]}          // send the token: another coach's photos open only for their own clients
+```
+
+Prices are not here: the page reads plans, packs and offers from the same tables as the app. An uploaded photo is served
+with its orientation and colour profile and none of its other metadata, and only the first picture in the file.
 
 ## Atelier redesign additions
 
@@ -492,6 +593,7 @@ If `features` is missing (an older server) the apps show everything as before.
 {"studioTools":false,          // show Programs, Forms, Autoflows, Plans & prices, Business, availability on the phone
  "formChecks":false,"mealPhotos":false,"challenges":false,
  "replyExpectation":{"standard":"JK replies most evenings","priority":"Same-day replies"},
+ "welcomeMessage":"Welcome. …",  // the first message a new client gets; "" sends none
  "defaultMeetingUrl":null,     // video bookings without their own link use this (https only)
  "avatarMediaId":null,"signatureMediaId":null,   // ids of images the coach uploaded with POST /api/media
  "letterRhythm":{"elite":{"every":"weekly","media":true},"performance":{"every":"weekly","media":false},
@@ -810,12 +912,14 @@ client's own (a coach gets 403).
      "blocks":[{"itemId":"i_…","label":"Warm","done":true}]},                                     // label: Warm-up→Warm, Ease-out→Ease, squat/hinge/lunge/carry pattern, else the last word
    "habits":[{"id":"h_…","name":"A walk after lunch","iconKey":"steps","kind":"check","doneToday":true,"progress":1,
      "target":1,"value":1,"unit":"","week":[true,false,null,null,null,null,null]}],                // true done, false missed (past), null today-not-yet, future, or before the habit
-   "restDay":false,"coachLine":null},                                                              // coachLine: JK's line, on a rest day only
+   "restDay":false,"programme":true,"coachLine":null},                                                              // coachLine: JK's line, on a rest day only
  "plan":{"bookingId":"b_…","title":"Plan December with JK","when":"Thursday, 7:30am","start":"…","dayIndex":3},
  "review":{"bookingId":"b_…","title":"Accountability with JK","when":"Sunday, 6pm","start":"…","dayIndex":6},
  "footer":"Planning with JK on Thursday","unread":0}
 // plan/review: the next booking with that purpose in the next 14 days, else null. Title: the coach's own title, else
 // "Plan {month} with JK" (the month two weeks after the session) / "Accountability with JK". dayIndex null outside this week.
+// today.programme: is there a programme to rest from? Their plan has one, and a published workout is dated in the last 14 days or ahead. False: say
+// it is being written, not "Rest day".
 // today.progress: workout (1 when completed, else logged / prescribed sets) and habits (done / all) weighted equally.
 // habits[].progress: 1 when done today; a count habit part-way, value / target; else the share of this week's past days done.
 
@@ -825,7 +929,7 @@ client's own (a coach gets 403).
  "season":{"start":"2026-11-04","end":"2027-01-31","today":"2026-11-23","next":"2026-11-26",
    "labels":{"start":"4 Nov","next":"26 Nov","end":"Jan"},"progress":0.22,"phaseWord":"early days, building"},
  "priorities":[{"id":"pri_…","title":"Strength","status":"building","statusWord":"Building","progress":0.66}],
- "planning":{"bookingId":"b_…","when":"Thursday, 7:30am","whenShort":"Thursday","start":"…"},
+ "planning":{"bookingId":"b_…","title":"Plan December with JK","when":"Thursday, 7:30am","whenShort":"Thursday","start":"…"},
  "prep":Prep|null}
 // aim: the active goal's aim, else its title; null without a goal (then season and priorities are empty).
 // season: planned_on ?? start_date to target_date, null if either is missing. phaseWord < 0.34 "early days, building",
@@ -839,7 +943,7 @@ client's own (a coach gets 403).
 
 // Review. week: the week being looked back on (last week until Friday, then this one, as check-ins).
 {"locked":false,"week":"2026-11-16","label":"REVIEW · BEFORE YOUR SESSION",                       // "REVIEW · THIS WEEK" with no review booked
- "booking":{"bookingId":"b_…","when":"Sunday, 6pm","start":"…"}|null,
+ "booking":{"bookingId":"b_…","title":"Accountability with JK","when":"Sunday, 6pm","start":"…"}|null,
  "reflection":{"feeling":3,"feelingWord":"Steady","noticed":"…","sharedAt":"…"|null}|null,
  "commitments":[{"id":"cm_…","text":"Three sessions","outcome":"kept|mostly|missed|null"}],       // the week's, with the client's outcomes
  "session":{"pending":true,"with":"With JK · Sunday, 6pm",

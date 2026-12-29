@@ -1,6 +1,7 @@
 import { Platform } from 'react-native';
 import * as WebBrowser from 'expo-web-browser';
 import { post } from './api';
+import { setPaying } from './links';
 
 const RETURN = 'jkperformance://billing';
 export const platform = Platform.OS === 'ios' || Platform.OS === 'android' ? Platform.OS : 'web';
@@ -19,7 +20,9 @@ export async function openStripe(path: string, body: object = {}): Promise<Paid>
     while (w && !w.closed) await wait(500);
     return 'closed';
   }
-  const r = await WebBrowser.openAuthSessionAsync(url, RETURN);
+  setPaying(true);
+  // The link that brings them back can arrive a moment after this has its answer.
+  const r = await WebBrowser.openAuthSessionAsync(url, RETURN).finally(() => { setTimeout(() => setPaying(false), 1000); });
   if (r.type !== 'success') return 'closed';
   return new URL(r.url).searchParams.get('status') === 'success' ? 'success' : 'cancelled';
 }

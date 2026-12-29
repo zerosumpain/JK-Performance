@@ -10,7 +10,8 @@
  * happen for a client, with the messages rendered, and sends nothing.
  */
 import {
-  api, busy, clients as loadClients, confirmBox, fill, fmtDay, go, h, icon, londonParts, route, setCrumbs, todayLondon, toast,
+  addTo, api, avatar, busy, clients as loadClients, confirmBox, failed, fill, fmtDay, go, h, icon, londonParts,
+  route, setCrumbs, toast, todayLondon,
 } from './core.js';
 import {
   AI_SAFE, DAY_NAMES, DAY_SHORT, actionIcon, ago, catalogue, enc, rulesWords, runPill, sentence, statusPill, stepParts, stepProblem,
@@ -57,7 +58,8 @@ function templatePicker(anchor, onPick) {
     };
     search.addEventListener('input', draw);
     box.append(search, list);
-    api('GET', '/api/templates').then(r => { all = r.templates; draw(); }).catch(err => fill(list, h('p', { class: 'error' }, err.message)));
+    const load = () => api('GET', '/api/templates').then(r => { all = r.templates; draw(); }).catch(err => fill(list, failed(err, load)));
+    load();
     requestAnimationFrame(() => search.focus());
   }, { className: 'au-tpl-pop', label: 'Templates' });
 }
@@ -243,7 +245,7 @@ route('/automations/:id/:tab?', async (el, p, view) => {
     const t = a.trigger;
     const ev = t.type === 'event' ? cat.events.find(e => e.type === t.event) : null;
     const chips = [];
-    if (t.type === 'event' && whereWords(t.where)) chips.push(chip('filter_alt', whereWords(t.where)));
+    if (t.type === 'event' && whereWords(t.where, cat)) chips.push(chip('filter_alt', whereWords(t.where, cat)));
     if (ev?.aiDerived) chips.push(chip('auto_awesome', 'AI judgement: coach-side steps only', 'ai'));
     if (t.type === 'event' && t.event && !ev) chips.push(chip('hub', 'Not available yet', 'warn'));
     const kicker = { event: 'When', schedule: 'On a schedule', enters: 'When someone matches', manual: 'When you add someone' }[t.type];
@@ -381,7 +383,7 @@ route('/automations/:id/:tab?', async (el, p, view) => {
             tr.event ? null : h('option', { value: '', selected: true, disabled: true }, 'Choose what starts it…'),
             [...groups].map(([g, list]) => h('optgroup', { label: g }, list.map(e => h('option', { value: e.type, selected: e.type === tr.event }, `${e.label}${e.aiDerived ? ' (AI)' : ''}`)))));
           const ev = cat.events.find(e => e.type === tr.event);
-          const fields = whereFields(ev, cat);
+          const fields = whereFields(ev, cat, tr.where);
           const where = h('div', { class: 'au-where' });
           const set = (k, v) => { tr.where = { ...tr.where }; if (v === undefined) delete tr.where[k]; else tr.where[k] = v; changed(); };
           fill(where, fields.map(f => {
@@ -542,10 +544,11 @@ route('/automations/:id/:tab?', async (el, p, view) => {
       const pretend = a.trigger.type === 'event' ? h('input', { type: 'checkbox', role: 'switch', checked: true }) : null;
       const out = h('div', { class: 'au-test-out' }, h('div', { class: 'au-test-empty' }, icon('science', 28), h('p', { class: 't-quote-s' }, 'Pick a client to see their run, step by step.')));
       let select = null;
-      loadClients().then(list => {
+      const load = () => loadClients().then(list => {
         select = h('select', { id: 'au-test-client' }, list.map(c => h('option', { value: c.id }, c.name)));
         fill(pickBox, h('label', { for: 'au-test-client' }, 'Client'), select);
-      }).catch(err => fill(pickBox, h('p', { class: 'error' }, err.message)));
+      }).catch(err => fill(pickBox, failed(err, load)));
+      load();
       const run = h('button', { type: 'button', class: 'btn primary', onclick: e => busy(e.currentTarget, status, async () => {
         if (!select?.value) return;
         if (dirty) await save({ quiet: true });
@@ -567,7 +570,7 @@ route('/automations/:id/:tab?', async (el, p, view) => {
               t.skipped ? h('div', { class: 'au-tt-note warn' }, icon('block', 13), `Skipped: ${t.skipped}`) : null)))),
           h('p', { class: 'au-test-safe' }, icon('shield', 15), 'Nothing was sent, saved or logged. Test mode only reads.'));
       }) }, icon('science', 17), 'Run test');
-      body.append(h('p', { class: 'muted small' }, 'See exactly what this client would get and when, with every message filled in. Nothing is sent.'),
+      addTo(body, h('p', { class: 'muted small' }, 'See exactly what this client would get and when, with every message filled in. Nothing is sent.'),
         pickBox, pretend ? h('label', { class: 'switch au-switch-row' }, h('span', { class: 'grow' }, 'Pretend the trigger just happened', h('div', { class: 'small muted' }, triggerWords(a.trigger, cat))), pretend) : null,
         h('div', { class: 'row' }, run), status, out);
     }, { wide: true, className: 'au-test' });
@@ -591,11 +594,11 @@ route('/automations/:id/:tab?', async (el, p, view) => {
     const table = dataTable({
       label: 'Runs', rowKey: r => r.id, initialSort: { key: 'startedAt', dir: -1 },
       columns: [
-        { key: 'client', label: 'Client', sort: r => r.client?.name ?? '', render: r => h('span', { class: 'au-run-who' }, h('span', { class: 'avatar', style: { width: '28px', height: '28px', fontSize: '11px' } }, r.client?.initials ?? '?'), r.client?.name ?? 'Unknown') },
+        { key: 'client', phone: 'main', label: 'Client', sort: r => r.client?.name ?? '', render: r => h('span', { class: 'au-run-who' }, avatar(r.client?.initials ?? '?', 34), r.client?.name ?? 'Unknown') },
         { key: 'startedAt', label: 'Started', sort: true, render: r => h('span', { title: new Date(r.startedAt).toLocaleString('en-GB') }, ago(r.startedAt)) },
-        { key: 'status', label: 'Status', sort: true, render: r => runPill(r.status) },
-        { key: 'step', label: 'Where it is', render: r => h('span', { class: 'small' + (r.failed ? ' tone-attention' : '') }, r.current ? `${r.current.waiting ? 'Waiting, then: ' : ''}${r.current.description}` : `${r.log.at(-1)?.outcome ?? ''}${r.failed && r.status === 'done' ? ' · a step failed' : ''}`) },
-        { key: 'nextAt', label: 'Next', sort: true, align: 'right', render: r => (r.nextAt && r.status === 'active' ? whenWords(r.nextAt) : '—') },
+        { key: 'status', phone: 'end', label: 'Status', sort: true, render: r => runPill(r.status) },
+        { key: 'step', phone: 'sub', label: 'Where it is', render: r => h('span', { class: 'clamp2 au-run-step' + (r.failed ? ' tone-attention' : '') }, r.current ? `${r.current.waiting ? 'Waiting, then: ' : ''}${r.current.description}` : `${r.log.at(-1)?.outcome ?? ''}${r.failed && r.status === 'done' ? ' · a step failed' : ''}`) },
+        { key: 'nextAt', label: 'Next', sort: true, align: 'right', render: r => (r.nextAt && r.status === 'active' ? whenWords(r.nextAt) : '–') },
       ],
       rows: runs, onRow: openRun, empty: 'No runs match.',
     });
@@ -626,7 +629,7 @@ route('/automations/:id/:tab?', async (el, p, view) => {
   }
 
   function drawBody() {
-    if (tab === 'runs') { drawRuns().catch(err => fill(bodyBox, h('p', { class: 'error' }, err.message))); return; }
+    if (tab === 'runs') { drawRuns().catch(err => fill(bodyBox, failed(err, drawBody))); return; }
     fill(bodyBox, h('div', { class: 'au-build' }, h('div', { class: 'au-canvas-wrap' }, canvas), side));
     drawCanvas();
   }

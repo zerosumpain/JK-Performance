@@ -4,9 +4,10 @@ import { daySample, sleepByNight } from '../src/lib/health-core';
 import { OutboxCore, type Write } from '../src/lib/outbox-core';
 import { tickHabit, withTicks } from '../src/lib/habits';
 import { pence, preview } from '../src/lib/coach';
+import { awaited, setPaying } from '../src/lib/links';
+import { membershipLines } from '../src/lib/plans';
 import type { Message, Week, Workout } from '../src/lib/types';
-import { includes, offerLine, onOffer, yearlySaving, type Plan } from '../src/lib/plans';
-import { countLabel, defaults, isDone, nextSet, prescription, setPath, withPending } from '../src/lib/workout';
+import { countLabel, defaults, isDone, nextSet, prescription, setPath, stepped, withPending } from '../src/lib/workout';
 
 const set = (n: number, reps: number): Write => ({ method: 'PUT', path: `/api/workouts/w/items/i/sets/${n}`, body: { load: '20', reps } });
 const refuse = (status: number) => Object.assign(new Error('no'), { status });
@@ -69,6 +70,10 @@ test('the next set starts from the last one, or from what JK wrote', () => {
   assert.deepEqual(defaults(withPending(workout, [{ ...set(1, 9), body: { load: '22.5', reps: 9 } }]).items[0]), { load: '22.5', reps: '9' });
   assert.equal(prescription(workout.items[0]), 'Two sets of 8-10 at 20 kg');
 });
+test('a press of + or - keeps a pair a pair, and is not offered for what is not a weight', () => {
+  assert.deepEqual([stepped('2×24', 1), stepped('2×24', -1), stepped('2 x 22.5 kg', 1), stepped('24', 1), stepped('22,5 kg', -1), stepped('', 1), stepped('1', -1), stepped('8', 1, 1)], ['2×26', '2×22', '2×25', '26.5', '20', '2.5', '0', '9']);
+  assert.deepEqual(['BW', 'Red band', '20-25', '70%', 'BW+10', '3×8×20'].map(x => stepped(x, 1)), [null, null, null, null, null, null]);
+});
 
 test('two trackers recording the same night count once, on the day it ends', () => {
   const at = (d: number, h: number, m = 0) => new Date(2026, 11, d, h, m);
@@ -99,34 +104,24 @@ test('a habit ticked with no signal stays ticked, on its own day only', () => {
   assert.deepEqual([off.doneToday, off.progress, off.week![2]], [false, 0.5, null]);
 });
 
-const plan = (id: string, more: Partial<Plan> = {}): Plan => ({ id, name: id, monthlyPence: 10_000, annualPence: 102_000, credits: 0, features: ['programme', 'messaging', 'habits'], listed: true, soldOnPhones: true, ...more });
-test('phones offer only what they may sell, and the plan someone has always shows', () => {
-  const all = [plan('none'), plan('app-only', { soldOnPhones: false }), plan('hidden', { listed: false }), plan('full')];
-  const ids = (now: string, phone: boolean) => onOffer(all, now, phone).map(p => p.id);
-  assert.deepEqual(ids('none', true), ['full']);
-  assert.deepEqual(ids('none', false), ['app-only', 'full']);
-  assert.deepEqual(ids('app-only', true), ['app-only', 'full']);
-  assert.deepEqual(ids('hidden', false), ['app-only', 'hidden', 'full']);
-  assert.equal(yearlySaving(all), 15);
-});
-test('a bigger plan says "Everything in" the one before it, and only then', () => {
-  const small = plan('Small'), big = plan('Big', { credits: 2, features: ['programme', 'messaging', 'habits', 'sessions', 'checkin'] });
-  const titles = new Map([['programme', 'Your programme'], ['messaging', 'Message JK'], ['habits', 'Habits'], ['sessions', '1:1 sessions'], ['checkin', 'Check-in']]);
-  assert.deepEqual(includes(big, small, titles), ['Everything in Small', '2 sessions with JK a month', 'Check-in']);
-  assert.deepEqual(includes(big, undefined, titles).length, 5);
-  assert.deepEqual(includes(small, big, titles), ['Your programme', 'Message JK', 'Habits']);
-});
-
-test('an offer says what the first payment is and what follows, for the way they pay', () => {
-  const p = plan('Big', { monthlyPence: 9900, annualPence: 101_000, offer: { name: 'January', endsOn: null, monthlyPence: 7920, annualPence: 101_000 } });
-  assert.equal(offerLine(p, 'month'), 'January: £79.20 for your first month, then £99.');
-  assert.equal(offerLine(p, 'year'), null);
-  assert.equal(offerLine(plan('Big'), 'month'), null);
-});
 test('amounts typed by hand become pence, or nothing', () => {
   assert.deepEqual(['55', '£55.50', '1,200', ' 4.5 ', '0', '5.555', 'ten', '-5', ''].map(pence), [5500, 5550, 120000, 450, null, null, null, null, null]);
 });
 test('a conversation is previewed in a line', () => {
   const m = (over: Partial<Message>) => ({ id: 'm', clientId: 'c', fromId: 'x', fromRole: 'client', text: 'Hi\nthere', at: '', readAt: null, ...over }) as Message;
   assert.deepEqual([null, m({}), m({ fromRole: 'coach', text: 'Pay here: https://x.test/pay/i/1' }), m({ voice: { url: '/v', durationSec: 9 } })].map(preview), ['No messages yet', 'Hi there', 'You: Pay here:', 'Voice note']);
+});
+test('a link someone is already waiting for opens no page of its own', () => {
+  assert.equal(awaited('jkperformance://auth?state=a&code=b', false), null);
+  assert.equal(awaited('jkperformance:///auth?state=a&code=b', true), '/');
+  const back = 'jkperformance://billing?status=success';
+  assert.equal(awaited(back, false), back);
+  setPaying(true);
+  assert.deepEqual([awaited(back, false), awaited(back, true), awaited('jkperformance://news', false)], [null, back, 'jkperformance://news']);
+  setPaying(false);
+});
+test('the 1st of the month an old saved answer gives is not a renewal', () => {
+  const old = { plan: 'elite', planName: 'Elite', creditsLeft: 0, creditsTotal: 4, renewsOn: '2027-01-01', subscription: null };
+  assert.deepEqual(membershipLines(old), []);
+  assert.deepEqual(membershipLines({ ...old, price: null }), ['Renews Friday 1 January']);
 });

@@ -8,8 +8,9 @@
  * Every piece of task text goes on the page through h() (textContent).
  */
 import {
-  addDays, api, avatar, button, clients, confirmBox, errorLine, fill, firstName, fmtDay, fmtRelative, fmtTime, h, icon, londonParts, link, live, mondayOf,
-  registerClientAction, registerClientTab, registerCommand, registerNav, registerPanel, registerQuickCreate, registerWidget, ring, route, setCrumbs, toast, todayLondon,
+  addDays, api, avatar, button, clients, confirmBox, errorLine, failed, fill, firstName, fmtDay, fmtRelative,
+  fmtTime, h, icon, link, live, londonParts, mondayOf, registerClientAction, registerClientTab, registerCommand,
+  registerNav, registerPanel, registerQuickCreate, registerWidget, ring, route, setCrumbs, toast, todayLondon,
 } from './core.js';
 import { dateField, emptyHero, inlineEdit, kanban, kbd, menu, openPanel, pageHead, segmentedNav, skeleton, slideOver, timeField } from './ui.js';
 
@@ -238,7 +239,7 @@ export function openNewTask({ client = null } = {}) {
     const qa = quickAdd({ fixedClient: client, autofocus: true, onCreated: task => { close(); openPanel('task', task.id); } });
     body.append(h('p', { class: 'muted small tk-new-line' }, 'Write it the way you’d say it. Enter adds it; you can fill in the rest after.'), qa);
     requestAnimationFrame(() => qa.focus());
-  });
+  }, { guard: true });
 }
 
 // MARK: - Cards and rows
@@ -309,7 +310,7 @@ route('/tasks', async (el, _params, view) => {
   let filter = 'all';
   const sub = h('span');
   const ringBox = h('span', { class: 'tk-week' });
-  const head = pageHead({ eyebrow: 'Schedule', title: 'Tasks', accent: 'in hand', sub, actions: [ringBox, h('button', { type: 'button', class: 'btn primary', onclick: () => openNewTask() }, icon('add', 18), 'New task')] });
+  const head = pageHead({ eyebrow: 'Schedule', title: 'Tasks', sub, actions: [ringBox, h('button', { type: 'button', class: 'btn primary', onclick: () => openNewTask() }, icon('add', 18), 'New task')] });
   const qa = quickAdd();
   const filters = segmentedNav([['all', 'Everything'], ['clients', 'About clients'], ['mine', 'My own'], ['high', 'High priority']], filter, v => { filter = v; draw(); }, { label: 'Show' });
   const boardBox = h('div', { class: 'tk-board' }, skeleton('table', { rows: 4 }));
@@ -357,7 +358,7 @@ route('/tasks', async (el, _params, view) => {
     try {
       data = await api('GET', '/api/tasks');
       if (view.fresh()) draw();
-    } catch (err) { if (view.fresh()) boardBox.replaceChildren(errorLine(err)); }
+    } catch (err) { if (view.fresh()) boardBox.replaceChildren(failed(err, () => load())); }
   }
   let pending = null;
   const reload = () => { clearTimeout(pending); pending = setTimeout(load, 120); };

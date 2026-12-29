@@ -78,7 +78,7 @@ export function calendarFor(db, user) {
       WHERE b.coach_id=? AND b.cancelled_at IS NULL AND b.start>=? ORDER BY b.start`).all(user.id, from);
     for (const b of rows) {
       events.push(event({ uid: b.id, start: b.start, end: b.end, location: b.location,
-        title: b.kind === 'group' ? b.title : `${b.client_name ?? 'Client'} · ${b.title}`, description: kindLabel[b.kind] }));
+        title: b.kind === 'group' ? b.title : `${b.client_name ?? 'Client'} · ${b.title}`, description: b.type_name ?? kindLabel[b.kind] }));
     }
     // Desk v2 (F20): time off and holds go out too. A hold is titled by its kind ("Consult", "Trial")
     // or, for admin time, its own title; a lead's name never leaves in the feed.
@@ -99,7 +99,7 @@ export function calendarFor(db, user) {
       (client_id=? OR id IN (SELECT booking_id FROM class_attendees WHERE user_id=?)) ORDER BY start`).all(from, user.id, user.id);
     for (const b of rows) {
       events.push(event({ uid: b.id, start: b.start, end: b.end, location: b.location, title: b.title,
-        description: [kindLabel[b.kind], coach && `with ${coach}`].filter(Boolean).join(' · ') }));
+        description: [b.type_name ?? kindLabel[b.kind], coach && `with ${coach}`].filter(Boolean).join(' · ') }));
     }
     const workouts = db.prepare('SELECT * FROM workouts WHERE client_id=? AND published=1 AND starts_at IS NOT NULL AND date>=? ORDER BY date')
       .all(user.id, addDays(londonDay(), -30));

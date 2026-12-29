@@ -5,10 +5,11 @@
  * saves, and Win back). Every play opens a flow the coach finishes by hand.
  */
 import {
-  api, avatar, errorLine, fill, firstName, fmtRelative, fmtShort, go, h, hasFeature, icon, link, londonParts, route, setCrumbs, sparkline,
+  api, avatar, failed, fill, firstName, fmtRelative, fmtShort, go, h, hasFeature, icon, link, londonParts, route,
+  setCrumbs, sparkline,
 } from './core.js';
 import { barChart, donut } from './charts.js';
-import { emptyHero, menu, pageHead, scoreRing, skeleton, tabs } from './ui.js';
+import { emptyHero, factRow, menu, pageHead, scoreRing, skeleton, tabs } from './ui.js';
 import { BAND, EXIT, exitTone, inDays, openEnd, openMessage, openPause, stagePill, trendChip } from './f-crm.js';
 
 const enc = encodeURIComponent;
@@ -21,7 +22,7 @@ route('/retention/:tab?', async (el, params, view) => {
   const sub = h('span', null, 'Who is slipping, what is running out, and who has left.');
   const body = h('div', { class: 'rt-body' });
   el.append(
-    pageHead({ eyebrow: 'Clients', title: 'Retention', accent: 'radar', sub, actions: [link('/segments', { class: 'btn' }, icon('filter_alt', 18), 'Segments')] }),
+    pageHead({ eyebrow: 'Clients', title: 'Retention', sub, actions: [link('/segments', { class: 'btn' }, icon('filter_alt', 18), 'Segments')] }),
     tabs(TABS, tab, id => go(`/retention/${id}`), { label: 'Retention' }),
     body);
   if (tab === 'radar') await radar(body, view, sub);
@@ -34,30 +35,25 @@ route('/retention/:tab?', async (el, params, view) => {
 const COLUMNS = [
   { key: 'watch', label: 'Watch', tone: 'attention', icon: 'visibility', empty: 'Nobody drifting into Watch.' },
   { key: 'atRisk', label: 'At risk', tone: 'urgent', icon: 'warning', empty: 'Nobody at risk right now.' },
-  { key: 'suggested', label: 'Churn suggested', tone: 'data', icon: 'heart_broken', empty: 'No one looks like they have stopped.' },
+  { key: 'suggested', label: 'May have stopped', tone: 'data', icon: 'heart_broken', empty: 'No one looks like they have stopped.' },
 ];
 
 async function radar(box, view, sub) {
   fill(box, h('div', { class: 'rt-cols' }, COLUMNS.map(() => h('div', { class: 'rt-col' }, skeleton('card'), skeleton('card')))));
   let r;
-  try { r = await api('GET', '/api/retention'); } catch (err) { if (view.fresh()) fill(box, errorLine(err)); return; }
+  try { r = await api('GET', '/api/retention'); } catch (err) { if (view.fresh()) fill(box, failed(err, () => radar(box, view, sub))); return; }
   if (!view.fresh()) return;
   const offer = await hasFeature('offers');
   const total = r.watch.length + r.atRisk.length + r.suggested.length;
   fill(sub, total ? `${r.watch.length} to watch · ${r.atRisk.length} at risk · ${r.suggested.length} may have stopped. ${r.stats.saves90 ? `${r.stats.saves90} saved in the last 90 days.` : ''}` : 'Everyone is on track. Nothing to rescue today.');
   const reload = () => radar(box, view, sub);
   fill(box,
-    h('div', { class: 'rt-kpis' },
-      kpi(String(r.atRisk.length + r.suggested.length), 'need you now', 'urgent'),
-      kpi(String(r.watch.length), 'to watch', 'attention'),
-      kpi(String(r.stats.saves90), 'saves · 90 days', 'ok'),
-      kpi(String(r.stats.ended12), 'left · 12 months', 'data')),
+    factRow([{ label: 'Need you now', value: String(r.atRisk.length + r.suggested.length), tone: r.atRisk.length + r.suggested.length ? 'urgent' : null }, { label: 'To watch', value: String(r.watch.length) },
+      { label: 'Kept in 90 days', value: String(r.stats.saves90) }, { label: 'Left in 12 months', value: String(r.stats.ended12) }], { className: 'rt-kpis' }),
     h('div', { class: 'rt-cols' }, COLUMNS.map(col => h('section', { class: `rt-col rt-${col.key}`, 'aria-label': col.label },
-      h('header', { class: 'rt-col-head' }, h('span', { class: `rt-col-icon tone-${col.tone}` }, icon(col.icon, 18)), h('h2', null, col.label), h('span', { class: 'ui-count' }, String(r[col.key].length))),
+      h('header', { class: 'rt-col-head' }, h('h2', null, col.label), h('span', { class: 'ui-count' }, String(r[col.key].length))),
       r[col.key].length ? r[col.key].map(c => radarCard(c, { offer, reload })) : h('p', { class: 'rt-empty small muted' }, col.empty)))));
 }
-
-const kpi = (n, label, tone) => h('div', { class: 'rt-kpi' }, h('span', { class: `rt-kpi-dot bg-${tone}`, 'aria-hidden': 'true' }), h('span', { class: 'rt-kpi-n t-num' }, n), h('span', { class: 'small muted' }, label));
 
 function radarCard(c, { offer, reload }) {
   const client = c.client;
@@ -84,7 +80,7 @@ function radarCard(c, { offer, reload }) {
         h('div', { class: 'grow' }, h('div', { class: 'strong clamp1' }, client.name), h('div', { class: 'row gap4' }, h('span', { class: 'tiny faint' }, 'Stage'), stagePill(c.stage, { small: true })))),
       // The ring is the score, captioned "Health" in its band's colour: the column and the Stage chip carry the words.
       scoreRing(c.health, { size: 46, label: `Health score, ${BAND[c.band]?.word ?? 'no score'}`, band: { word: 'Health', tone: BAND[c.band]?.tone ?? 'data' } })),
-    h('div', { class: 'rt-spark' }, h('span', { class: `tone-${tone}` }, sparkline(c.series, { width: 200, height: 34, label: `Health over 30 days, now ${c.health ?? 'unknown'}` })), trendChip(c.trend)),
+    (c.series ?? []).filter(v => v !== null).length < 3 ? null : h('div', { class: 'rt-spark' }, h('span', { class: `tone-${tone}` }, sparkline(c.series, { width: 200, height: 34, label: `Health over 30 days, now ${c.health ?? 'unknown'}` })), trendChip(c.trend)),
     c.suggested && c.why ? h('p', { class: 'rt-why' }, icon('heart_broken', 16), `Looks like ${firstName(client.name)} has stopped: ${c.why}.`) : null,
     c.reasons.length ? h('ul', { class: 'rt-reasons' }, c.reasons.map(t => h('li', null, t))) : null,
     h('div', { class: 'rt-meta tiny muted' },
@@ -99,14 +95,14 @@ function radarCard(c, { offer, reload }) {
 // MARK: - Renewals
 
 const KIND = {
-  package: { word: 'Package', icon: 'inventory_2', tone: 'accent' }, schedule: { word: 'Billing', icon: 'event_repeat', tone: 'data' },
-  campaign: { word: 'Campaign', icon: 'rocket_launch', tone: 'ok' }, upgrade: { word: 'Upgrade', icon: 'workspace_premium', tone: 'accent' },
+  package: { word: 'Pack', icon: 'inventory_2', tone: 'accent' }, schedule: { word: 'Billing', icon: 'event_repeat', tone: 'data' },
+  plan: { word: 'Plan', icon: 'event_busy', tone: 'data' }, campaign: { word: 'Campaign', icon: 'rocket_launch', tone: 'ok' }, upgrade: { word: 'Upgrade', icon: 'workspace_premium', tone: 'accent' },
 };
 
 async function renewals(box, view) {
   fill(box, skeleton('table', { rows: 5 }));
   let items;
-  try { ({ items } = await api('GET', '/api/retention/renewals?days=30')); } catch (err) { if (view.fresh()) fill(box, errorLine(err)); return; }
+  try { ({ items } = await api('GET', '/api/retention/renewals?days=30')); } catch (err) { if (view.fresh()) fill(box, failed(err, () => renewals(box, view))); return; }
   if (!view.fresh()) return;
   const upgrades = items.filter(i => i.kind === 'upgrade');
   const due = items.filter(i => i.kind !== 'upgrade');
@@ -121,7 +117,7 @@ async function renewals(box, view) {
         const k = KIND[i.kind] ?? { word: i.kind, icon: 'event', tone: 'data' };
         const day = i.on ? londonParts(`${i.on}T12:00:00Z`).day : null;
         return h('li', { class: 'rt-renew-row' },
-          h('div', { class: 'rt-date' }, day ? [h('span', { class: 'rt-date-m' }, MONTH[Number(day.slice(5, 7)) - 1]), h('span', { class: 'rt-date-d t-num' }, String(Number(day.slice(8))))] : h('span', { class: 'rt-date-d' }, '—')),
+          h('div', { class: 'rt-date' }, day ? [h('span', { class: 'rt-date-m' }, MONTH[Number(day.slice(5, 7)) - 1]), h('span', { class: 'rt-date-d t-num' }, String(Number(day.slice(8))))] : h('span', { class: 'rt-date-d' }, '–')),
           avatar(i.client.initials || i.client.name, 34),
           h('div', { class: 'grow' }, h('div', { class: 'strong' }, link(`/clients/${enc(i.client.id)}`, null, i.client.name), ' · ', h('span', { class: 'muted' }, i.label)),
             h('div', { class: 'small muted' }, [i.detail, day ? inDays(day) : null].filter(Boolean).join(' · '))),
@@ -135,7 +131,7 @@ async function renewals(box, view) {
         h('div', { class: 'row gap8' }, avatar(i.client.initials || i.client.name, 40), h('div', { class: 'grow' }, h('div', { class: 'strong' }, i.client.name), h('div', { class: 'small tone-accent' }, i.label))),
         h('div', { class: 'small muted' }, i.detail),
         h('div', { class: 'row gap4' }, h('button', { type: 'button', class: 'btn small primary', onclick: () => play(i) }, icon('workspace_premium', 16), 'Suggest it'),
-          link(`/clients/${enc(i.client.id)}`, { class: 'btn small text' }, 'Open'))))) : h('p', { class: 'small muted' }, 'No one fits yet. Foundation and Performance clients with adherence over 80% and health over 75 appear here.')));
+          link(`/clients/${enc(i.client.id)}`, { class: 'btn small text' }, 'Open'))))) : h('p', { class: 'small muted' }, 'No one fits yet. Clients with a dearer plan to move up to, adherence over 80% and health over 75 appear here.')));
 }
 
 // MARK: - Ended
@@ -143,7 +139,7 @@ async function renewals(box, view) {
 async function ended(box, view) {
   fill(box, skeleton('chart'));
   let list, r;
-  try { [{ clients: list }, r] = await Promise.all([api('GET', '/api/retention/ended?months=12'), api('GET', '/api/retention')]); } catch (err) { if (view.fresh()) fill(box, errorLine(err)); return; }
+  try { [{ clients: list }, r] = await Promise.all([api('GET', '/api/retention/ended?months=12'), api('GET', '/api/retention')]); } catch (err) { if (view.fresh()) fill(box, failed(err, () => ended(box, view))); return; }
   if (!view.fresh()) return;
   const months = r.stats.churn.map(m => ({ label: MONTH[Number(m.month.slice(5)) - 1], value: m.n, tone: 1 }));
   const reasons = r.stats.reasons.map(x => ({ label: x.label, value: x.n, tone: exitTone(x.reason) }));

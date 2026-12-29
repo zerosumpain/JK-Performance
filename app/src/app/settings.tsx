@@ -1,7 +1,7 @@
 import Constants from 'expo-constants';
 import { router } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
-import { Linking, View } from 'react-native';
+import { Linking } from 'react-native';
 import { API_URL, del, post, put } from '@/lib/api';
 import { exportMine } from '@/lib/export';
 import { connectHealth, eraseHealth, healthAvailable, previewHealth, sourceName, syncHealth, useHealth } from '@/lib/health';
@@ -12,8 +12,7 @@ import type { SignedIn } from '@/lib/signin';
 import type { HealthDevices } from '@/lib/types';
 import { checkForUpdate, restart, versionLine } from '@/lib/updates';
 import { confirm } from '@/ui/confirm';
-import { Bar, Card, Label, Note, Page, Row, Toggle, useAction } from '@/ui/kit';
-import { gap } from '@/ui/theme';
+import { Head, Note, Page, Row, Slab, Toggle, useAction } from '@/ui/kit';
 
 export default function Settings() {
   const { me, signOut, visit, visiting } = useSession();
@@ -41,39 +40,37 @@ export default function Settings() {
   });
 
   return (
-    <Page>
-      <Bar title="Settings" onBack={() => (router.canGoBack() ? router.back() : router.replace(me?.role === 'coach' ? '/day' : '/today'))} />
+    <Page news={act.error ?? said}>
+      <Head title="Settings" line={[me?.name, me?.membership?.planName ?? (me?.role === 'coach' ? 'Trainer' : null)].filter(Boolean).join(', ')} back={() => (router.canGoBack() ? router.back() : router.replace(me?.role === 'coach' ? '/day' : '/today'))} />
       {said ? <Note icon="check">{said}</Note> : null}
       {act.error || health.error ? <Note icon="offline">{act.error ?? health.error!}</Note> : null}
-      <Section title="You">
-        <Row first title={me?.name ?? ''} detail={me?.membership?.planName ?? (me?.role === 'coach' ? 'Trainer' : null)} />
-      </Section>
       {me?.role === 'client' ? (
-        <Section title="Yours">
+        <Section>
           <Row first title="Progress" onPress={() => router.push('/progress')} />
           <Row title="Notes from JK" onPress={() => router.push('/letters')} />
           <Row title="Guides" onPress={() => router.push('/guides')} />
           <Row title="News and offers" onPress={() => router.push('/news')} />
           <Row title="Plans and prices" onPress={() => router.push('/billing')} />
           <Row title="Invoices" onPress={() => router.push('/invoices')} />
+          <Row title="About JK" onPress={() => router.push('/about')} />
         </Section>
       ) : null}
       {me?.role === 'coach' ? (
-        <Section title="Yours">
+        <Section>
           <Row first title="Sign-in" detail="Your code, backup codes and devices" onPress={() => router.push('/security')} />
           <Row title="Trainers" detail="Add another trainer, or hand over" onPress={() => router.push('/team')} />
-          <Row title="Open the website" detail="Programmes, prices, calendar and settings" onPress={() => { void Linking.openURL(`${API_URL}/desk`); }} />
+          <Row title="Open the website" detail="Everything else you do in the studio" onPress={() => { void Linking.openURL(`${API_URL}/desk`); }} />
           <Row title="See what clients see" detail="Opens Sam, a made-up client" onPress={() => { void act.run(async () => { await visit(await post<SignedIn>('/api/auth/demo-client')); router.replace('/today'); }); }} />
         </Section>
       ) : null}
       <Section title="Notifications">
         {push === 'off' ? <Row first title="Turn on notifications" detail={me?.role === 'coach' ? 'When a client needs you' : 'When JK replies, or a session changes'} onPress={() => { void act.run(async () => { await turnOnPush(); look(); }); }} />
           : push === 'blocked' ? <Row first title="Notifications are off" detail="Turn them on in your phone's settings" onPress={() => { void Linking.openSettings(); }} />
-          : <Row first title="Notifications" value={push === 'on' ? 'On' : 'Not on this device'} />}
+          : <Row first title="Notifications" value={push === 'on' ? 'On' : undefined} detail={push === 'on' ? null : 'Not on this device'} />}
       </Section>
       {me?.role === 'client' ? (
         <Section title="Health">
-          {!canHealth ? <Row first title={sourceName} value="Not on this device" />
+          {!canHealth ? <Row first title={sourceName} detail="Not on this device" />
             : health.on ? <Row first title={sourceName} detail={health.syncing ? 'Updating…' : health.lastSync ? `Updated ${new Date(health.lastSync).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : 'Connected'} value="Update" onPress={() => { void syncHealth(); }} />
             : <Row first title={`Connect ${sourceName}`} detail="Fills in steps, sleep and workouts for you" onPress={() => { void connect(); }} />}
           {devices.data ? <Toggle title="Let JK see it" detail="You can change this at any time" value={devices.data.sharing} disabled={act.busy} onChange={share => { void act.run(async () => { devices.setData(await put<HealthDevices>('/api/health/sharing', { share })); }); }} /> : null}
@@ -94,4 +91,4 @@ export default function Settings() {
     </Page>
   );
 }
-const Section = ({ title, children }: { title: string; children: React.ReactNode }) => <View style={{ gap: gap.m }}><Label>{title}</Label><Card style={{ paddingVertical: 0 }}>{children}</Card></View>;
+const Section = ({ title, children }: { title?: string; children: React.ReactNode }) => <Slab title={title} style={title ? { paddingBottom: 0 } : { paddingVertical: 0 }}>{children}</Slab>;

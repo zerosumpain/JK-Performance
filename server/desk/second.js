@@ -2,7 +2,7 @@
  * A coach's second step (server/second.mjs): the code screen after Apple, Google or
  * a sign-in code, and Settings › Sign-in, which looks after it.
  */
-import { api, busy, button, card, confirmBox, errorLine, field, fill, fmtRelative, h, icon, registerSettingsSection, setToken, sheet, svgEl, toast } from './core.js';
+import { api, busy, button, confirmBox, errorLine, field, fill, fmtRelative, h, icon, registerSettingsSection, setToken, sheet, svgEl, toast } from './core.js';
 
 const codeInput = (backup = true) => h('input', { type: 'text', inputmode: backup ? 'text' : 'numeric', autocomplete: 'one-time-code', autocapitalize: 'characters', spellcheck: 'false', maxlength: '14', class: 'sec-code' });
 const digits = input => input.value.trim();
@@ -73,18 +73,18 @@ export function askCode(title, detail, ok, run, { danger = false } = {}) {
     const yes = button(ok, send, { kind: danger ? 'danger-fill' : 'primary' });
     body.append(h('p', { class: 'muted m0' }, detail), h('form', { onsubmit: e => { e.preventDefault(); send(); } }, field('Code from your authenticator app', input)), status);
     queueMicrotask(() => input.focus());
-    return h('div', { class: 'row end' }, button('Cancel', () => close()), yes);
+    return h('div', { class: 'row end' }, button('Cancel', () => close.leave()), yes);
   });
 }
 
 const showCodes = codes => sheet('New backup codes', (body, close) => { body.append(backupCodes(codes, () => close(), 'I’ve saved them')); });
 
 async function signInSection(box) {
-  const list = h('div'), status = h('div', { role: 'status' });
+  const list = h('div', { class: 'set-in' }), status = h('div', { role: 'status' });
   const draw = async () => {
     const s = await api('GET', '/api/auth/security');
     const others = s.devices.filter(d => !d.here).length;
-    const row = (glyph, title, detail, act) => h('div', { class: 'sec-row' }, icon(glyph, 20), h('div', { class: 'grow' }, h('div', { class: 'strong' }, title), h('div', { class: 'small muted' }, detail)), act);
+    const row = (glyph, title, detail, act) => h('div', { class: 'sec-row' }, icon(glyph, 22), h('div', { class: 'grow' }, h('div', { class: 'strong' }, title), h('div', { class: 'muted' }, detail)), act);
     const newCodes = async () => {
       const out = await askCode('Make new backup codes?', 'The old ones stop working.', 'Make new codes', code => api('POST', '/api/auth/backup-codes', { code }));
       if (out) { await showCodes(out.backupCodes); draw(); }
@@ -96,20 +96,19 @@ async function signInSection(box) {
       draw();
     };
     fill(list,
-      card(null, s.required
+      h('section', { class: 'slab' }, s.required
         ? [row('shield', 'Sign-in code is on', `Asked for on every new device. Set up ${fmtRelative(s.since)}.`, button('Change phone', newPhone, { small: true })),
           row('key', `${s.backupLeft} backup code${s.backupLeft === 1 ? '' : 's'} left`, 'For when you don’t have your phone.', button('New codes', newCodes, { small: true }))]
         : row('shield', 'No sign-in code on the demo account', 'Real coaches enter a code from their phone on every new device.', null)),
-      h('h3', { class: 'set-h' }, 'Where you’re signed in'),
-      card(null, s.devices.slice(0, 8).map(d => row(d.kind === 'web' ? 'desktop_windows' : 'smartphone', d.kind === 'web' ? 'Website' : 'Phone app', `${d.here ? 'This one · signed in' : 'Signed in'} ${fmtRelative(d.signedInAt)}`, null)),
-        s.devices.length > 8 ? h('p', { class: 'small muted' }, `And ${s.devices.length - 8} more.`) : null),
+      h('section', { class: 'slab' }, h('h2', null, 'Where you’re signed in'), s.devices.slice(0, 8).map(d => row(d.kind === 'web' ? 'desktop_windows' : 'smartphone', d.kind === 'web' ? 'Website' : 'Phone app', `${d.here ? 'This one, signed in' : 'Signed in'} ${fmtRelative(d.signedInAt)}`, null)),
+        s.devices.length > 8 ? h('p', { class: 'muted' }, `And ${s.devices.length - 8} more.`) : null),
       others && s.required ? button('Sign out everywhere else', async e => {
         if (!await confirmBox('Sign out everywhere else?', { ok: 'Sign out', danger: true, detail: 'Every other browser and phone needs signing in again, with a code. This one stays signed in.' })) return;
         const out = await busy(e.target, status, () => api('DELETE', '/api/auth/sessions'));
         if (out) { toast('Signed out everywhere else'); draw(); }
       }) : null);
   };
-  box.append(h('h2', { class: 'set-h' }, 'Sign-in'), list, status);
+  box.append(list, status);
   await draw();
 }
 registerSettingsSection({ id: 'sign-in', label: 'Sign-in', icon: 'shield', order: 14, render: signInSection });

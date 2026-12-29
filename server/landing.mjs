@@ -1,173 +1,275 @@
-import { apkInfo } from './android.mjs';
+import { createHash } from 'node:crypto';
+import { asset } from './siteassets.mjs';
+import { DEFAULT_PLANS, FEATURES, nowPence } from './plans.mjs';
+import { frequency, PER_WORDS } from './prices.mjs';
+import { QUESTIONS } from './site.mjs';
+import { csp, digits, doc, enquiryForm, esc, foot, gbp, mailto, mark, num, plainMail, plate, TICK, word } from './sitekit.mjs';
 
 /**
- * The public home page (/): a five-second intro, then Client login / Coach login.
+ * The home page (/), drawn from sitePage() and nothing else: every price, plan,
+ * pack and offer is the one the app shows, and whatever the trainer has not
+ * filled in is left out. ("Cast iron": the logo is a weight plate, and coaching
+ * is loading a bar.)
  *
- * - Pure CSS, no script: the page's CSP allows inline styles and our own fonts only.
- * - Every element's resting style IS the end of the intro; the animations run from
- *   hidden into it (fill-mode both). So "no animation" (Skip, reduced motion, a
- *   browser that drops CSS animation) always shows the finished page.
- * - Client login reveals the app downloads with :target (#client); Skip is #skip.
- * - The Android button carries the private download token from config, so the
- *   token is never in the repo. rel=nofollow keeps crawlers off the APK.
- *
- * Timeline: rings draw 0–1.8s · JK rises 1.0–2.1s · dot 2.0s · pulse + sheen 2.2–3.4s ·
- * Plan. Act. Review. 3.0–4.0s · rings dim, buttons rise 4.2–5.0s.
+ * It is complete without a script: how often to pay is a row of radios, questions
+ * are <details>, the form posts. home.js and intro.js add only movement, and
+ * the page is finished at every moment without them.
  */
+const DEFAULT_HEADLINE = 'Train with JK.';
+// Asked as the page is made: site.mjs, where the questions are, imports this file too.
+const isRenewal = x => QUESTIONS.includes(x) && /renew until/.test(x.a);
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const longDay = d => { const [, m, day] = d.split('-').map(Number); return `${day} ${MONTHS[m - 1]}`; };
+const paras = t => t.split(/\n+/).map(s => s.trim()).filter(Boolean).map(s => `<p>${esc(s)}</p>`).join('');
+const button = (href, label, c = '', extra = '') => `<a class="btn${c ? ` ${c}` : ''}" href="${esc(href)}"${extra}><span>${label}</span></a>`;
 
-const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+/** Our own pictures: AVIF where it is understood, WebP where it is not. */
+const plateImg = (name, sizes, { lazy = false } = {}) => `<picture><source type="image/avif" srcset="${[720, 1100, 1400].map(n => `${asset(`${name}-${n}.avif`)} ${n}w`).join(',')}" sizes="${sizes}"><img src="${asset(`${name}-1400.webp`)}" srcset="${asset(`${name}-720.webp`)} 720w,${asset(`${name}-1400.webp`)} 1400w" sizes="${sizes}" width="1400" height="1400" alt=""${lazy ? ' loading="lazy" decoding="async"' : ' fetchpriority="high"'}></picture>`;
+const bigPlate = (sizes, o) => `${plateImg('plate', sizes, o)}<div class="turn">${plateImg('plate-letters', sizes, o)}</div>`;
 
-const CSS = `
-@font-face{font-family:"Inter Display";font-style:normal;font-weight:800;font-display:block;src:url("/desk/fonts/inter-display-extrabold.woff2") format("woff2")}
-@font-face{font-family:"Newsreader";font-style:normal;font-weight:200 800;font-display:swap;src:url("/desk/fonts/newsreader-roman.woff2") format("woff2")}
-@font-face{font-family:"Newsreader";font-style:italic;font-weight:200 800;font-display:swap;src:url("/desk/fonts/newsreader-italic.woff2") format("woff2")}
-:root{color-scheme:dark;--bg:#050505;--text:#F2F2F2;--muted:#A3A3A3;--faint:#6E6E6E;--hair:#262626;
-  --chrome:linear-gradient(170deg,#FAFAFA 0%,#BEBEBE 55%,#E8E8E8 100%);
-  --sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
-  /* The JK. mark's own face: the app icon and the apps' intro art are drawn in Inter Display ExtraBold */
-  --brand:"Inter Display",var(--sans);
-  --serif:"Newsreader",Georgia,"Times New Roman",serif;--ease:cubic-bezier(.2,0,0,1);--spring:cubic-bezier(.3,1.4,.5,1)}
-*{box-sizing:border-box}
-html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
-html,body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 var(--sans);-webkit-font-smoothing:antialiased;-webkit-tap-highlight-color:transparent}
-a{color:inherit}
-.t{position:fixed;top:0;left:0}
-.stage{position:relative;min-height:100vh;min-height:100svh;display:flex;flex-direction:column;align-items:center;justify-content:center;
-  padding:max(24px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));
-  overflow:hidden;isolation:isolate}
-.stage::before{content:"";position:absolute;inset:-20%;z-index:-1;pointer-events:none;
-  background:radial-gradient(closest-side at 50% 42%,rgba(255,255,255,.10),rgba(255,255,255,.03) 45%,transparent 70%);
-  animation:glow 5s var(--ease) both,breathe 9s ease-in-out 5s infinite}
-/* Sized by width AND height, so a short phone still shows the buttons without scrolling */
-.emblem{position:relative;width:min(84vw,440px,50vh);width:min(84vw,440px,50svh);aspect-ratio:1;display:grid;place-items:center;
-  container-type:inline-size;flex:none}
-.rings{position:absolute;inset:0;width:100%;height:100%;overflow:visible;opacity:.4;animation:dim 5s var(--ease) both}
-.rings circle{fill:none;stroke:url(#rim);stroke-dasharray:1;stroke-dashoffset:0;animation:draw 1.6s var(--ease) both}
-.rings .r1{stroke-width:1.4;animation-delay:.05s}.rings .r2{stroke-width:.8;animation-delay:.2s;stroke-opacity:.7}
-.rings .r3{stroke-width:.6;animation-delay:.35s;stroke-opacity:.5}.rings .r4{stroke-width:.6;animation-delay:.5s;stroke-opacity:.35}
-.arc{transform-origin:200px 200px;animation:fade 1.2s var(--ease) .8s both,spin 90s linear infinite}
-.arc text{font:800 10.5px var(--brand);letter-spacing:7px;fill:#fff;fill-opacity:.3}
-.pulse{position:absolute;inset:18%;border-radius:50%;border:1px solid rgba(255,255,255,.5);opacity:0;pointer-events:none;
-  animation:pulse 1.4s var(--ease) 2.15s both}
-/* As in docs/design/brand/mark/mark.html: Inter Display ExtraBold, tracking -0.04em, white-to-silver type, a dark drop shadow */
-.mark{position:relative;margin:0;font-family:var(--brand);font-weight:800;font-size:clamp(84px,30vw,168px);font-size:38cqw;line-height:1;
-  letter-spacing:-.04em;white-space:nowrap;filter:drop-shadow(0 6px 8px rgba(0,0,0,.7));transform:translateX(-.02em)}
-.type{background-image:linear-gradient(100deg,transparent 38%,rgba(255,255,255,.95) 50%,transparent 62%),linear-gradient(180deg,#FFFFFF 0%,#F1F1F1 60%,#BDBDBD 100%);
-  background-size:300% 100%,100% 100%;background-position:0 0,0 0;background-repeat:no-repeat;
-  -webkit-background-clip:text;background-clip:text;color:transparent;-webkit-text-fill-color:transparent;
-  /* The tight tracking lets glyphs overhang their box; pad the painted area so the silver reaches the edges */
-  padding:0 .1em;margin:0 -.1em}
-.jk{display:inline-block;animation:rise 1.1s var(--ease) 1s both,sheen 1.3s var(--ease) 2.2s both,sheen 2.4s var(--ease) 12s infinite}
-.dot{display:inline-block;animation:drop .7s var(--spring) 2s both,sheen 1.3s var(--ease) 2.5s both}
-.copy{display:flex;flex-direction:column;align-items:center;width:100%}
-.line{margin:clamp(6px,2.5vh,20px) 0 0;font:400 clamp(24px,7vw,40px)/1.1 var(--serif);letter-spacing:-.01em;text-align:center}
-.line span,.line em{display:inline-block;animation:word .8s var(--ease) both}
-.line span:nth-child(1){animation-delay:3s}.line span:nth-child(2){animation-delay:3.3s}
-.line em{font-style:italic;color:var(--muted);animation-delay:3.6s}
-.eyebrow{margin:12px 0 0;font:800 11px var(--brand);letter-spacing:.32em;text-transform:uppercase;color:var(--faint);text-align:center;
-  animation:fade 1s var(--ease) 3.9s both}
-.choices,.client{width:min(100%,380px);margin-top:clamp(20px,4.5vh,36px);display:grid;gap:12px;animation:up .8s var(--ease) 4.2s both}
-.btn{display:flex;align-items:center;justify-content:center;gap:10px;min-height:54px;padding:14px 22px;border-radius:14px;
-  font-weight:600;font-size:17px;text-decoration:none;border:1px solid #3A3A3A;background:rgba(255,255,255,.03);touch-action:manipulation;
-  transition:transform .2s var(--ease),border-color .2s var(--ease),background .2s var(--ease)}
-@media (hover:hover){.btn:hover{border-color:#8A8A8A;background:rgba(255,255,255,.06)}.btn.primary:hover{filter:brightness(1.05)}}
-.btn:active{transform:scale(.98)}
-.btn:focus-visible,.skip:focus-visible,.back:focus-visible,footer a:focus-visible{outline:2px solid #F2F2F2;outline-offset:3px}
-.btn.primary{background:var(--chrome);color:#0A0A0A;border-color:rgba(255,255,255,.6);box-shadow:0 8px 30px rgba(255,255,255,.08)}
-.btn small{font-size:14px;font-weight:500;color:inherit;opacity:.6}
-.btn[aria-disabled=true]{color:var(--muted)}
-.client{display:none}
-.client p{margin:0 0 4px;text-align:center;color:var(--muted);font-size:15px}
-.client .meta{margin:-4px 0 0;font-size:13px;color:var(--faint)}
-.client .meta a{display:inline-block;padding:10px 4px;color:var(--muted)}
-.back{justify-self:center;display:inline-flex;align-items:center;min-height:44px;padding:0 16px;font-size:15px;color:var(--muted);text-decoration:none}
-.skip{position:absolute;top:max(8px,env(safe-area-inset-top));right:max(8px,env(safe-area-inset-right));display:inline-flex;align-items:center;
-  min-height:44px;padding:0 14px;font-size:14px;color:var(--faint);text-decoration:none;animation:out .4s var(--ease) 4.4s both}
-footer{margin-top:clamp(16px,4vh,40px);text-align:center;font-size:13px;color:var(--faint);animation:fade 1s var(--ease) 4.6s both}
-footer a{display:inline-flex;align-items:center;min-height:44px;padding:0 12px;color:var(--faint);text-decoration:none}
-@media (hover:hover){.back:hover,.skip:hover,footer a:hover{color:var(--text)}}
-/* A phone on its side: mark on the left, everything else beside it */
-@media (orientation:landscape) and (max-height:540px){
-  .stage{flex-direction:row;gap:6vw;padding-bottom:max(48px,env(safe-area-inset-bottom))}
-  .emblem{width:min(78vh,44vw);width:min(78svh,44vw)}
-  .copy{width:min(46vw,400px)}
-  footer{position:absolute;left:0;right:0;bottom:max(0px,env(safe-area-inset-bottom));margin:0}}
-/* Skip, or Client login: no intro; the client panel replaces the two buttons */
-:is(#skip,#client):target~.stage *,:is(#skip,#client):target~.stage::before{animation:none!important}
-:is(#skip,#client):target~.stage .skip{display:none}
-#client:target~.stage .choices{display:none}
-#client:target~.stage .client{display:grid;animation:up .5s var(--ease) both!important}
-/* The client panel is taller than the two buttons: give it the room the mark doesn't need */
-#client:target~.stage .emblem{width:min(84vw,440px,38vh);width:min(84vw,440px,38svh)}
-@media (max-height:760px) and (orientation:portrait){
-  #client:target~.stage .emblem{width:min(84vw,30vh);width:min(84vw,30svh)}
-  #client:target~.stage :is(.eyebrow,footer){display:none}}
-@media (prefers-reduced-motion:reduce){.stage *,.stage::before{animation:none!important}.skip{display:none}
-  #client:target~.stage .client{animation:none!important}}
-@keyframes draw{from{stroke-dashoffset:1}}
-@keyframes dim{0%,84%{opacity:1}}
-@keyframes glow{0%{opacity:0}40%{opacity:1}100%{opacity:.8}}
-@keyframes breathe{0%,100%{opacity:.8}50%{opacity:1}}
-@keyframes spin{to{transform:rotate(360deg)}}
-@keyframes fade{from{opacity:0}}
-@keyframes out{to{opacity:0;visibility:hidden}}
-@keyframes rise{from{opacity:0;transform:translateY(.18em) scale(.96);filter:blur(14px)}}
-@keyframes sheen{from{background-position:100% 0,0 0}}
-@keyframes drop{from{opacity:0;transform:translateY(-1.4em) scale(.4)}}
-@keyframes pulse{0%{opacity:0;transform:scale(.7)}20%{opacity:.7}100%{opacity:0;transform:scale(1.45)}}
-@keyframes word{from{opacity:0;transform:translateY(.4em);filter:blur(6px)}}
-@keyframes up{from{opacity:0;transform:translateY(16px)}}
-`;
+// MARK: - Words that depend on what is on sale
 
-const RINGS = `<svg class="rings" viewBox="0 0 400 400" aria-hidden="true">
-<defs><linearGradient id="rim" x1="0" y1="0" x2="1" y2="1">
-<stop offset="0" stop-color="#FFFFFF"/><stop offset=".18" stop-color="#9C9C9C"/><stop offset=".42" stop-color="#E8E8E8"/>
-<stop offset=".62" stop-color="#6E6E6E"/><stop offset=".82" stop-color="#D6D6D6"/><stop offset="1" stop-color="#5A5A5A"/></linearGradient>
-<path id="arcpath" d="M200 200m-172 0a172 172 0 1 1 344 0a172 172 0 1 1-344 0"/></defs>
-<circle class="r1" cx="200" cy="200" r="194" pathLength="1" transform="rotate(-90 200 200)"/>
-<circle class="r2" cx="200" cy="200" r="186" pathLength="1" transform="rotate(90 200 200)"/>
-<circle class="r3" cx="200" cy="200" r="150" pathLength="1" transform="rotate(-90 200 200)"/>
-<circle class="r4" cx="200" cy="200" r="132" pathLength="1" transform="rotate(90 200 200)"/>
-<g class="arc"><text><textPath href="#arcpath" startOffset="25%" text-anchor="middle">JK PERFORMANCE · COACHING · JK PERFORMANCE</textPath></text></g>
-</svg>`;
+/** "in person and by video": the ways the trainer has switched on. */
+function ways(s) {
+  const on = new Set(s.services.map(x => x.id)), w = [on.has('inperson') && 'in person', on.has('video') && 'by video'].filter(Boolean);
+  return w.length ? w.join(' and ') : '';
+}
+/** The standard plan words speak of "your coach"; this page is the coach speaking. Words the trainer wrote are never touched. */
+const mine = t => t.replace(/a plan that is written for them, with a coach a message away/, 'a plan that is written for them, with me a message away').replace(/\byour coach\b/g, 'me');
+const pitchOf = p => (DEFAULT_PLANS.some(d => d.pitch === p.pitch) ? mine(p.pitch) : p.pitch);
+const hasOf = p => p.has.map(t => (t === 'Message your coach' ? 'Message me' : t.replace(/^(\d+ sessions?) with JK\b/, '$1 with me')));
 
-export function landingPage(config) {
-  const token = config.androidDownloadToken;
-  const apk = token ? apkInfo(config) : null;
-  const android = token && apk
-    ? `<a class="btn primary" href="/android/${esc(token)}/jk-performance.apk" rel="nofollow" download>Download for Android <small>APK</small></a>
-<p class="meta">${apk.version ? `Version ${esc(apk.version)} · ` : ''}${(apk.bytes / 1048576).toFixed(1)} MB · <a href="/android/${esc(token)}" rel="nofollow">How to install</a></p>`
-    : '<span class="btn" aria-disabled="true">Android <small>coming soon</small></span>';
-  const iphone = config.iosAppUrl
-    ? `<a class="btn" href="${esc(config.iosAppUrl)}">Download for iPhone</a>`
-    : '<a class="btn" href="/ios">iPhone <small>coming soon</small></a>';
-  return `<!doctype html><html lang="en-GB"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>JK Performance · Coaching</title>
-<meta name="description" content="JK Performance: coaching, programming and accountability, in one app for iPhone and Android.">
-<meta name="theme-color" content="#050505">
-<link rel="preload" href="/desk/fonts/inter-display-extrabold.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="preload" href="/desk/fonts/newsreader-roman.woff2" as="font" type="font/woff2" crossorigin>
-<style>${CSS}</style></head><body>
-<i id="skip" class="t"></i><i id="client" class="t"></i>
-<main class="stage">
-<a class="skip" href="#skip">Skip</a>
-<div class="emblem">${RINGS}<div class="pulse"></div>
-<h1 class="mark" aria-label="JK Performance"><span class="jk type">JK</span><span class="dot type">.</span></h1></div>
-<div class="copy">
-<p class="line"><span>Plan.</span> <span>Act.</span> <em>Review.</em></p>
-<p class="eyebrow">Performance coaching</p>
-<nav class="choices" aria-label="Sign in">
-<a class="btn primary" href="#client">Client login</a>
-<a class="btn" href="/desk">Coach login</a>
-</nav>
-<section class="client" aria-label="Get the app">
-<p>Clients sign in through the JK Performance app.</p>
-${android}
-${iphone}
-<a class="back" href="#skip">← Back</a>
-</section>
-<footer><a href="/privacy">Privacy</a><a href="/support">Support</a></footer>
-</div>
-</main></body></html>`;
+const defaultIntro = s => `One to one coaching${ways(s) ? `, ${ways(s)}` : ''}. Your plan, your sessions and your messages with me, in one app.`;
+
+/** A default set of questions gains the one about single sessions while they are on sale. */
+export function questionsOf(s) {
+  if (s.questions !== QUESTIONS) return s.questions;
+  const { plans, packs } = s.prices, per = plans.find(p => p.perSession), pays = f => plans.some(p => p.prices.some(f)), ends = 'A plan with one payment ends by itself, and nothing else is taken.';
+  // The answer about cancelling says what is true of what is on sale: a plan that renews, one that ends by itself, or neither (then it isn't asked).
+  const list = QUESTIONS.flatMap(x => (!isRenewal(x) ? [x] : per || pays(p => p.monthlyPence > 0) ? [pays(p => p.every === 'once') ? { ...x, a: `${x.a} ${ends}` } : x]
+    : pays(p => p.every === 'once') ? [{ q: 'Do I need to cancel?', a: `No. ${ends}` }] : []));
+  if (!per) return list;
+  const days = per.maxPerWeek === 1 ? 'one day' : `up to ${word(per.maxPerWeek)} days`;
+  const q = { q: 'Can I just book sessions?', a: `Yes, at ${gbp(per.sessionPence)} a session. Pick ${days} a week, and each month you pay for the sessions those days give you.${packs.length ? ' Or buy a pack, with no membership.' : ''}` };
+  return [...list.slice(0, 2), q, ...list.slice(2)];
+}
+
+// MARK: - Prices
+
+const SHORT = Object.fromEntries(FEATURES.map(f => [f.id, f.short]));
+const MOST = 9; // plates a bar has room for
+/** The plates a plan puts on the bar: what it has that the one before it hasn't. A line in the trainer's own words is a plate too, and says so when it fits. */
+const platesOf = p => [...p.adds.map(f => (f !== 'sessions' ? SHORT[f] ?? f : p.perSession || !p.credits ? '1:1 sessions' : p.on && p.moreSessions < p.credits ? `${p.moreSessions} more ${p.moreSessions === 1 ? 'session' : 'sessions'}` : `${plural(p.credits, 'session')} ${PER_WORDS[p.creditsPer]}`))
+  .sort((a, b) => /sessions?/.test(b) - /sessions?/.test(a)), ...p.lines.map(t => (t.length <= 16 ? t.replace(/[.]$/, '') : ''))].slice(0, MOST);
+/** Each plate with its label at a size that stays on it: a phone's plates are the short ones (home.css has the same sizes), so a long line there is set smaller, or the plate goes without. */
+const STEP = [60, 60, 60, 60, 40, 40, 32, 26, 23, 20];
+function drawnPlates(labels, tone) {
+  return labels.map((t, i) => {
+    const room = (350 - i * STEP[labels.length]) * 0.6 - 8, long = ems(t);
+    return plate(long * 13 > room ? '' : t, [tone, long * 15 > room && 'sm-l'].filter(Boolean).join(' '));
+  }).join('');
+}
+/** Everything someone on this plan has, for the bar beside the form: a richer plan keeps the plates of the one it builds on. */
+const allPlates = (p, plans) => [...(p.on ? allPlates(plans.find(x => x.id === p.on), plans).filter(t => !/sessions?$/.test(t)) : []), ...platesOf(p).map(t => (/session/.test(t) && p.credits ? plural(p.credits, 'session') : t))];
+
+const until = o => (o?.endsOn ? ` Until ${longDay(o.endsOn)}.` : '');
+/** Where "choose this" goes: the form's own page, with the choice and how often they would pay made already. */
+const chooseHref = (s, interest, term) => (s.enquiry ? `/enquire/${s.enquiry.slug}?interest=${encodeURIComponent(interest)}&term=${term}` : '#enquire');
+
+/** One price: the figure, what it is for, and the plan's other prices in words beside it. */
+function costOf(p, x) {
+  const others = p.prices.filter(o => o !== x), or = others.length > 2 ? `and ${word(others.length)} other ways to pay` : others.map(o => `or ${o.text}`).join(' ');
+  const [unit, note] = x.every !== 'adhoc' ? [x.per, x.every === 'once' ? 'paid once, then it ends' : ''] : x.show === 'from' ? ['and up', 'paid as you go'] : x.show === 'session' ? [x.per, 'paid as you go'] : ['', 'Each payment is agreed first'];
+  const deal = x.offer ? `<p class="deal">${esc(x.offer.name)}: ${x.every === 'once' ? x.offer.text : `${gbp(x.offer.pence)} for your ${frequency(x.every)?.first ?? 'first payment'}, then ${gbp(x.pence)}`}.${until(x.offer)}</p>` : '';
+  return `<div class="t t-${x.every}${x.every === p.lead ? ' lead' : ''}"><p class="cost">${x.pence ? num(x.pence) : `<span class="num says">${esc(x.text)}</span>`}<span>${unit}<small>${[note, or].filter(Boolean).join(', ')}</small></span></p>${deal}</div>`;
+}
+
+function planColumn(s, p, i, all) {
+  const wide = all.length > 3 && all.length % 2 === 1 && i === all.length - 1; // two by two, and one left over: it takes the whole row
+  const plates = platesOf(p), saves = p.prices.filter(x => x.saving);
+  // One more plate slides on for a way of paying that costs less: what it saves.
+  const save = saves.length ? `<div class="pl sv${p.featured ? '' : ' st'}">${saves.map((x, k) => `<span class="t-${x.every}${k === saves.length - 1 ? ' lead' : ''}">Save ${x.every === 'year' ? gbp(x.saving.pence) : `${x.saving.pct}%`}</span>`).join('')}</div>` : '';
+  // p-: it has this price, so shows it when it is asked for; a plan without it goes on showing its own first one. s-: and that one saves.
+  const has = [...p.prices.map(x => ` p-${x.every}`), ...saves.map(x => ` s-${x.every}`)].join('');
+  return `<article class="plan${p.featured ? ' top' : ''}${wide ? ' wide' : ''}${has}" id="plan-${esc(p.id)}">
+<div class="bar c${plates.length}" aria-hidden="true">${i === 0 ? '<i class="col in1"></i>' : ''}${drawnPlates(plates, p.featured && 'st')}${save}${i === all.length - 1 ? '<i class="col out"></i>' : ''}</div>
+<div class="plate"><header><h3 class="cast">${esc(p.name)}</h3>${p.featured ? '<b class="pop">Most popular</b>' : ''}</header>
+${p.prices.map(x => costOf(p, x)).join('')}
+${p.pitch ? `<p class="for">${esc(pitchOf(p))}</p>` : ''}
+<ul>${hasOf(p).map((x, k) => `<li${k === 0 && p.on ? ' class="all"' : ''}>${TICK}<span>${esc(x)}</span></li>`).join('')}</ul>
+${button(chooseHref(s, `plan:${p.id}`, p.lead), `Choose ${esc(p.name)}`, p.featured ? 'btn-ink lit' : '', ` data-want="plan:${esc(p.id)}"`)}</div></article>`;
+}
+
+/** A figure's width in ems of the price lettering: how far each character of it goes (measured from the font). */
+const DIGIT = [0.732, 0.372, 0.582, 0.632, 0.662, 0.632, 0.662, 0.572, 0.632, 0.652];
+function wide(pence) {
+  const [pounds, rest = ''] = gbp(pence).slice(1).split('.');
+  return 0.692 + [...pounds].reduce((w, c) => w + (DIGIT[c] ?? 0.192), 0) + (rest ? 0.125 + [...rest].reduce((w, c) => w + DIGIT[c] * 0.49, 0) : 0);
+}
+/** The size a figure needs: by how many characters it has, or the next that is wide enough where its digits are wide ones ("£240"). Each holds --m × .6 ems (home.css). */
+const HOLDS = { 3: 2.1, 4: 2.4, 5: 3, 6: 3.66, 7: 4.02, 8: 4.62, 9: 5.22 };
+const sizeOf = pence => { let n = Math.max(3, digits(pence)); while (n < 9 && HOLDS[n] < wide(pence)) n++; return n; };
+
+/** How often to show the prices: only the ways that change something, so none when every plan has one price. `size` is what the widest figure that way needs. */
+function termsFor(s, monthly) {
+  const shown = (p, every) => p.prices.find(x => x.every === every) ?? p.prices.find(x => x.every === p.lead);
+  const size = every => Math.max(3, ...monthly.map(p => shown(p, every)?.pence).filter(Boolean).map(sizeOf));
+  const list = s.prices.frequencies.filter(f => monthly.some(p => p.prices.length > 1 && p.prices.some(x => x.every === f.id)));
+  const first = (list.find(f => f.id === 'month') ?? list.find(f => monthly.some(p => p.prices.length > 1 && p.lead === f.id)))?.id ?? null;
+  return { first, size: size(first), list: list.map(f => {
+    const off = monthly.flatMap(p => (p.prices.length > 1 ? p.prices.filter(x => x.every === f.id).map(x => x.saving?.pct ?? 0) : [])), best = Math.max(0, ...off);
+    return { ...f, size: size(f.id), save: best && list.length <= 3 ? `, save ${off.every(x => x === best) ? '' : 'up to '}${best}%` : '' };
+  }) };
+}
+const termSwitch = ({ list, first }) => (list.length < 2 ? '' : `<fieldset class="term${list.length > 2 ? ' lots' : ''}"><legend class="vh">Show prices</legend>${list.map(f => `<label><input class="m${f.size}" type="radio" name="term" value="${f.id}"${f.id === first ? ' checked' : ''}><span>${f.label}${f.save}</span></label>`).join('')}</fieldset>`);
+
+const WITH = { programme: 'your programme', messaging: 'messages', habits: 'daily habits', progress: 'progress', checkin: 'a weekly check-in', nutrition: 'nutrition coaching', priority: 'priority support', guides: 'guides' };
+function perSessionRow(s, p) {
+  const extras = p.features.filter(f => f !== 'sessions').map(f => WITH[f]).filter(Boolean), and = extras.length ? `${extras.slice(0, -1).join(', ')}${extras.length > 1 ? ' and ' : ''}${extras.at(-1)} included.` : '';
+  return `<div class="row"><h3 class="cast">${esc(p.name)}</h3><p>${esc(pitchOf(p))} ${p.maxPerWeek > 1 ? `Up to ${word(p.maxPerWeek)} days a week.` : 'One day a week.'}${and ? ` ${and[0].toUpperCase()}${and.slice(1)}` : ''}${p.lines.map(t => ` ${esc(t.replace(/[.]$/, ''))}.`).join('')}</p>
+<div class="amt">${num(p.sessionPence)}<small>a session, billed monthly</small></div>${button(chooseHref(s, `plan:${p.id}`, 'session'), `Choose this<span class="vh">: ${esc(p.name)}</span>`, p.featured ? 'btn-steel lit' : '', ` data-want="plan:${esc(p.id)}"`)}</div>`;
+}
+
+const packLine = p => `${plural(p.sessions, 'session')}${p.countsFor ? ` ${p.countsFor}` : ''}. Use ${p.sessions === 1 ? 'it' : 'them'} within ${p.validDays} days.`;
+function packItem(s, p) {
+  const now = nowPence(p);
+  return `<li>${num(now)}<b>${esc(p.name)}</b>${now < p.pricePence ? `<p class="off">${esc(p.offer.name)}, usually <s>${gbp(p.pricePence)}</s>.${until(p.offer)}</p>` : ''}${p.description ? `<p>${esc(p.description)}</p>` : ''}<p>${esc(packLine(p))}</p>
+<a href="${esc(chooseHref(s, `pack:${p.id}`, 'pack'))}" data-want="pack:${esc(p.id)}">Ask for this<span class="vh">: ${esc(p.name)}</span></a></li>`;
+}
+
+function prices(s) {
+  const { plans, packs, free } = s.prices, monthly = plans.filter(p => !p.perSession), per = plans.filter(p => p.perSession);
+  if (!plans.length && !packs.length) return '';
+  const terms = termsFor(s, monthly);
+  const stacked = monthly.length > 1 && monthly.slice(1).every(p => p.on), app = s.app.ios || s.app.android;
+  const items = packs.length + 1, pays = f => monthly.some(p => p.prices.some(f)), renews = per.length || pays(x => x.monthlyPence > 0), ends = pays(x => x.every === 'once');
+  const byCard = plans.filter(p => p.buyable);
+  // True of what is on sale: plans that renew, ones that end by themselves, ones paid for as you go, or a mix.
+  const stop = renews ? `Change or cancel whenever you like.${ends ? ' A plan with one payment ends by itself.' : ''}` : ends ? 'Nothing renews: a plan with one payment ends by itself.' : 'We agree each payment before you make it.';
+  return `<section class="prices" id="prices"><div class="hd"><h2 class="cast land">Prices.</h2>${termSwitch(terms)}</div>
+${plans.length ? `<p class="sub">${stacked ? 'Each plan includes the one before it. ' : ''}${stop}</p>` : ''}
+${monthly.length ? `<div class="load ${monthly.length > 3 ? 'many' : `k${monthly.length}`}${monthly.some(p => p.name.length > 16) ? ' tall' : ''} m${terms.size}">${monthly.map((p, i) => planColumn(s, p, i, monthly)).join('\n')}</div>` : ''}
+${per.map(p => perSessionRow(s, p)).join('')}
+${packs.length ? `<h3 class="cast mini">Buy once</h3>` : ''}
+<ul class="packs rule${packs.length ? '' : ' alone'} x${Math.min(items, 9)}">${packs.map(p => packItem(s, p)).join('')}<li class="free"><span class="num n4">Free</span><b>Just looking</b><p>${esc(free.pitch || free.detail)}</p>${app ? '<a href="#client">Get the app</a>' : '<a href="#enquire">Ask me about it</a>'}</li></ul>
+${s.payments && byCard.length + packs.length ? `<p class="how">Pay by card${byCard.every(p => p.soldOnPhones) ? ' in the app when you join' : ''}. Stripe takes the payment, so your card details never reach me.</p>` : ''}</section>`;
+}
+
+// MARK: - The other sections
+
+/** How wide a line sets, in ems of the poster lettering (measured from the font, a little over rather than under). */
+const ems = t => [...t].reduce((w, c) => w + (/[mwMW@%—]/.test(c) ? 1.02 : /[A-Z0-9&+=$£<>#~?€]/.test(c) ? 0.74 : /[iIjl.,:;'’!|]/.test(c) ? 0.25 : /[frtJ1\-()"“”*/ ]/.test(c) ? 0.42 : 0.66), 0);
+/** A short headline on two lines as even as its words allow, so it can be set as large as the logo it stands in for. */
+function inTwo(t) {
+  const words = t.split(/\s+/), cuts = words.slice(1).map((_, i) => [words.slice(0, i + 1).join(' '), words.slice(i + 1).join(' ')]);
+  return cuts.sort((a, b) => Math.max(...a.map(ems)) - Math.max(...b.map(ems)))[0] ?? [t];
+}
+
+function hero(s, sells) {
+  const intro = s.intro || defaultIntro(s), own = s.headline && s.headline !== DEFAULT_HEADLINE ? s.headline : null;
+  const lines = own && own.length <= 18 ? inTwo(own) : null;
+  const size = lines ? ` own s e${Math.min(26, Math.max(3, Math.ceil(2 * Math.max(...lines.map(ems)))))}` : own ? (own.length <= 36 ? ' own m' : ' own l') : '';
+  return `<section class="hero${size}${intro.length > 130 ? ' talk' : ''}" id="top">
+<div class="disc" aria-hidden="true"><div class="heft"><div class="roll">${bigPlate('(max-width:820px) min(132vw,72vh),min(72vw,112vh)')}<b></b></div></div></div>
+<div class="lock">${own ? `<h1 class="cast"><span>${lines ? lines.map(l => `<b>${esc(l)}</b>`).join(' ') : esc(own)}</span></h1>` : `<h1><span class="vh">Train with JK.</span><span class="cast tw" aria-hidden="true"><i>Train with</i></span>${mark('big')}</h1>`}</div>
+<div class="sill${sells ? '' : ' one'}"><p>${esc(intro)}</p>${sells ? '<a href="#prices" class="blk">See prices</a>' : ''}<a href="#enquire" class="blk go lit"><span>Enquire</span></a></div>
+</section>`;
+}
+
+function services(s) {
+  const list = s.services;
+  return `<section class="say" id="coaching"><h2 class="cast"><span>I write your training,</span> <span>coach you through it,</span> <span>and change it when life gets in the way.</span></h2>
+${list.length ? `<ul class="rack rule">${list.map(x => { const p = x.cost; return `<li><h3 class="cast">${esc(x.title)}</h3><p>${esc(x.text)}</p>${p ? `<div class="amt">${p.pence ? num(p.pence) : ''}<small>${esc(p.per)}</small></div>` : '<div></div>'}</li>`; }).join('')}</ul>` : ''}</section>`;
+}
+
+const collar = c => `<i class="col ${c}"></i>`;
+const three = plate('Strength', 'a') + plate('Food', 'b') + plate('Sleep', 'c');
+const METHOD = `<section class="method" id="method"><h2 class="vh">How it works: Plan, Act, Review</h2>
+<article class="step s1"><div class="tx"><h3 class="cast">Plan.</h3><p>We sit down and decide what matters this season. A few plain sentences and three priorities. Everything you do after that has a reason.</p></div>
+<div class="bar" aria-hidden="true">${collar('in1')}${three}</div></article>
+<article class="step s2"><div class="tx"><h3 class="cast">Act.</h3><p>Open the app and do today’s session, one exercise at a time, with my cues beside each lift. Log the sets. Tick off the habits in between.</p></div>
+<div class="bar" aria-hidden="true">${collar('in1')}${three}${collar('out')}</div></article>
+<article class="step s3"><div class="tx"><h3 class="cast">Review.</h3><p>You look back first: how it felt, what you kept, what slipped. Then we agree a few commitments, and those shape the week ahead.</p></div>
+<div class="bar" aria-hidden="true">${collar('in1')}${three}${plate('Next week', 'd st')}${collar('out')}</div></article></section>`;
+
+/** What the trainer wrote about themselves, or what is said until they do. The app's About JK says the same (site.mjs). */
+export const aboutOf = s => s.about || `I coach people one to one${ways(s) ? `, ${ways(s)}` : ''}. I write the plan, I coach you through the sessions, and then we look honestly at how it went and set the next week.\nYou don’t need to be fit to start. Tell me where you are now and we begin there.`;
+
+function me(s) {
+  const about = paras(aboutOf(s));
+  const facts = [...(s.where ? [`<li><b>Where I coach</b><span>${esc(s.where)}</span></li>`] : []), ...s.qualifications.map(q => `<li>${esc(q)}</li>`)];
+  return `<section class="me${s.about.length > 420 ? ' much' : ''}" id="jk"><div class="tx"><h2 class="cast land">I’m JK.</h2>${about}${facts.length ? `<ul class="facts">${facts.join('')}</ul>` : ''}${button('#enquire', 'Tell me about you', 'btn-ink lit')}</div>
+${s.portrait ? `<div class="face"><img src="${esc(s.portrait)}" width="1024" height="1024" alt="JK" loading="lazy" decoding="async"></div>` : `<div class="stand" aria-hidden="true">${bigPlate('min(96vw,860px)', { lazy: true })}</div>`}</section>`;
+}
+
+const photos = s => (s.photos.length ? `<section aria-label="Photos"><ul class="shots x${s.photos.length}">${s.photos.map(p => `<li><img src="${esc(p.url)}" alt="${esc(p.alt)}" loading="lazy" decoding="async"></li>`).join('')}</ul></section>` : '');
+const quotes = s => (s.quotes.length ? `<section class="words" id="clients"><h2 class="cast land">In their words.</h2><ul class="x${Math.min(s.quotes.length, 9)}">${s.quotes.map(q => `<li class="rule"><blockquote>“${esc(q.text.replace(/^["“”']+|["“”']+$/g, ''))}”</blockquote><cite>${esc(q.name)}</cite></li>`).join('')}</ul></section>` : '');
+
+const phone = (f, title, line, alt) => `<figure class="ph"><div class="body"><i></i><picture><source type="image/avif" srcset="${asset(`app-${f}.avif`)}"><img src="${asset(`app-${f}.webp`)}" width="640" height="1385" alt="${alt}" loading="lazy" decoding="async"></picture></div><figcaption><b>${title}</b>${line}</figcaption></figure>`;
+/** Which phones it can be had on today, in words that are true today. */
+const onPhones = ({ ios, android }) => (ios && android ? 'For iPhone and Android, and it works with no signal.' : `It works with no signal. ${android ? 'On Android now, iPhone coming soon' : ios ? 'On iPhone now, Android coming soon' : 'Coming soon to iPhone and Android'}.`);
+const APP = s => `<section class="app" id="app"><div class="hd"><h2 class="cast land">All of it on your phone.</h2><p>Your workouts, your sessions and a direct line to me. ${onPhones(s.app)}</p></div>
+<div class="phones" tabindex="0" role="group" aria-label="Screens from the app">${phone('plan', 'Plan', 'What we agreed, in plain words', 'The Plan screen: this season’s direction and what matters most')}
+${phone('workout', 'Train', 'Every set, rep and load, with my cue', 'A workout: goblet squat, three sets of eight, with a cue from JK')}
+${phone('jk', 'Ask', 'One thread, straight to me', 'Messages with JK')}
+${phone('review', 'Review', 'My feedback, and the week ahead', 'The Review screen: feedback from JK and the week ahead')}</div><p class="note">Screens show a made-up client.</p></section>`;
+
+const ask = s => { const list = questionsOf(s); return list.length ? `<section class="ask" id="questions"><h2 class="cast land">Questions.</h2><p class="else">Something else?${button('#enquire', 'Ask me')}</p><div class="rule">${list.map(({ q, a }, i) => `<details${i === 0 ? ' open' : ''}><summary><span>${esc(q)}</span><i aria-hidden="true"></i></summary>${paras(a)}</details>`).join('')}</div></section>` : ''; };
+
+function enquire(s, config) {
+  const f = s.enquiry;
+  const interestPlates = Object.fromEntries([
+    ...s.prices.plans.map(p => [`plan:${p.id}`, allPlates(p, s.prices.plans)]),
+    ...s.prices.packs.map(p => [`pack:${p.id}`, Array.from({ length: Math.min(p.sessions, 10) }, (_, i) => `${i + 1}`)])]);
+  return `<section class="enq" id="enquire"><div class="tx"><h2 class="cast land">Tell me what you want to change.</h2>
+${f?.intro && f.ownIntro ? `<p class="lead">${esc(f.intro)}</p>` : ''}<ol class="rule"><li><b>You ${f ? 'send this' : 'write to me'}.</b> It comes straight to me.</li><li><b>I read it and reply.</b> We find a time to talk.</li><li><b>You decide.</b> Nothing to pay until you do.</li></ol>${f ? '<div class="rig" aria-hidden="true" hidden></div>' : ''}</div>
+${f ? `<div><p class="chose" id="chose" role="status"></p>${f.demo ? '<p class="banner">This is a demo. It shows the form but does not take enquiries.</p><br>' : ''}${enquiryForm(f, { plates: interestPlates })}</div>`
+    : `<div class="mailme"><p>Send me an email. Say where you are now, what you want to change and when you can train.</p>${mailto(config, 'btn btn-ink lit')}</div>`}</section>`;
+}
+
+function footer(s) {
+  const { ios, android } = s.app;
+  const get = [ios ? button(ios, 'Download for iPhone', 'btn-steel') : button('/ios', 'iPhone, coming soon'),
+    android ? button(android.url, 'Download for Android', 'btn-steel', ' rel="nofollow" download') : '<span class="btn soon">Android, coming soon</span>'].join('');
+  const how = ios && android ? 'Download it and sign in there.' : ios || android ? `Download it for ${ios ? 'iPhone' : 'Android'} and sign in there. The ${ios ? 'Android' : 'iPhone'} app is on its way.` : 'The downloads will be here as soon as they’re ready.';
+  const meta = android ? `<p class="meta">Android: ${android.version ? `version ${esc(android.version)}, ` : ''}${(android.bytes / 1048576).toFixed(1)} MB. <a href="${esc(android.help)}" rel="nofollow">How to install it</a></p>` : '';
+  const insta = s.instagram ? `<a href="https://www.instagram.com/${esc(s.instagram)}/" rel="noopener me">Instagram</a>` : '';
+  return `<footer id="signin"><div class="gate"><h2 class="cast">Already training with me?</h2><div class="doors"><div id="client"><b class="cast">Clients</b><span>Everything is in the app. ${how}</span><p>${get}</p>${meta}</div><div><b class="cast">Coach</b><span>The studio, for running the coaching.</span><p>${button(s.deskUrl, 'Coach sign in')}</p></div></div></div>${foot(insta)}</footer>`;
+}
+
+// MARK: - What search engines and share previews read
+
+function jsonLd(s, description) {
+  const org = `${s.url}/#jk`, offers = [
+    // One payment has no unit; "from" is a least price; "ask me" is not an offer with a price, so it isn't one here.
+    ...s.prices.plans.flatMap(p => (p.perSession ? [[p.name, p.sessionPence, 'session']] : p.prices.filter(x => x.pence).map(x => [p.name, x.pence, x.show === 'session' ? 'session' : frequency(x.every).per?.replace(/^(an?|every) /, '') ?? null, x.show === 'from'])))
+      .map(([name, pence, unitText, from]) => { const price = (pence / 100).toFixed(2); return { '@type': 'Offer', name, priceCurrency: 'GBP', ...(from ? { priceSpecification: { '@type': 'PriceSpecification', minPrice: price, priceCurrency: 'GBP' } }
+        : { price, ...(unitText ? { priceSpecification: { '@type': 'UnitPriceSpecification', price, priceCurrency: 'GBP', unitText } } : {}) }) }; }),
+    ...s.prices.packs.map(p => ({ '@type': 'Offer', name: p.name, price: (p.pricePence / 100).toFixed(2), priceCurrency: 'GBP' }))];
+  return JSON.stringify({ '@context': 'https://schema.org', '@graph': [
+    { '@type': 'Organization', '@id': org, name: 'JK Performance', url: `${s.url}/`, logo: `${s.url}${asset('icon-512.png')}`, image: `${s.url}${asset('share.jpg')}`, ...(s.instagram ? { sameAs: [`https://www.instagram.com/${s.instagram}/`] } : {}) },
+    { '@type': 'WebSite', '@id': `${s.url}/#site`, url: `${s.url}/`, name: 'JK Performance', inLanguage: 'en-GB', publisher: { '@id': org } },
+    { '@type': 'Service', name: 'One to one coaching', serviceType: 'Personal training', description, provider: { '@id': org }, ...(s.where ? { areaServed: s.where } : {}), ...(offers.length ? { offers } : {}) },
+  ] }).replace(/</g, '\\u003c');
+}
+
+/** {html, csp} for `s` = sitePage(db, config). */
+export function landingPage(s, config) {
+  const own = s.headline && s.headline !== DEFAULT_HEADLINE, title = own ? `${s.headline.replace(/[.!?]$/, '')}. JK Performance` : 'Train with JK. One to one coaching';
+  const intro = s.intro || `One to one coaching with JK${ways(s) ? `, ${ways(s)}` : ''}, with your plan, sessions and messages in one app. See what is included and what it costs.`;
+  const description = intro.length > 165 ? `${intro.slice(0, 160).replace(/\s+\S*$/, '')}…` : intro;
+  const ld = jsonLd(s, description), share = `${s.url}${asset('share.jpg')}`, sells = s.prices.plans.length + s.prices.packs.length > 0;
+  const meta = [['og:type', 'website'], ['og:site_name', 'JK Performance'], ['og:locale', 'en_GB'], ['og:url', `${s.url}/`], ['og:title', title], ['og:description', description], ['og:image', share], ['og:image:width', '1200'], ['og:image:height', '630'], ['og:image:alt', 'The JK. logo beside a cast iron weight plate']];
+  const html = doc({
+    title, description, css: ['home.css'], robots: 'index,follow,max-image-preview:large',
+    head: `<link rel="canonical" href="${esc(s.url)}/">${meta.map(([k, v]) => `<meta property="${k}" content="${esc(v)}">`).join('')}<meta name="twitter:card" content="summary_large_image">
+<script src="${asset('intro.js')}"></script><script type="module" src="${asset('home.js')}"></script><script type="application/ld+json">${ld}</script>`,
+    body: `<header class="head"><a class="home" href="#top" aria-label="JK Performance, top of the page">${mark()}</a>
+<nav aria-label="Page"><a href="#coaching">Coaching</a><a href="#method">Method</a><a href="#app">The app</a>${sells ? '<a href="#prices">Prices</a>' : ''}${s.questions.length ? '<a href="#questions">Questions</a>' : ''}</nav>
+<a class="in" href="#signin">Sign in</a><a class="btn btn-steel sm lit" href="#enquire"><span>Enquire</span></a></header>
+<main id="main">${plainMail([hero(s, sells), services(s), METHOD, me(s), photos(s), quotes(s), APP(s), prices(s), ask(s), enquire(s, config)].join('\n'))}</main>
+${footer(s)}`,
+  });
+  return { html, csp: csp({ scripts: `'self' 'sha256-${createHash('sha256').update(ld).digest('base64')}'` }) };
 }

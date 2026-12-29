@@ -78,7 +78,7 @@ function reasonsFor(db, c, today, resting = false) {
   const checkin = db.prepare('SELECT * FROM checkins WHERE client_id=? AND reviewed_at IS NULL ORDER BY week DESC LIMIT 1').get(c.id);
   const pain = checkin ? JSON.parse(checkin.pain) : [];
   const checkedIn = checkin ? `Checked in ${DAY_NAMES[weekday(londonDay(new Date(checkin.submitted_at))) - 1]}` : null;
-  if (checkin && pain.length) add('pain', `${checkedIn} · ${pain.join(', ').toLowerCase()} sore`, checkin.submitted_at, { source: 'checkin' });
+  if (checkin && pain.length) add('pain', `${checkedIn} · ${pain.join(', ').toLowerCase()} sore`, checkin.submitted_at, { source: 'checkin', checkinId: checkin.id });
   const forms = db.prepare('SELECT * FROM form_requests WHERE client_id=? AND submitted_at IS NOT NULL AND reviewed_at IS NULL ORDER BY submitted_at').all(c.id);
   const flagged = forms.find(f => flaggedAnswers(f).length);
   if (flagged) add('pain', `Answered yes on ${flagged.name}`, flagged.submitted_at, { source: 'form', formRequestId: flagged.id });

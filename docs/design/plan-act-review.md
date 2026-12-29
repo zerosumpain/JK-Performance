@@ -1,5 +1,8 @@
 # Plan. Act. Review. (client app v2)
 
+> The look below (hairline cards, Newsreader, italics, the dial) was replaced in December 2026 by the cast iron look the website and the studio
+> have: `docs/app-updates.md`, "How it looks and what it says". The idea, the screens' jobs and the data still hold.
+
 Owner brief, 23 November 2026: "Change the client view of the app to mimic this flow in this picture. I want beautiful
 sleek minimalist." The picture is `docs/design/plan-act-review-board.png`. It is the authority for look, layout and copy.
 This document turns it into tokens, screens, data and an API contract so server, iOS and Android can be built in parallel.

@@ -13,6 +13,10 @@ John's decisions (2026-11-28):
 
 One Stripe account (John's) takes all money. Multi-coach payouts (Stripe Connect) are out of scope.
 
+
+> Since plans became the coach's own: `interval` is any repeating frequency in `server/prices.mjs` (or `once`, a payment, never a
+> subscription). See "Plans, prices and session types" in [`docs/API.md`](../API.md); where this page says month or year, read that.
+
 ## Configuration
 
 | Env | Meaning |
@@ -34,7 +38,7 @@ Local and demo accounts never reach Stripe: a demo user gets 403 `Demo accounts 
 - `users.stripe_customer_id` (one Stripe customer per client, created on first checkout, `metadata.userId`).
 - `stripe_subscriptions` (`id` = `sub_…`, `user_id`, `coach_id`, `plan`, `interval` month|year, `price_id`, `status`, `current_period_end`,
   `cancel_at_period_end`, `updated_at`). The row mirrors Stripe; the webhook is the only writer after creation.
-- `stripe_prices` (`coach_id`, `plan`, `interval`, `amount_pence`, `price_id`, `product_id`): created lazily at checkout. Stripe
+- `stripe_prices` (`coach_id`, `plan`, `interval`, `amount_pence`, `price_id`, `product_id`, `product_name`): created lazily at checkout. Stripe
   Products are per (coach, plan); a Price is per amount and interval, `lookup_key` `jk_<coachId>_<plan>_<interval>_<pence>`. A coach's
   price change creates a new Price at the next checkout; **existing subscribers keep the price they joined on** (the desk Plans screen
   says so).
@@ -72,7 +76,7 @@ and something is owed.
 
 ```jsonc
 "membership": {
-  "plan": "performance", "planName": "Performance", "since": "…", "renewsOn": "2026-12-28",   // renewsOn = Stripe period end when subscribed
+  "plan": "performance", "planName": "Performance", "since": "…", "renewsOn": "2026-12-28",   // renewsOn = Stripe period end when subscribed, else null
   "creditsLeft": 2, "creditsTotal": 2,
   "subscription": null | {
     "status": "active|past_due|canceled|…", "interval": "month|year",

@@ -1,10 +1,9 @@
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { View } from 'react-native';
 import { ApiError, del, post } from '@/lib/api';
 import { useLoad } from '@/lib/load';
 import { confirm } from '@/ui/confirm';
-import { Bar, Body, Button, Card, Field, Label, Loaded, Note, Page, Row, Serif, Small, useAction } from '@/ui/kit';
+import { BoneRows, Button, Field, Head, Loaded, Note, Page, Row, Slab, Small, useAction } from '@/ui/kit';
 import { gap } from '@/ui/theme';
 
 type Trainer = { id: string; name: string; email: string | null; clients: number; you: boolean };
@@ -37,46 +36,45 @@ export default function TeamScreen() {
     });
     return (
       <Page>
-        <Serif heading>{over ? 'Hand everything *over?*' : 'Remove this *trainer?*'}</Serif>
-        <Body>{over ? `${open.name} gets all your clients, workouts, prices, invoices and messages, and new sign-ups go to them. You stay a trainer, with no clients. Only ${open.name} can give it back.`
-          : `${open.name}'s account is deleted and they are signed out everywhere. Their ${clients(open.clients)} and everything they made here come to you.`}</Body>
-        <Field label="Code from your authenticator app" value={code} onChangeText={setCode} autoCapitalize="characters" autoCorrect={false} autoComplete="one-time-code" textContentType="oneTimeCode" maxLength={14} />
-        {act.error ? <Note icon="person">{act.error}</Note> : null}
-        <Button title={over ? `Hand over to ${open.name}` : `Remove ${open.name}`} busy={act.busy} disabled={!code.trim()} onPress={go} />
-        <Button kind="quiet" title="Cancel" onPress={close} />
+        <Head back={close} size={40} title={over ? 'Hand everything over?' : 'Remove this trainer?'} line={over ? `${open.name} gets all your clients, workouts, prices, invoices and messages, and new sign-ups go to them. You stay a trainer, with no clients. Only ${open.name} can give it back.`
+          : `${open.name}'s account is deleted and they are signed out everywhere. Their ${clients(open.clients)} and everything they made here come to you.`} />
+        <Slab style={{ gap: gap.l }}>
+          <Field label="Code from your authenticator app" value={code} onChangeText={setCode} autoCapitalize="characters" autoCorrect={false} autoComplete="one-time-code" textContentType="oneTimeCode" maxLength={14} />
+          {act.error ? <Note icon="person">{act.error}</Note> : null}
+          <Button title={over ? `Hand over to ${open.name}` : `Remove ${open.name}`} busy={act.busy} disabled={!code.trim()} onPress={go} />
+          <Button kind="quiet" title="Cancel" onPress={close} />
+        </Slab>
       </Page>
     );
   }
   if (open) {
     return (
       <Page>
-        <Bar title={open.name} onBack={close} />
-        <Card style={{ paddingVertical: 0 }}>
-          <Row first title={open.name} detail={open.email} value={clients(open.clients)} />
-          <Row title="Hand everything over" detail="They become the main trainer" onPress={() => setAsk('hand-over')} />
+        <Head back={close} title={open.name} size={44} line={[open.email, clients(open.clients)].filter(Boolean).join('. ')} />
+        <Slab style={{ paddingVertical: 0 }}>
+          <Row first title="Hand everything over" detail="They become the main trainer" onPress={() => setAsk('hand-over')} />
           <Row danger title="Remove" onPress={() => setAsk('remove')} />
-        </Card>
+        </Slab>
       </Page>
     );
   }
   return (
-    <Page refreshing={team.refreshing} onRefresh={() => { void team.refresh(); }}>
-      <Bar title="Trainers" onBack={() => (router.canGoBack() ? router.back() : router.replace('/settings'))} />
+    <Page refreshing={team.refreshing} onRefresh={() => { void team.refresh(); }} news={said ?? act.error}>
+      <Head back={() => (router.canGoBack() ? router.back() : router.replace('/settings'))} title="Trainers" />
       {said ? <Note icon="check">{said}</Note> : null}
       {act.error ? <Note icon="person">{act.error}</Note> : null}
-      <Loaded from={team}>{d => {
+      <Loaded from={team} bones={<BoneRows rows={2} />}>{d => {
         const waiting = d.emails.filter(e => !e.joined);
         return (
           <>
-            <View style={{ gap: gap.m }}><Label>Trainers</Label><Card style={{ paddingVertical: 0 }}>{d.coaches.map((t, i) => <Row key={t.id} first={!i} title={t.you ? `${t.name} (you)` : t.name} detail={t.email} value={clients(t.clients)} onPress={t.you ? undefined : () => { setSaid(null); act.setError(null); setOpen(t); }} />)}</Card></View>
-            {waiting.length ? <View style={{ gap: gap.m }}><Label>Waiting to sign in</Label><Card style={{ paddingVertical: 0 }}>{waiting.map((e, i) => <Row key={e.email} first={!i} title={e.email} value={e.source === 'settings' ? 'Remove' : null}
-              onPress={e.source === 'settings' ? () => confirm(`Remove ${e.email}?`, "They won't become a trainer if they sign in with it.", 'Remove', () => { void act.run(async () => { await del(`/api/coach/team/${encodeURIComponent(e.email)}`); setSaid(null); await team.reload(); }); }) : undefined} />)}</Card></View> : null}
-            <View style={{ gap: gap.m }}>
-              <Label>Add a trainer</Label>
+            <Slab style={{ paddingVertical: 0 }}>{d.coaches.map((t, i) => <Row key={t.id} first={!i} title={t.you ? `${t.name} (you)` : t.name} detail={[t.email, clients(t.clients)].filter(Boolean).join('. ')} onPress={t.you ? undefined : () => { setSaid(null); act.setError(null); setOpen(t); }} />)}</Slab>
+            {waiting.length ? <Slab title="Waiting to sign in" style={{ paddingBottom: 0 }}>{waiting.map((e, i) => <Row key={e.email} first={!i} title={e.email} value={e.source === 'settings' ? 'Remove' : null}
+              onPress={e.source === 'settings' ? () => confirm(`Remove ${e.email}?`, "They won't become a trainer if they sign in with it.", 'Remove', () => { void act.run(async () => { await del(`/api/coach/team/${encodeURIComponent(e.email)}`); setSaid(null); await team.reload(); }); }) : undefined} />)}</Slab> : null}
+            <Slab title="Add a trainer" style={{ gap: gap.l }}>
               <Field label="Their email" value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" autoCorrect={false} autoComplete="off" maxLength={254} placeholder="name@example.com" />
-              <Button kind="secondary" title="Add" busy={act.busy} disabled={!email.trim()} onPress={() => { setSaid(null); return add(); }} />
+              <Button title="Add" busy={act.busy} disabled={!email.trim()} onPress={() => { setSaid(null); return add(); }} />
               <Small>The email on their Apple or Google account. With Apple, they must choose Share My Email. Once they've signed in, open them here to hand everything over.</Small>
-            </View>
+            </Slab>
           </>
         );
       }}</Loaded>

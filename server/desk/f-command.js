@@ -5,8 +5,8 @@
  * Inbox screen in f-command-inbox.js and the palette scorer in f-command-search.js.
  */
 import {
-  api, confirmBox, fill, go, h, icon, onRegistryChange, refreshBadges, registerCommand, registerNav, registerSettingsSection,
-  registered, switchRow, toast,
+  api, confirmBox, failed, fill, go, h, icon, onRegistryChange, pill, refreshBadges, registerCommand, registered,
+  registerNav, registerSettingsSection, switchRow, toast,
 } from './core.js';
 import { invalidate, openBrief } from './f-command-core.js';
 import { skeleton, timeField } from './ui.js';
@@ -61,13 +61,12 @@ registerCommand({ id: 'inbox-all-done', label: 'Mark all inbox done', icon: 'don
 // MARK: - Settings › Notifications (F3)
 
 async function notificationsSection(box) {
-  const body = h('div', null, skeleton('lines', { rows: 5 }));
+  const body = h('div', { class: 'set-in' }, skeleton('lines', { rows: 5 }));
   box.append(
-    h('h2', { class: 'set-h' }, 'Notifications'),
-    h('p', { class: 'small muted' }, 'What rings the bell in the desk. Urgent ones (pain and health flags) can also reach your phone, outside your quiet hours.'),
+    h('p', null, 'What rings the bell in the desk. Urgent ones (pain and health flags) can also reach your phone, outside your quiet hours.'),
     body);
   let s;
-  try { s = await api('GET', '/api/command/notify-settings'); } catch (err) { fill(body, h('p', { class: 'error' }, err.message)); return; }
+  try { s = await api('GET', '/api/command/notify-settings'); } catch (err) { fill(body, failed(err, () => { box.replaceChildren(); notificationsSection(box); })); return; }
   const save = async (patch, input) => {
     try {
       s = await api('PUT', '/api/command/notify-settings', patch);
@@ -81,18 +80,17 @@ async function notificationsSection(box) {
   let quietOn = !!s.quietHours;
   const start = timeField({ value: quiet.start, label: 'Quiet from', onChange: v => { quiet.start = v; if (quietOn) save({ quietHours: { ...quiet } }); } });
   const end = timeField({ value: quiet.end, label: 'Quiet until', onChange: v => { quiet.end = v; if (quietOn) save({ quietHours: { ...quiet } }); } });
-  const times = h('div', { class: 'cmd-quiet-times', hidden: !quietOn }, h('label', null, 'From', start), h('label', null, 'until', end), h('span', { class: 'tiny faint' }, 'London time'));
+  const times = h('div', { class: 'cmd-quiet-times', hidden: !quietOn }, h('label', null, 'From', start), h('label', null, 'until', end), h('span', { class: 'muted' }, 'London time'));
   fill(body,
-    h('div', { class: 'card flush cmd-set-card' },
-      s.kinds.map(k => switchRow(h('span', { class: 'row gap4' }, k.label, k.urgent ? h('span', { class: 'pill cmd-pill-urgent' }, h('span', { class: 'dot bg-urgent', 'aria-hidden': 'true' }), 'Urgent') : null),
+    h('section', { class: 'slab set-switches' },
+      s.kinds.map(k => switchRow(h('span', { class: 'row' }, k.label, k.urgent ? pill('Urgent', 'urgent') : null),
         k.on, (on, input) => save({ kinds: { [k.kind]: on } }, input), { detail: k.detail }))),
-    h('h3', { class: 'cmd-set-h' }, 'Your phone'),
-    h('div', { class: 'card flush cmd-set-card' },
+    h('section', { class: 'slab set-switches' }, h('h2', null, 'Your phone'),
       switchRow('Push urgent notifications to my phone', s.pushUrgent, (on, input) => save({ pushUrgent: on }, input),
         { detail: 'Pain in a check-in, a health flag on a form, and other urgent flags. Everything else stays in the desk.' }),
       switchRow('Quiet hours', quietOn, (on, input) => { quietOn = on; times.hidden = !on; save({ quietHours: on ? { ...quiet } : null }, input); },
         { detail: 'Urgent pushes wait until quiet hours end, and are dropped if you have read them by then.' }),
       times),
-    h('p', { class: 'tiny faint row gap4' }, icon('notifications', 14), 'The demo account never pushes.'));
+    h('p', null, 'The demo account never pushes.'));
 }
 registerSettingsSection({ id: 'notifications', label: 'Notifications', icon: 'notifications', order: 30, render: notificationsSection });

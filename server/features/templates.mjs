@@ -1,5 +1,6 @@
 import { clientFor, ownRow, requestNow, requireCoach } from '../access.mjs';
 import { fail, oneOf, str } from '../http.mjs';
+import { plansFor } from '../plans.mjs';
 import { newId, nowIso } from '../store.mjs';
 import { render, variableCatalogue } from '../templating.mjs';
 
@@ -15,9 +16,9 @@ export const CATEGORIES = ['general', 'welcome', 'onboarding', 'nudge', 'celebra
 const SHORTCUT = /^[a-z0-9][a-z0-9-]{0,23}$/;
 const VAR = /\{([a-zA-Z][a-zA-Z0-9]*)\}/g;
 
-/** Examples for the built-in variables, for the chips in the editor. */
+/** Examples for the built-in variables, for the chips in the editor; the coach's name and plan are their own. */
 const EXAMPLES = {
-  first: 'Sam', name: 'Sam Carter', coach: 'John Kelly', coachFirst: 'John', plan: 'Performance', nextSession: 'Tue 4 Nov at 07:00',
+  first: 'Sam', name: 'Sam Carter', nextSession: 'Tue 4 Nov at 07:00',
   nextSessionDay: 'Tue 4 Nov', daysQuiet: '6', streak: '12', today: 'Mon 3 Nov', yearsCoached: '1',
 };
 
@@ -121,7 +122,8 @@ function used(_req, ctx) {
 
 function variables(_req, ctx) {
   requireCoach(ctx);
-  return { variables: variableCatalogue().map(v => ({ name: v.name, label: v.label, example: v.example ?? EXAMPLES[v.name] ?? '', feature: v.feature })) };
+  const sold = plansFor(ctx.db, ctx.user.id), own = { coach: ctx.user.name, coachFirst: ctx.user.name.split(' ')[0], plan: (sold.find(p => p.listed && p.id !== 'none') ?? sold[0]).name };
+  return { variables: variableCatalogue().map(v => ({ name: v.name, label: v.label, example: own[v.name] ?? v.example ?? EXAMPLES[v.name] ?? '', feature: v.feature })) };
 }
 
 // MARK: - Schema

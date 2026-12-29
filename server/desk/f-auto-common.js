@@ -67,7 +67,7 @@ const OP_WORD = { eq: 'is', ne: 'is not', gt: '>', gte: 'â‰¥', lt: '<', lte: 'â‰
  */
 const BOOL = label => ({ label, type: 'bool' });
 const ENUM = (label, options) => ({ label, type: 'enum', options });
-const SESSION_KINDS = [['inperson', 'In person'], ['video', 'Video call'], ['group', 'Group class']];
+const SESSION_KINDS = [['inperson', 'In person'], ['video', 'By video'], ['group', 'In a group']];
 const WHERE_INFO = {
   late: BOOL('Late'), refunded: BOOL('Credit given back'), flagged: BOOL('Flagged'), pain: BOOL('Pain reported'), manual: BOOL('Set by hand'),
   deferred: BOOL('Held for quiet hours'), keepChasing: BOOL('Still chasing money'), invoice: BOOL('Invoice wanted'),
@@ -77,7 +77,7 @@ const WHERE_INFO = {
   method: ENUM('Paid by', [['bank', 'Bank transfer'], ['cash', 'Cash'], ['card', 'Card'], ['other', 'Other']]),
   verdict: ENUM('Verdict', [['ok', 'Looks good'], ['caution', 'Worth a look'], ['stop', 'Stop and check']]),
   money: ENUM('Money owed', [['leave', 'Left as it is'], ['invoice', 'Invoiced'], ['writeOff', 'Written off']]),
-  packages: ENUM('Packages', [['refund', 'Refunded'], ['expire', 'Expired']]),
+  packages: ENUM('Packs', [['refund', 'Refunded'], ['expire', 'Expired']]),
   purpose: ENUM('Session purpose', [['planning', 'Planning'], ['review', 'Review']]),
   left: { label: 'Sessions left', type: 'number' }, daysOverdue: { label: 'Days overdue', type: 'number' }, days: { label: 'Days', type: 'number' },
   streak: { label: 'Streak (days)', type: 'number' }, score: { label: 'Score', type: 'number' },
@@ -87,14 +87,15 @@ const WHERE_INFO = {
 const WHERE_SKIP = /Id$|^(email|start|end|at|until|dueOn|startOn|day|week|key|campaignName|discountCode|words|count|recipients|health|pace|totalPence|amountPence|feePence|discountPence|referralCode|nextStep|step|reason|kinds|attendance|policy|source|via|feel|outcome|exitReason|rewardKind|decision|pausedDays)$/;
 const humanKey = k => { const t = k.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase(); return t[0].toUpperCase() + t.slice(1); };
 
-/** The payload keys of an event the coach can filter on: [{key, label, type, options?}]. */
-export function whereFields(ev, cat) {
+/** The payload keys of an event the coach can filter on: [{key, label, type, options?}]. `where` is what is chosen now: a deleted session type is only offered while it is. */
+export function whereFields(ev, cat, where = {}) {
   if (!ev) return [];
   const factOptions = id => (cat?.facts ?? []).find(f => f.id === id)?.options?.map(o => [o.value, o.label]) ?? null;
-  return (ev.payload ?? []).filter(k => typeof k === 'string' && !WHERE_SKIP.test(k)).map(k => {
-    if (k === 'kind') return /^booking\./.test(ev.type) ? { key: k, ...ENUM('Session type', SESSION_KINDS) } : null;
+  return (ev.payload ?? []).filter(k => k === 'typeId' || (typeof k === 'string' && !WHERE_SKIP.test(k))).map(k => {
+    if (k === 'kind') return /^booking\./.test(ev.type) ? { key: k, ...ENUM('How it happens', SESSION_KINDS) } : null;
+    if (k === 'typeId') return { key: k, ...ENUM('Session type', (cat?.lookups?.sessionTypes ?? []).filter(o => !o.gone || o.value === where?.typeId).map(o => [o.value, o.gone ? `${o.label} (deleted)` : o.label])) };
     if (k === 'from' || k === 'to') {
-      const opts = ev.type === 'client.stageChanged' ? factOptions('crm.stage') : ev.type === 'crm.bandChanged' ? factOptions('crm.band') : null;
+      const opts = ev.type === 'client.stageChanged' ? factOptions('crm.stage') : ev.type === 'crm.bandChanged' ? factOptions('crm.band') : ev.type === 'membership.changed' ? factOptions('core.plan') : null;
       return opts ? { key: k, ...ENUM(k === 'from' ? 'From' : 'To', opts) } : null;
     }
     return { key: k, ...(WHERE_INFO[k] ?? { label: humanKey(k), type: 'text' }) };
@@ -107,13 +108,15 @@ export const pendingOpen = { triggerFor: null };
 const WHERE_SAID = { late: ['late', 'not late'], refunded: ['credit given back', 'credit kept'], flagged: ['flagged', 'not flagged'], pain: ['pain reported', 'no pain'],
   manual: ['set by hand', 'set automatically'], deferred: ['held for quiet hours', 'not held'], keepChasing: ['still chasing money', 'not chasing'], invoice: ['invoice wanted', 'no invoice'] };
 
-export function whereWords(where = {}) {
+export function whereWords(where = {}, cat = null) {
   return Object.entries(where ?? {}).map(([k, v]) => {
     if (typeof v === 'boolean' && WHERE_SAID[k]) return WHERE_SAID[k][v ? 0 : 1];
     if (v === true) return k === 'byRole' ? '' : k;
     if (v === false) return `not ${k}`;
     if (k === 'byRole') return `by the ${v}`;
     if (k === 'hoursBefore') return `${v} hours before`;
+    if (k === 'typeId') return cat?.lookups?.sessionTypes?.find(t => t.value === v)?.label ?? 'a session type you have deleted';
+    if (k === 'kind') { const how = SESSION_KINDS.find(([id]) => id === v); if (how) return lower(how[1]); }
     // Payload values are ids ("atRisk", "noShow"): read them as words.
     const said = typeof v === 'string' ? v.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase() : Array.isArray(v) ? v.join(' or ') : v;
     return `${k} ${said}`;
@@ -145,10 +148,10 @@ export function rulesWords(rules, cat) {
 /** Labels for ids other parts of the desk provide, so a recipe still reads well before they are merged in. */
 export const KNOWN_LABELS = {
   'client.stageChanged': 'A client changed lifecycle stage', 'booking.upcoming': 'A session is coming up', 'booking.noShow': 'A client missed a session',
-  'payment.recorded': 'A payment came in', 'package.low': 'A package is running low', 'campaign.enrolled': 'A client joined a campaign',
+  'payment.recorded': 'A payment came in', 'package.low': 'A pack is running low', 'campaign.enrolled': 'A client joined a campaign',
   'campaign.completed': 'A client finished a campaign', 'onboarding.stalled': 'Onboarding stalled', 'voice.flagged': 'A voice note was flagged',
-  'crm.birthdayInDays': 'Days to birthday', 'crm.daysSinceEnded': 'Days since coaching ended', 'billing.packageExpiresDays': 'Days until a package expires',
-  'billing.credits': 'Package sessions left', 'task.create': 'Add a task for me', 'offer.issue': 'Send a personal offer code', 'pulse.send': 'Send a pulse survey',
+  'crm.birthdayInDays': 'Days to birthday', 'crm.daysSinceEnded': 'Days since coaching ended', 'billing.packageExpiresDays': 'Days until a pack expires',
+  'billing.credits': 'Pack sessions left', 'task.create': 'Add a task for me', 'offer.issue': 'Send a personal offer code', 'pulse.send': 'Send a pulse survey',
 };
 export function eventLabel(type, cat) { return cat?.events?.find(e => e.type === type)?.label ?? KNOWN_LABELS[type] ?? type ?? 'something happens'; }
 export function actionLabel(id, cat) { return cat?.actions?.find(a => a.id === id)?.label ?? KNOWN_LABELS[id] ?? id; }
@@ -157,7 +160,7 @@ export function triggerWords(t, cat) {
   if (!t) return 'Choose a trigger';
   if (t.type === 'event') {
     if (!t.event) return 'When something happens';
-    const w = whereWords(t.where);
+    const w = whereWords(t.where, cat);
     return `When ${lower(eventLabel(t.event, cat))}${w ? ` (${w})` : ''}`;
   }
   if (t.type === 'schedule') {

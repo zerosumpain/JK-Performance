@@ -32,10 +32,23 @@ export function defaults(i: WorkoutItem): { load: string; reps: string } {
   return { load: String(load).replace(/\s*kg\s*$/i, ''), reps: String(last?.reps ?? /^\d+/.exec(i.reps)?.[0] ?? '') };
 }
 
+/** A bare number is kilos; anything else is as it was written. */
+export const kg = (load: string) => (/^\d+(\.\d+)?$/.test(load.trim()) ? `${load.trim()} kg` : load);
+
 const WORDS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten'];
 /** "Three sets of 8 at 20 kg" */
 export const prescription = (i: WorkoutItem) =>
-  `${WORDS[i.sets] ?? i.sets} ${i.sets === 1 ? 'set' : 'sets'}${i.reps ? ` of ${i.reps}` : ''}${i.load ? ` at ${/^\d+(\.\d+)?$/.test(i.load) ? `${i.load} kg` : i.load}` : ''}`;
+  `${WORDS[i.sets] ?? i.sets} ${i.sets === 1 ? 'set' : 'sets'}${i.reps ? ` of ${i.reps}` : ''}${i.load ? ` at ${kg(i.load)}` : ''}`;
 
 /** JK writes "40 m" or "30 sec" in the reps box for carries and holds. */
 export const countLabel = (i: WorkoutItem) => (/\d\s*m(etres)?\b/i.test(i.reps) ? 'Metres' : /\d\s*(s|secs?|seconds)\b/i.test(i.reps) ? 'Seconds' : /\d\s*mins?\b/i.test(i.reps) ? 'Minutes' : 'Reps');
+
+/** JK writes one weight ("24", "24 kg") or one for each hand ("2×24"). Anything else ("BW", a band, "20-25") has no next size. */
+const WEIGHT = /^(\d+\s*[x×]\s*)?(\d+(?:[.,]\d+)?)(?:\s*kg)?$/i;
+/** The next size up (`by` 1) or down (-1); null when it can't be stepped. A pair keeps its "2×" and follows the dumbbells on the rack: 24 is one that goes up in 2s, 22.5 in 2.5s. */
+export function stepped(value: string, by: 1 | -1, step?: number): string | null {
+  const m = value.trim() ? WEIGHT.exec(value.trim()) : ['', '', '0'];
+  if (!m) return null;
+  const n = Number(m[2].replace(',', '.')), size = step ?? (m[1] && n % 2 === 0 ? 2 : 2.5);
+  return `${(m[1] ?? '').replace(/\s/g, '').replace(/x/i, '×')}${Math.max(0, Math.round((n + by * size) * 100) / 100)}`;
+}

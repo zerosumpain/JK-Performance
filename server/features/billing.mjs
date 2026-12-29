@@ -4,13 +4,17 @@ import { runAction } from '../facts.mjs';
 import { day as dayParam, fail, num, oneOf, raw, str } from '../http.mjs';
 import { sendMessage } from '../messages.mjs';
 import { notifyCoach } from '../notifications.mjs';
-import { isPerSession, planOf } from '../plans.mjs';
+import { inAllowance, paidByPack, planSessions } from '../bookings.mjs';
+import { isPerSession, planName, planOf } from '../plans.mjs';
+import { allowancePeriod, clientPrice, lastPaidTerm, waitingTerm } from '../planterms.mjs';
+import { addMonths, endOf, fmtDay, frequency, money, monthlyOf, nextBillingDay, perText, priceText, RECURRING } from '../prices.mjs';
+import { countsForText, covers, kindOfTypes, typeIdsFrom, typeRefs, typesFor } from '../sessiontypes.mjs';
 import { monthKey, monthName, scheduleLabel, sessionCredits, sessionPlanOut } from '../sessionplan.mjs';
 import { allActions } from '../registry.mjs';
 import { likeAny, matchScore } from '../search.mjs';
 import { escapeHtml, plainPage } from '../pages.mjs';
 import { LIVE, PLATFORMS, cardPaymentsInfo, checkoutBase, ensureCustomer, payLinkUrl, payTokenInvoice, liveSubscription, paymentsOn, stripeApi, stripeOn } from '../stripe.mjs';
-import { addColumn, newId, nowIso, tx } from '../store.mjs';
+import { addColumn, dropIntervalCheck, newId, nowIso, tx } from '../store.mjs';
 import { render } from '../templating.mjs';
 import { addDays, daysBetween, londonClock, londonDay, londonToUtc, monthBounds } from '../time.mjs';
 
@@ -42,10 +46,12 @@ import { addDays, daysBetween, londonClock, londonDay, londonToUtc, monthBounds 
  * and referrals and reads these tables.
  */
 
+// Part of billing for the tests and the package's other files; prices.mjs has them.
+export { addMonths, fmtDay, money, monthlyOf, nextBillingDay };
+
 export const METHODS = ['bank', 'cash', 'card', 'other'];
 const LINE_KINDS = ['plan', 'session', 'package', 'campaign', 'kit', 'custom'];
 const BOOKING_KINDS = ['any', 'inperson', 'video', 'group'];
-const INTERVALS = ['week', 'fourWeeks', 'month'];
 const APPLIES = ['any', 'plan', 'package', 'campaign', 'session'];
 const MAX_UNIT = 10_000_000; // £100,000
 const DEFAULT_DUNNING = [{ day: 1, template: 'gentle' }, { day: 7, template: 'firm' }, { day: 14, template: 'coach' }];
@@ -59,8 +65,6 @@ const PAUSED_STEP = -1;
 
 // MARK: - Small helpers
 
-export const money = p => `${p < 0 ? '−' : ''}£${(Math.abs(p) / 100).toLocaleString('en-GB', { minimumFractionDigits: Math.abs(p) % 100 ? 2 : 0, maximumFractionDigits: 2 })}`;
-export const fmtDay = d => (d ? new Date(`${d}T12:00:00Z`).toLocaleDateString('en-GB', { timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short' }).replace(',', '') : '');
 const first = name => String(name ?? '').trim().split(/\s+/)[0] || 'there';
 const REQUIRED = Symbol('required');
 const who = u => (u ? { id: u.id, name: u.name, initials: initials(u.name) } : null);
@@ -70,26 +74,6 @@ const bool = (v, name) => { if (v === undefined || v === null) return false; if 
 const int = (v, name, opts) => num(v, name, { int: true, ...opts });
 const text = (v, name, max = 500) => (v === undefined || v === null ? '' : str(v, name, { max, min: 0 }));
 const dayOfIso = iso => londonDay(new Date(iso));
-
-/** Add whole months to a day, clamped to the month's end; `anchor` keeps the original day of month (31 Jan → 28 Feb → 31 Mar). */
-export function addMonths(d, n, anchor = Number(d.slice(8, 10))) {
-  const [y, m] = d.split('-').map(Number);
-  const total = (y * 12 + (m - 1)) + n;
-  const ny = Math.floor(total / 12), nm = total % 12 + 1;
-  const last = new Date(Date.UTC(ny, nm, 0)).getUTCDate();
-  return `${ny}-${String(nm).padStart(2, '0')}-${String(Math.min(anchor, last)).padStart(2, '0')}`;
-}
-
-/** The next billing day after `d` for a schedule. */
-export function nextBillingDay(d, interval, anchor) {
-  if (interval === 'week') return addDays(d, 7);
-  if (interval === 'fourWeeks') return addDays(d, 28);
-  return addMonths(d, 1, anchor);
-}
-
-/** A schedule's amount as money per month: week × 52/12, four weeks × 13/12. */
-export const monthlyOf = (amount, interval) => Math.round(interval === 'week' ? amount * 52 / 12 : interval === 'fourWeeks' ? amount * 13 / 12 : amount);
-
 
 // MARK: - Schema
 
@@ -174,7 +158,7 @@ function schema(db) {
       id TEXT PRIMARY KEY, coach_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       client_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       label TEXT NOT NULL, amount_pence INTEGER NOT NULL CHECK (amount_pence > 0),
-      interval TEXT NOT NULL CHECK (interval IN ('week','fourWeeks','month')),
+      interval TEXT NOT NULL,
       next_on TEXT NOT NULL, ends_on TEXT, discount_id TEXT,
       discount_cycles INTEGER, discount_used INTEGER NOT NULL DEFAULT 0,
       status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','paused','ended')),
@@ -212,6 +196,11 @@ function schema(db) {
   addColumn(db, 'packages', 'listed', 'INTEGER NOT NULL DEFAULT 0');
   // An offer announced in the app (news.mjs): Plans and prices takes it off by itself.
   addColumn(db, 'discounts', 'in_app', 'INTEGER NOT NULL DEFAULT 0');
+  // The session types a pack counts for, as a JSON list of ids; NULL: any of its booking_kind.
+  addColumn(db, 'packages', 'type_ids', 'TEXT');
+  addColumn(db, 'client_packages', 'type_ids', 'TEXT');
+  // Repeat invoices go out at any frequency prices.mjs lists.
+  dropIntervalCheck(db, 'billing_schedules');
 }
 
 // MARK: - Settings
@@ -1017,10 +1006,14 @@ function exportCsv(_req, ctx) {
 
 // MARK: - Client billing (coach), and the client's own
 
+const typeIdsOf = p => json(p.type_ids, null);
+/** What a pack (a `packages` or `client_packages` row) counts for: the types, null for any, and in words after "10 sessions". */
+const countsOf = (db, coachId, p) => ({ bookingKind: p.booking_kind, types: typeRefs(db, coachId, typeIdsOf(p)), countsFor: countsForText(db, coachId, { typeIds: typeIdsOf(p), kind: p.booking_kind }) });
+
 function packageOut(db, p, today) {
   const moves = db.prepare('SELECT * FROM credit_moves WHERE client_package_id=? ORDER BY at DESC LIMIT 30').all(p.id);
   return {
-    id: p.id, clientId: p.client_id, packageId: p.package_id, name: p.name, bookingKind: p.booking_kind, sessionsTotal: p.sessions_total,
+    id: p.id, clientId: p.client_id, packageId: p.package_id, name: p.name, ...countsOf(db, p.coach_id, p), sessionsTotal: p.sessions_total,
     sessionsUsed: p.sessions_used, left: Math.max(0, p.sessions_total - p.sessions_used), startsOn: p.starts_on, expiresOn: p.expires_on,
     expiresInDays: daysBetween(today, p.expires_on), invoiceId: p.invoice_id, status: p.status, createdAt: p.created_at,
     moves: moves.map(m => ({ id: m.id, bookingId: m.booking_id, delta: m.delta, reason: m.reason, at: m.at })),
@@ -1039,7 +1032,7 @@ function scheduleOut(db, s, today) {
   const discount = s.discount_id ? db.prepare('SELECT id, name, code, kind, value FROM discounts WHERE id=?').get(s.discount_id) : null;
   const client = db.prepare('SELECT id, name FROM users WHERE id=?').get(s.client_id);
   return {
-    id: s.id, client: who(client), clientId: s.client_id, label: s.label, amountPence: s.amount_pence, interval: s.interval, monthlyPence: monthlyOf(s.amount_pence, s.interval),
+    id: s.id, client: who(client), clientId: s.client_id, label: s.label, amountPence: s.amount_pence, interval: s.interval, per: perText({ every: s.interval }), text: priceText({ every: s.interval, pence: s.amount_pence }), monthlyPence: monthlyOf(s.amount_pence, s.interval),
     nextOn: s.next_on, endsOn: s.ends_on, status: s.status, pausedUntil: s.paused_until, preview: s.status === 'ended' ? [] : preview,
     discount: discount ? { id: discount.id, name: discount.name, code: discount.code, kind: discount.kind, value: discount.value } : null,
     discountCycles: s.discount_cycles, discountUsed: s.discount_used, createdAt: s.created_at, endsInDays: s.ends_on ? daysBetween(today, s.ends_on) : null,
@@ -1062,7 +1055,11 @@ function clientBilling(_req, ctx) {
     packages: db.prepare('SELECT * FROM client_packages WHERE client_id=? ORDER BY status=\'active\' DESC, expires_on').all(client.id).map(p => packageOut(db, p, today)),
     schedules: db.prepare('SELECT * FROM billing_schedules WHERE client_id=? ORDER BY status=\'active\' DESC, next_on').all(client.id).map(s => scheduleOut(db, s, today)),
     ended: state?.ended_at ? { at: state.ended_at, keepChasing: !!state.keep_chasing } : null,
-    plan: { id: client.plan, ...(() => { const p = planOf(db, client); return { name: p?.name, monthlyPence: p?.monthlyPence ?? 0 }; })() },
+    // What they pay for their plan: `price` as every screen gets one (prices.mjs), null on the free and the per session plan.
+    plan: (() => { const p = planOf(db, client), price = clientPrice(db, client, today), last = lastPaidTerm(db, client.id, today), next = waitingTerm(db, client.id, today);
+      // `paid`: their one-payment time was paid for by card, not only put on by the coach. `paidAhead` starts later.
+      return { id: client.plan, name: p.name, monthlyPence: price?.monthlyPence ?? 0, price, priceText: price?.text ?? null, endsOn: last?.plan === client.plan ? last.ends_on : null, paid: last?.plan === client.plan && !!last.ref,
+        paidAhead: next && { plan: next.plan, planName: planName(db, client.coach_id, next.plan), startsOn: next.starts_on, endsOn: next.ends_on, paid: !!next.ref } }; })(),
     subscription: subscriptionFor(db, client.id),
     // Per session: {perWeek, days, sessionPence, thisMonth, nextMonth, pending, label:"2 a week · Tue, Thu"} (server/sessionplan.mjs).
     sessionPlan: (() => { const p = sessionPlanOut(db, client); return p ? { ...p, label: scheduleLabel(p.days) } : null; })(),
@@ -1090,20 +1087,23 @@ function mine(_req, ctx) {
 function packageCatalogueOut(db, p) {
   const sold = db.prepare('SELECT COUNT(*) n FROM client_packages WHERE package_id=?').get(p.id).n;
   const active = db.prepare("SELECT COUNT(*) n FROM client_packages cp JOIN users cu ON cu.id=cp.client_id AND cu.coach_id=? WHERE cp.package_id=? AND cp.status='active'").get(p.coach_id, p.id).n;
-  return { id: p.id, name: p.name, description: p.description, sessions: p.sessions, pricePence: p.price_pence, validDays: p.valid_days, bookingKind: p.booking_kind,
+  return { id: p.id, name: p.name, description: p.description, sessions: p.sessions, pricePence: p.price_pence, validDays: p.valid_days, ...countsOf(db, p.coach_id, p),
     active: !!p.active, listed: !!p.listed, sold, activeCount: active, unitPence: Math.round(p.price_pence / p.sessions), createdAt: p.created_at };
 }
 
 function packageFields(ctx, cur = null) {
   const b = ctx.body;
   const g = (k, fn, fallback) => (b[k] === undefined ? (fallback === REQUIRED ? fail(400, `${k} is required`) : fallback) : fn(b[k]));
+  // `types` says which session types it counts for (null: any); `bookingKind` alone, from an older screen, any of that kind.
+  const typeIds = b.types !== undefined ? typeIdsFrom(ctx.db, ctx.user.id, b.types) : b.bookingKind !== undefined && b.bookingKind !== cur?.booking_kind ? null : cur ? typeIdsOf(cur) : null;
   return {
+    typeIds: typeIds && JSON.stringify(typeIds),
     name: g('name', v => str(v, 'name', { max: 80 }), cur?.name ?? REQUIRED),
     description: g('description', v => text(v, 'description', 300), cur?.description ?? ''),
     sessions: g('sessions', v => int(v, 'sessions', { min: 1, max: 200 }), cur?.sessions ?? REQUIRED),
     pricePence: g('pricePence', v => int(v, 'pricePence', { min: 0, max: MAX_UNIT }), cur?.price_pence ?? REQUIRED),
     validDays: g('validDays', v => int(v, 'validDays', { min: 1, max: 1000 }), cur?.valid_days ?? 90),
-    bookingKind: g('bookingKind', v => oneOf(v, 'bookingKind', BOOKING_KINDS), cur?.booking_kind ?? 'any'),
+    bookingKind: typeIds ? kindOfTypes(typesFor(ctx.db, ctx.user.id), typeIds) : b.types !== undefined && b.bookingKind === undefined ? 'any' : g('bookingKind', v => oneOf(v, 'bookingKind', BOOKING_KINDS), cur?.booking_kind ?? 'any'),
     active: g('active', v => bool(v, 'active'), cur ? !!cur.active : true),
     listed: g('listed', v => bool(v, 'listed'), cur ? !!cur.listed : false),
   };
@@ -1118,8 +1118,8 @@ function createPackage(_req, ctx) {
   requireCoach(ctx);
   const f = packageFields(ctx);
   const id = newId('pk');
-  ctx.db.prepare('INSERT INTO packages (id, coach_id, name, description, sessions, price_pence, valid_days, booking_kind, active, listed, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
-    .run(id, ctx.user.id, f.name, f.description, f.sessions, f.pricePence, f.validDays, f.bookingKind, f.active ? 1 : 0, f.listed ? 1 : 0, nowIso());
+  ctx.db.prepare('INSERT INTO packages (id, coach_id, name, description, sessions, price_pence, valid_days, booking_kind, type_ids, active, listed, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+    .run(id, ctx.user.id, f.name, f.description, f.sessions, f.pricePence, f.validDays, f.bookingKind, f.typeIds, f.active ? 1 : 0, f.listed ? 1 : 0, nowIso());
   return { package: packageCatalogueOut(ctx.db, ctx.db.prepare('SELECT * FROM packages WHERE id=?').get(id)) };
 }
 
@@ -1127,8 +1127,8 @@ function updatePackage(_req, ctx) {
   requireCoach(ctx);
   const p = ownRow(ctx, 'packages', ctx.params.id);
   const f = packageFields(ctx, p);
-  ctx.db.prepare('UPDATE packages SET name=?, description=?, sessions=?, price_pence=?, valid_days=?, booking_kind=?, active=?, listed=? WHERE id=?')
-    .run(f.name, f.description, f.sessions, f.pricePence, f.validDays, f.bookingKind, f.active ? 1 : 0, f.listed ? 1 : 0, p.id);
+  ctx.db.prepare('UPDATE packages SET name=?, description=?, sessions=?, price_pence=?, valid_days=?, booking_kind=?, type_ids=?, active=?, listed=? WHERE id=?')
+    .run(f.name, f.description, f.sessions, f.pricePence, f.validDays, f.bookingKind, f.typeIds, f.active ? 1 : 0, f.listed ? 1 : 0, p.id);
   return { package: packageCatalogueOut(ctx.db, ctx.db.prepare('SELECT * FROM packages WHERE id=?').get(p.id)) };
 }
 
@@ -1151,17 +1151,17 @@ export function sellPackage(db, config, { coachId, client, pkg, startsOn, invoic
     invRow = createDraft(db, { coachId, clientId: client.id, today, source: 'package', sourceRef: id,
       lines: [{ description: `${pkg.name}${pkg.description ? ` · ${pkg.description}` : ''}`.slice(0, 200), quantity: 1, unit_pence: pkg.price_pence, amount_pence: pkg.price_pence, kind: 'package', ref: pkg.id }] }).invoice;
   }
-  db.prepare(`INSERT INTO client_packages (id, coach_id, client_id, package_id, name, booking_kind, sessions_total, sessions_used, starts_on, expires_on, invoice_id, status, created_at)
-    VALUES (?,?,?,?,?,?,?,0,?,?,?, 'active', ?)`).run(id, coachId, client.id, pkg?.id ?? null, name ?? pkg.name, pkg?.booking_kind ?? 'any', total, startsOn, expires, invRow?.id ?? null, now.toISOString());
+  db.prepare(`INSERT INTO client_packages (id, coach_id, client_id, package_id, name, booking_kind, type_ids, sessions_total, sessions_used, starts_on, expires_on, invoice_id, status, created_at)
+    VALUES (?,?,?,?,?,?,?,?,0,?,?,?, 'active', ?)`).run(id, coachId, client.id, pkg?.id ?? null, name ?? pkg.name, pkg?.booking_kind ?? 'any', pkg?.type_ids ?? null, total, startsOn, expires, invRow?.id ?? null, now.toISOString());
   if (invRow && issue) invRow = issueInvoice(db, config, invRow, { today, send: true, now, actingCoachId: coachId });
-  emit(db, 'package.sold', { coachId, clientId: client.id, summary: `Package: ${name ?? pkg.name}`, clientPackageId: id, packageId: pkg?.id ?? null, invoiceId: invRow?.id ?? null });
+  emit(db, 'package.sold', { coachId, clientId: client.id, summary: `Pack: ${name ?? pkg.name}`, clientPackageId: id, packageId: pkg?.id ?? null, invoiceId: invRow?.id ?? null });
   return { clientPackage: db.prepare('SELECT * FROM client_packages WHERE id=?').get(id), invoice: invRow };
 }
 
 function sellRoute(_req, ctx) {
   requireCoach(ctx);
   const pkg = ownRow(ctx, 'packages', ctx.params.id);
-  if (!pkg.active) fail(409, 'That package is switched off');
+  if (!pkg.active) fail(409, 'That pack is switched off');
   const client = clientFor(ctx, ctx.body.clientId);
   const today = todayOf(ctx);
   const startsOn = ctx.body.startsOn ? dayParam(ctx.body.startsOn, 'startsOn') : today;
@@ -1200,19 +1200,26 @@ function restatus(db, cpId, today) {
 
 // MARK: - Credits from bookings (event handlers)
 
-/** Is this booking covered by the client's plan credits this month? (credit-using 1:1s, up to the plan's allowance, in booking order) */
+/**
+ * Is this booking covered by the client's plan? A place in a group was decided when they joined (class_credits); a 1:1 of a type the
+ * plan counts is, while what the plan has already given in that week, month or in all leaves room for it.
+ */
 function coveredByPlan(db, client, booking) {
+  if (booking?.kind === 'group') return !!db.prepare('SELECT 1 FROM class_credits WHERE booking_id=? AND user_id=?').get(booking.id, client.id);
   if (!booking || !booking.uses_credit || booking.client_id !== client.id) return false;
-  const plan = planOf(db, client);
+  const plan = planOf(db, client), day = londonDay(new Date(booking.start));
   // Per session: the month's sessions under the client's schedule (server/sessionplan.mjs).
-  const allowance = isPerSession(plan) ? sessionCredits(db, client, londonDay(new Date(booking.start))) : plan?.credits ?? 0;
-  if (!allowance) return false;
-  const { first: mFirst, next } = monthBounds(londonDay(new Date(booking.start)));
+  const allowance = isPerSession(plan) ? sessionCredits(db, client, day) : plan.credits;
+  if (!allowance || !inAllowance(db, client, booking)) return false;
+  const { from, to, over } = isPerSession(plan) ? (({ first: f, next }) => ({ from: f, to: next }))(monthBounds(day)) : allowancePeriod(db, client, plan, day);
+  if (over) return false;
   // Counted exactly as bookings.credits() counts: a forfeited late cancel keeps its plan credit (refunded cancels are deleted rows).
-  const rank = db.prepare(`SELECT COUNT(*) n FROM bookings WHERE client_id=? AND uses_credit=1 AND start>=? AND start<? AND (start<? OR (start=? AND id<=?))`)
-    .get(client.id, londonToUtc(mFirst).toISOString(), londonToUtc(next).toISOString(), booking.start, booking.start, booking.id).n;
-  return rank <= allowance;
+  return planSessions(db, client.id, from, to, booking.id) < allowance;
 }
+
+/** The packs in date with a session left that count for this booking, the one that runs out first at the top. */
+const packsFor = (db, clientId, booking, today = londonDay()) => db.prepare(`SELECT * FROM client_packages WHERE client_id=? AND status='active' AND expires_on>=? AND sessions_used<sessions_total
+  ORDER BY expires_on, created_at`).all(clientId, today).filter(p => covers({ typeIds: typeIdsOf(p), kind: p.booking_kind }, booking));
 
 function onBookingCreated(db, _config, e) {
   if (!e.clientId) return;
@@ -1221,14 +1228,16 @@ function onBookingCreated(db, _config, e) {
   if (!client) return;
   const booking = db.prepare('SELECT * FROM bookings WHERE id=?').get(p.bookingId);
   if (!booking || booking.cancelled_at || booking.free) return;
+  // A repeated event about a group they have left since takes nothing.
+  if (booking.kind === 'group' && !db.prepare('SELECT 1 FROM class_attendees WHERE booking_id=? AND user_id=?').get(booking.id, client.id)) return;
   if (coveredByPlan(db, client, booking)) return;
   const today = londonDay(new Date(e.at));
-  const kind = p.kind ?? booking.kind;
-  const cp = db.prepare(`SELECT * FROM client_packages WHERE client_id=? AND status='active' AND expires_on>=? AND sessions_used<sessions_total
-    AND (booking_kind='any' OR booking_kind=?) ORDER BY expires_on, created_at LIMIT 1`).get(client.id, today, kind);
+  const cp = packsFor(db, client.id, booking, today)[0];
   if (!cp) return;
-  // A booking takes one credit once, across packages too (a repeated event finds its move).
-  if (db.prepare("SELECT 1 FROM credit_moves WHERE booking_id=? AND client_id=? AND reason='booking'").get(p.bookingId, client.id)) return;
+  // A booking takes one credit once, across packages too (a repeated event finds its move). Someone who left a group and joined
+  // it again starts afresh: the pair that cancelled out makes way for the new one.
+  if (paidByPack(db, p.bookingId, client.id)) return;
+  db.prepare("DELETE FROM credit_moves WHERE booking_id=? AND client_id=? AND reason IN ('booking','refund')").run(p.bookingId, client.id);
   const r = db.prepare('INSERT OR IGNORE INTO credit_moves (id, client_package_id, client_id, booking_id, delta, reason, at) VALUES (?,?,?,?,?,?,?)')
     .run(newId('cmv'), cp.id, client.id, p.bookingId, -1, 'booking', nowIso());
   if (!r.changes) return;
@@ -1236,6 +1245,11 @@ function onBookingCreated(db, _config, e) {
   restatus(db, cp.id, today);
   const left = cp.sessions_total - cp.sessions_used - 1;
   if (left === 1) emit(db, 'package.low', { coachId: client.coach_id, clientId: client.id, summary: `${cp.name}: 1 session left`, clientPackageId: cp.id, left });
+}
+
+/** A client moved one of their plan's sessions to a week or month with none left: a pack pays for it now, as if they had booked it there. */
+function onBookingMoved(db, config, e) {
+  if (e.payload?.byRole === 'client') onBookingCreated(db, config, e);
 }
 
 function onBookingCancelled(db, _config, e) {
@@ -1353,7 +1367,7 @@ function trimPackageDraft(db, cp, today) {
     db.prepare('UPDATE invoice_lines SET description=?, quantity=1, unit_pence=?, amount_pence=? WHERE id=?')
       .run(`${l.description} (${used} of ${cp.sessions_total} sessions used)`.slice(0, 200), amount, amount, l.id);
   }
-  if (!linesOf(db, inv.id).length) voidInvoice(db, inv, 'Coaching ended before the package was billed');
+  if (!linesOf(db, inv.id).length) voidInvoice(db, inv, 'Coaching ended before the pack was billed');
   else retotal(db, inv.id, today);
 }
 
@@ -1437,7 +1451,7 @@ function scheduleFields(ctx, cur = null) {
   const out = {
     label: g('label', v => str(v, 'label', { max: 120 }), cur?.label),
     amountPence: g('amountPence', v => int(v, 'amountPence', { min: 1, max: MAX_UNIT }), cur?.amount_pence),
-    interval: g('interval', v => oneOf(v, 'interval', INTERVALS), cur?.interval),
+    interval: g('interval', v => oneOf(v, 'interval', RECURRING), cur?.interval),
     nextOn: g('nextOn', v => dayParam(v, 'nextOn'), cur?.next_on),
     endsOn: g('endsOn', v => (v === null || v === '' ? null : dayParam(v, 'endsOn')), cur?.ends_on ?? null),
   };
@@ -1541,7 +1555,7 @@ export function runRecurring(db, config, now = new Date()) {
             const d = db.prepare('SELECT * FROM discounts WHERE id=?').get(s.discount_id);
             if (d?.active) discountId = d.id;
           }
-          const periodLabel = s.interval === 'month' ? new Date(`${s.next_on}T12:00:00Z`).toLocaleDateString('en-GB', { timeZone: 'UTC', month: 'long', year: 'numeric' }) : `from ${fmtDay(s.next_on)}`;
+          const periodLabel = s.interval === 'month' ? monthName(monthKey(s.next_on)) : frequency(s.interval).months ? `${longDay(s.next_on)} to ${longDay(addDays(nextBillingDay(s.next_on, s.interval, s.anchor_day ?? undefined), -1))}` : `from ${fmtDay(s.next_on)}`;
           const { invoice } = createDraft(db, { coachId, clientId: s.client_id, today, source: 'recurring', sourceRef: ref, discountId,
             lines: [{ description: `${s.label} · ${periodLabel}`, quantity: 1, unit_pence: s.amount_pence, amount_pence: s.amount_pence, kind: 'plan', ref: s.id }] });
           const fresh = db.prepare('SELECT * FROM invoices WHERE id=?').get(invoice.id);
@@ -1781,7 +1795,7 @@ const idOf = v => (typeof v === 'string' ? v : v?.id ?? null);
  * and on the ledger invoice's source_ref, beside the webhook's own event check.
  */
 function stripeEvent(db, config, e) {
-  if (e.type === 'checkout.session.completed') { cardPaymentFromCheckout(db, config, e); packageFromCheckout(db, config, e); planOfferFromCheckout(db, e); }
+  if (e.type === 'checkout.session.completed') { cardPaymentFromCheckout(db, config, e); packageFromCheckout(db, config, e); planFromCheckout(db, config, e); planOfferFromCheckout(db, e); }
   if (e.type === 'invoice.paid') ledgerSubscriptionInvoice(db, config, e);
 }
 
@@ -1806,14 +1820,19 @@ function cardPaymentFromCheckout(db, config, { session }) {
  * GET /api/packages: the one-off session packs a client can buy (their coach's, on sale and shown in the app), and the ones they have.
  * A coach gets their own list, as clients see it.
  */
+/** The one-off packs on sale, at the price this person pays (a hook too: the public page shows them to someone new). */
+const packsOnSale = (db, coachId, user) => db.prepare('SELECT * FROM packages WHERE coach_id=? AND active=1 AND listed=1 AND price_pence>0 ORDER BY price_pence, name').all(coachId).map(p => ({
+  id: p.id, name: p.name, description: p.description, sessions: p.sessions, pricePence: p.price_pence, unitPence: Math.round(p.price_pence / p.sessions),
+  validDays: p.valid_days, ...countsOf(db, coachId, p), offer: offerPrice(inAppOffer(db, user, 'package', p.price_pence), p.price_pence) }));
+
 function shopPackages(_req, ctx) {
   const { db, user } = ctx;
   const today = londonDay(requestNow(ctx));
   const coachId = user.role === 'coach' ? user.id : user.coach_id;
+  // App build 3000 says only "in person" or "by video": for it, what a pack is good for goes in its description. `?v=2` reads countsFor.
+  const plain = p => (ctx.query.v === '2' || !p.types ? p : { ...p, description: [p.description, `Only for ${p.types.map(t => t.name).join(' or ')}.`].filter(Boolean).join('\n') });
   return {
-    packages: db.prepare('SELECT * FROM packages WHERE coach_id=? AND active=1 AND listed=1 AND price_pence>0 ORDER BY price_pence, name').all(coachId).map(p => ({
-      id: p.id, name: p.name, description: p.description, sessions: p.sessions, pricePence: p.price_pence, unitPence: Math.round(p.price_pence / p.sessions),
-      validDays: p.valid_days, bookingKind: p.booking_kind, offer: offerPrice(inAppOffer(db, user, 'package', p.price_pence), p.price_pence) })),
+    packages: packsOnSale(db, coachId, user).map(plain),
     mine: user.role !== 'client' ? [] : db.prepare("SELECT * FROM client_packages WHERE client_id=? AND status='active' AND expires_on>=? ORDER BY expires_on").all(user.id, today).map(p => ({
       id: p.id, name: p.name, sessionsLeft: p.sessions_total - p.sessions_used, sessionsTotal: p.sessions_total, expiresOn: p.expires_on, boughtAt: p.created_at })),
   };
@@ -1834,7 +1853,7 @@ async function packageCheckout(_req, ctx) {
   if (!p) fail(404, 'That isn\'t on sale any more');
   const customer = await ensureCustomer(db, config, user);
   const offer = inAppOffer(db, user, 'package', p.price_pence);
-  const metadata = { userId: user.id, coachId: p.coach_id, ...(offer ? { discountId: offer.id, cutPence: String(offer.cutPence) } : {}), packageId: p.id, name: p.name, sessions: String(p.sessions), validDays: String(p.valid_days), bookingKind: p.booking_kind };
+  const metadata = { userId: user.id, coachId: p.coach_id, ...(offer ? { discountId: offer.id, cutPence: String(offer.cutPence) } : {}), packageId: p.id, name: p.name, sessions: String(p.sessions), validDays: String(p.valid_days), bookingKind: p.booking_kind, types: (typeIdsOf(p) ?? []).join(',') };
   const session = await stripeApi(config, 'POST', '/checkout/sessions', {
     ...checkoutBase(config, { user, customer, kind: 'package', platform, metadata }), mode: 'payment',
     line_items: [{ quantity: 1, price_data: { currency: 'gbp', unit_amount: p.price_pence - (offer?.cutPence ?? 0), product_data: { name: p.name, ...(offer ? { description: offer.name } : {}) } } }],
@@ -1852,7 +1871,7 @@ function packageFromCheckout(db, config, { session }) {
   const reference = idOf(session.payment_intent) ?? session.id;
   if (db.prepare("SELECT 1 FROM payments WHERE client_id=? AND method='card' AND reference=?").get(client.id, reference)) return;
   const known = db.prepare('SELECT id, description FROM packages WHERE id=?').get(m.packageId);
-  const pkg = { id: known?.id ?? null, name: m.name, description: known?.description ?? '', sessions: Number(m.sessions), valid_days: Number(m.validDays), booking_kind: m.bookingKind, price_pence: session.amount_total };
+  const pkg = { id: known?.id ?? null, name: m.name, description: known?.description ?? '', sessions: Number(m.sessions), valid_days: Number(m.validDays), booking_kind: m.bookingKind, type_ids: m.types ? JSON.stringify(m.types.split(',')) : null, price_pence: session.amount_total };
   const today = londonDay(), now = new Date(), coachId = client.coach_id;
   const { clientPackage, invoice: draft } = sellPackage(db, config, { coachId, client, pkg, startsOn: today, today, now });
   const issued = issueInvoice(db, config, draft, { today, dueOn: today, send: false, now, actingCoachId: coachId });
@@ -1885,6 +1904,21 @@ function redeemed(db, client, m, invoiceId = null) {
   const d = m?.discountId ? db.prepare('SELECT id FROM discounts WHERE id=? AND coach_id=?').get(m.discountId, client.coach_id) : null;
   if (d) db.prepare('INSERT INTO discount_redemptions (id, discount_id, coach_id, client_id, invoice_id, amount_pence, at) VALUES (?,?,?,?,?,?,?)').run(newId('dr'), d.id, client.coach_id, client.id, invoiceId, Number(m.cutPence) || 0, nowIso());
 }
+/** A one-payment plan paid for in Checkout (payments.mjs has given them the time): an invoice issued and paid at once, and the receipt. */
+function planFromCheckout(db, config, { session }) {
+  const m = session?.metadata;
+  if (session?.mode !== 'payment' || m?.interval !== 'once' || session.payment_status !== 'paid' || !(session.amount_total > 0)) return;
+  const client = db.prepare("SELECT * FROM users WHERE id=? AND role='client'").get(m.userId), term = db.prepare('SELECT * FROM plan_terms WHERE ref=?').get(session.id);
+  if (!client?.coach_id || !term) { console.warn(`Stripe checkout ${session.id}: no client with a coach for the plan ${m.plan}`); return; }
+  const reference = idOf(session.payment_intent) ?? session.id;
+  if (db.prepare("SELECT 1 FROM payments WHERE client_id=? AND method='card' AND reference=?").get(client.id, reference)) return;
+  const today = londonDay(), now = new Date(), coachId = client.coach_id, amount = session.amount_total, name = planName(db, coachId, term.plan);
+  const { invoice: draft } = createDraft(db, { coachId, clientId: client.id, today, source: 'stripe', sourceRef: session.id,
+    lines: [{ description: `${name}, one payment, ${longDay(term.starts_on)} – ${longDay(addDays(term.ends_on, -1))}`, quantity: 1, unit_pence: amount, amount_pence: amount, kind: 'plan', ref: term.plan }] });
+  const issued = issueInvoice(db, config, draft, { today, dueOn: today, send: false, now, actingCoachId: coachId });
+  redeemed(db, client, m, issued.id);
+  addPayment(db, config, { coachId, client, invoice: issued, amount, method: 'card', receivedOn: today, reference, note: `${name}, one payment`, sendReceipt: true, now });
+}
 function planOfferFromCheckout(db, { session }) {
   const m = session?.metadata;
   if (session?.mode !== 'subscription' || !m?.discountId) return;
@@ -1896,10 +1930,8 @@ function planOfferFromCheckout(db, { session }) {
 function memberBy(db, user) {
   return !!db.prepare("SELECT 1 FROM client_packages WHERE client_id=? AND status IN ('active','used') AND expires_on>=?").get(user.id, londonDay());
 }
-/** Sessions left that could cover a booking of this kind. */
-function packSessions(db, clientId, kind) {
-  return db.prepare("SELECT COALESCE(SUM(sessions_total - sessions_used),0) n FROM client_packages WHERE client_id=? AND status='active' AND expires_on>=? AND booking_kind IN ('any', ?)").get(clientId, londonDay(), kind).n;
-}
+/** Sessions left that could cover a booking ({kind, type_id}). */
+const packSessions = (db, clientId, booking) => packsFor(db, clientId, booking).reduce((n, p) => n + p.sessions_total - p.sessions_used, 0);
 
 /** A paid subscription invoice: one ledger invoice, issued and paid at once, so revenue, LTV and the export include it. */
 function ledgerSubscriptionInvoice(db, config, { invoice, subscription, user }) {
@@ -1929,7 +1961,7 @@ function ledgerSubscriptionInvoice(db, config, { invoice, subscription, user }) 
 /** The client's card subscription as the desk shows it (null if they never subscribed). */
 function subscriptionFor(db, clientId) {
   const s = db.prepare(`SELECT * FROM stripe_subscriptions WHERE user_id=? ORDER BY status IN ('active','trialing','past_due') DESC, updated_at DESC LIMIT 1`).get(clientId);
-  return s ? { id: s.id, plan: s.plan, status: s.status, interval: s.interval, currentPeriodEnd: s.current_period_end, cancelAtPeriodEnd: !!s.cancel_at_period_end, live: LIVE.includes(s.status) } : null;
+  return s ? { id: s.id, plan: s.plan, status: s.status, interval: s.interval, every: frequency(s.interval)?.each ?? null, currentPeriodEnd: s.current_period_end, cancelAtPeriodEnd: !!s.cancel_at_period_end, live: LIVE.includes(s.status) } : null;
 }
 
 // MARK: - Facts, variables and hooks
@@ -2140,7 +2172,12 @@ function renewals(db, coach, days) {
   }
   for (const s of db.prepare(`SELECT s.*, cu.name client_name FROM billing_schedules s JOIN users cu ON cu.id=s.client_id AND cu.role='client' AND cu.coach_id=?
     WHERE s.status IN ('active','paused') AND s.ends_on IS NOT NULL AND s.ends_on>=? AND s.ends_on<=?`).all(coach.id, today, end)) {
-    out.push({ client: who({ id: s.client_id, name: s.client_name }), kind: 'schedule', label: s.label, on: s.ends_on, detail: `${money(s.amount_pence)} / ${s.interval === 'fourWeeks' ? '4 weeks' : s.interval} ends ${fmtDay(s.ends_on)}` });
+    out.push({ client: who({ id: s.client_id, name: s.client_name }), kind: 'schedule', label: s.label, on: s.ends_on, detail: `${priceText({ every: s.interval, pence: s.amount_pence })}, ends ${fmtDay(s.ends_on)}` });
+  }
+  // One-payment plans end by themselves. Someone who has paid for more time after this one is not up for renewal yet.
+  for (const t of db.prepare(`SELECT t.user_id, t.plan, MAX(t.ends_on) ends_on, cu.name client_name FROM plan_terms t JOIN users cu ON cu.id=t.user_id AND cu.role='client' AND cu.coach_id=?1
+    WHERE t.ends_on>?2 AND NOT EXISTS (SELECT 1 FROM stripe_subscriptions s WHERE s.user_id=t.user_id AND s.status IN ('active','trialing','past_due')) GROUP BY t.user_id HAVING MAX(t.ends_on)<=?3`).all(coach.id, today, end)) {
+    out.push({ client: who({ id: t.user_id, name: t.client_name }), kind: 'plan', label: planName(db, coach.id, t.plan), on: t.ends_on, detail: `One payment, ends ${fmtDay(t.ends_on)}` });
   }
   return out.sort((a, b) => a.on.localeCompare(b.on));
 }
@@ -2169,10 +2206,26 @@ function createAction(db, config, ctx) {
   const p = ctx.params;
   let line;
   if (p.preset === 'planMonth') {
-    const plan = planOf(db, ctx.client);
-    if (!plan?.monthlyPence) return 'Skipped: no paid plan';
-    const month = new Date(`${today}T12:00:00Z`).toLocaleDateString('en-GB', { timeZone: 'UTC', month: 'long', year: 'numeric' });
-    line = { description: `${plan.name} coaching · ${month}`, quantity: 1, unit_pence: plan.monthlyPence, amount_pence: plan.monthlyPence, kind: 'plan', ref: plan.id };
+    // What they pay for their plan at the frequency they pay it: only a monthly price is "this month's".
+    const plan = planOf(db, ctx.client), price = clientPrice(db, ctx.client, today);
+    if (!price?.pence || price.every === 'adhoc') return 'Skipped: their plan has no set price';
+    // A monthly rule must not ask for a year's money every month, nor for one week's when four have gone by: each invoice says up to
+    // which day it covers (after the plan's id in the line's ref), and the next one starts there.
+    const last = price.every === 'month' ? null : db.prepare(`SELECT COALESCE(i.issue_on, substr(i.created_at,1,10)) d, l.ref FROM invoices i JOIN invoice_lines l ON l.invoice_id=i.id
+      WHERE i.client_id=?1 AND i.status<>'void' AND l.kind='plan' AND (l.ref=?2 OR substr(l.ref,1,length(?2)+1)=?2 || '@') ORDER BY 1 DESC, i.created_at DESC LIMIT 1`).get(ctx.client.id, plan.id);
+    const on = (d, n = 1) => { for (let i = 0; i < n; i++) d = price.every === 'once' ? endOf(d, price.lasts) : nextBillingDay(d, price.every); return d; };
+    const paidTo = last && (last.ref.split('@')[1] ?? on(last.d));
+    if (paidTo > today) return `Skipped: already invoiced for this time, on ${fmtDay(last.d)}`;
+    let quantity = 1, time = monthName(monthKey(today)), ref = plan.id;
+    if (price.every !== 'month') {
+      // Weeks that have begun since the last invoice, up to a month of them: a longer gap is not billed for without being asked.
+      const step = frequency(price.every).days, due = paidTo && step ? Math.floor(daysBetween(paidTo, today) / step) + 1 : 1;
+      quantity = Math.min(due, step ? Math.floor(31 / step) + 1 : 1);
+      const from = paidTo && step ? addDays(paidTo, step * (due - quantity)) : paidTo && on(paidTo) > today ? paidTo : today, to = on(from, quantity);
+      time = `${longDay(from)} to ${longDay(addDays(to, -1))}`;
+      ref = `${plan.id}@${to}`;
+    }
+    line = { description: `${plan.name} coaching · ${time}`, quantity, unit_pence: price.pence, amount_pence: price.pence * quantity, kind: 'plan', ref };
   } else {
     if (!p.amountPence) return 'Skipped: no amount';
     line = { description: p.description || 'Coaching', quantity: 1, unit_pence: p.amountPence, amount_pence: p.amountPence, kind: 'custom', ref: null };
@@ -2269,7 +2322,7 @@ function buildDemo(db, { coach, byName, today, rng }) {
     db.prepare('UPDATE billing_settings SET next_number=? WHERE coach_id=?').run(number, coach.id);
   };
   const monthName = d => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-GB', { timeZone: 'UTC', month: 'long', year: 'numeric' });
-  const planLine = (plan, d) => [`${plan[0].toUpperCase()}${plan.slice(1)} coaching · ${monthName(d)}`, 1, price[plan], 'plan', plan];
+  const planLine = (plan, d) => [`${planName(db, coach.id, plan)} coaching · ${monthName(d)}`, 1, price[plan], 'plan', plan];
 
   // Up to six months of plan invoices for each client, mostly paid. The story:
   // Leo is 20 days overdue (at the coach step), Tom 5 days, Alex part-paid this month.
@@ -2348,10 +2401,10 @@ function buildDemo(db, { coach, byName, today, rng }) {
       VALUES (?,?,?,?,?,'month',?,?,?,?,?,?,?,?,?)`).run(newId('bs'), coach.id, client.id, label, amount, nextOn, endsOn, discountKey ? disc[discountKey] : null, cycles, used, status, pausedUntil, Number(nextOn.slice(8, 10)), at(addDays(today, -70)));
   };
   const nextMonth = monthBounds(today).next;
-  if (sam) schedule(sam, 'Elite coaching', price.elite, nextMonth);
-  if (priya) schedule(priya, 'Elite coaching', price.elite, nextMonth, { discountKey: 'newyear', cycles: 3, used: 2 });
-  if (alex) schedule(alex, 'Performance coaching', price.performance, nextMonth, { endsOn: addDays(today, 21) });
-  if (rory) schedule(rory, 'Performance coaching', price.performance, nextMonth, { status: 'paused', pausedUntil: addDays(today, 18) });
+  if (sam) schedule(sam, `${planName(db, coach.id, 'elite')} coaching`, price.elite, nextMonth);
+  if (priya) schedule(priya, `${planName(db, coach.id, 'elite')} coaching`, price.elite, nextMonth, { discountKey: 'newyear', cycles: 3, used: 2 });
+  if (alex) schedule(alex, `${planName(db, coach.id, 'performance')} coaching`, price.performance, nextMonth, { endsOn: addDays(today, 21) });
+  if (rory) schedule(rory, `${planName(db, coach.id, 'performance')} coaching`, price.performance, nextMonth, { status: 'paused', pausedUntil: addDays(today, 18) });
 }
 
 // MARK: - The feature
@@ -2410,6 +2463,7 @@ export const feature = {
   on: {
     'booking.created': onBookingCreated,
     'booking.cancelled': onBookingCancelled,
+    'booking.rescheduled': onBookingMoved,
     'booking.noShow': onPolicyFee('noShow'),
     'booking.lateCancel': onPolicyFee('lateCancel'),
     'client.paused': onPaused,
@@ -2425,9 +2479,9 @@ export const feature = {
     'invoice.overdue': { label: 'An invoice became overdue (first reminder step)', payload: ['invoiceId', 'daysOverdue'] },
     'payment.recorded': { label: 'A payment was recorded', payload: ['paymentId', 'amountPence', 'method', 'invoiceId'] },
     'refund.recorded': { label: 'A refund was recorded', payload: ['refundId', 'amountPence'] },
-    'package.sold': { label: 'A package was sold', payload: ['clientPackageId', 'packageId', 'invoiceId'] },
-    'package.low': { label: 'A package is down to its last session', payload: ['clientPackageId', 'left'] },
-    'package.expired': { label: 'A package expired', payload: ['clientPackageId', 'left'] },
+    'package.sold': { label: 'A pack was sold', payload: ['clientPackageId', 'packageId', 'invoiceId'] },
+    'package.low': { label: 'A pack is down to its last session', payload: ['clientPackageId', 'left'] },
+    'package.expired': { label: 'A pack expired', payload: ['clientPackageId', 'left'] },
     'billing.scheduleCreated': { label: 'A recurring billing schedule was set up', payload: ['scheduleId'] },
     'billing.scheduleInvoiced': { label: 'A recurring schedule raised its invoice', payload: ['scheduleId', 'invoiceId'] },
   },
@@ -2435,7 +2489,7 @@ export const feature = {
     'invoice.create': {
       label: 'Create an invoice', clientFacing: true,
       params: [
-        { key: 'preset', label: 'What for', type: 'enum', options: [{ value: 'planMonth', label: 'This month\'s plan' }, { value: 'custom', label: 'A custom amount' }], default: 'planMonth', required: true },
+        { key: 'preset', label: 'What for', type: 'enum', options: [{ value: 'planMonth', label: 'Their plan, at the price they pay' }, { value: 'custom', label: 'A custom amount' }], default: 'planMonth', required: true },
         { key: 'amountPence', label: 'Amount', type: 'money' },
         { key: 'description', label: 'Description', type: 'text' },
         { key: 'issue', label: 'Issue and send it', type: 'enum', options: [{ value: 'no', label: 'No, leave a draft' }, { value: 'yes', label: 'Yes' }], default: 'no' },
@@ -2450,8 +2504,8 @@ export const feature = {
     'billing.ltv': { label: 'Lifetime value (paid)', type: 'money', compute: factLtv },
     'billing.paid12': { label: 'Paid in the last 12 months', type: 'money', compute: factPaid12 },
     'billing.lastPaidDays': { label: 'Days since last payment', type: 'days', compute: factLastPaid },
-    'billing.credits': { label: 'Package sessions left', type: 'number', compute: factCredits },
-    'billing.packageExpiresDays': { label: 'Days until a package expires', type: 'days', compute: factPackageExpires },
+    'billing.credits': { label: 'Pack sessions left', type: 'number', compute: factCredits },
+    'billing.packageExpiresDays': { label: 'Days until a pack expires', type: 'days', compute: factPackageExpires },
     'billing.recurringPence': { label: 'Recurring billing per month', type: 'money', compute: factRecurring },
   },
   variables: {
@@ -2464,11 +2518,11 @@ export const feature = {
       }),
     },
     packageLeft: {
-      label: 'Package sessions left',
+      label: 'Pack sessions left',
       value: variableValue((db, client) => String(db.prepare("SELECT COALESCE(SUM(sessions_total - sessions_used),0) n FROM client_packages WHERE client_id=? AND status='active'").get(client.id).n)),
     },
   },
-  needs, inbox, search, forecast, timeline, exportFor, badges, renewals, offboarding, stripeEvent, memberBy, packSessions, inAppOffer,
+  needs, inbox, search, forecast, timeline, exportFor, badges, renewals, offboarding, stripeEvent, memberBy, packSessions, inAppOffer, shop: packsOnSale,
   demo: {
     // No demo.tables: older tests build the demo before createApp has run feature schemas, so the foundation's wipe would hit
     // missing tables. The builder creates the tables if needed and clears the demo accounts' rows itself (children first).

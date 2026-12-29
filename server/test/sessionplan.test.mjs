@@ -222,7 +222,7 @@ describe('Per session with Stripe', () => {
     const p = stripe.last('POST', `/subscriptions/${sub.id}`).params;
     assert.deepEqual([p.cancel_at, p.proration_behavior], [String(unix(next)), 'create_prorations']);
     assert.equal(out.membership.plan, 'performance', 'until the 1st');
-    assert.deepEqual(out.membership.switch, { plan: 'session', planName: 'Per session', interval: 'month', from: next, perWeek: 2, days: ['tue', 'thu'] });
+    assert.deepEqual(out.membership.switch, { plan: 'session', planName: 'Per session', interval: 'month', from: next, perWeek: 2, days: ['tue', 'thu'], pence: 4500, priceText: '£45 a session' });
 
     // The old one ends at midnight; the plan holds while the switch is due.
     stripe.subs.get(sub.id).status = 'canceled';

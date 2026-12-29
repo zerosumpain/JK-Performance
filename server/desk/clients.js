@@ -1,28 +1,29 @@
 /*
  * Clients (docs/design/desk-v2.md F5, WP2): the clients list (a sortable
  * table with stage and pinned-segment views, health rings, onboarding
- * progress and bulk actions) and the Client 360: a hero with the stage menu,
- * plan, tags, the health ring and its factors, money and state chips and every
- * registered client action, over the client tabs. The Overview is overview.js;
- * Timeline and Notes register from f-crm.js. The built-in studio tabs (Plan,
- * Letters, Sessions, Progress, Health) live below.
+ * progress and bulk actions) and one client's page: their name with plan and
+ * status, every registered client action, a row of facts, and in the advanced
+ * desk the stage menu, health ring, tags and states; then the client tabs. The
+ * Overview is overview.js; Timeline and Notes register from f-crm.js, Sessions
+ * from f-diary.js. The studio tabs (Plan, Letters, Progress, Health) live below.
  *
- * Registry hosts: tabs are registerClientTab entries (the six built-in ones
- * register here), the hero draws registerClientAction buttons (five, then
- * More), and the list feeds registerBulkAction items to the table's bulk bar.
+ * Registry hosts: tabs are registerClientTab entries (the built-in ones
+ * register here), the head draws registerClientAction buttons (the first few,
+ * then More), and the list feeds registerBulkAction items to the table's bulk bar.
  */
 import {
-  COLOR, DAYS, MAIN_TABS, MONTHS, addDays, api, apiBlob, avatar, busy, button, capabilities, card, chip, clientById, clients, confirmBox, dot,
-  emptyCard, errorLine, eyebrow, field, fill, firstName, fmtRelative, fmtShort, fmtTime, fmtWeekday, go, h, icon, isSimple, link, loading, londonParts,
-  mondayOf, parseDay, q, route, segmented, setHashQuery, sheet, svgEl, switchRow, toast, todayLondon,
-  planName, plans, registerClientAction, registerClientTab, registered, setCrumbs,
+  addDays, api, apiBlob, avatar, bone, busy, button, capabilities, card, clientById, clients, confirmBox, DAYS, emptyCard,
+  errorLine, eyebrow, failed, fault, field, fill, firstName, fmtMoney, fmtRelative, fmtShort, fmtTime, fmtWeekday, go, h,
+  icon, isSimple, link, londonParts, MAIN_TABS, mondayOf, MONTHS, parseDay, pill, planName, planPlates, plans, q, refresh,
+  registerClientTab, registered, route, setCrumbs, setHashQuery, sheet, state, svgEl, switchRow, toast, todayLondon,
 } from './core.js';
-import { dataTable, menu, pageHead, popover, scoreRing, skeleton, slideOver, tagChip, tagPicker, timeline } from './ui.js';
+import { dataTable, dayStrip, emptyHero, factRow, menu, pageHead, popover, progressBar, scoreRing, segmentedNav, skeleton, slideOver, tabs, tagChip, tagPicker, timeline } from './ui.js';
 import {
   BAND, EXIT, STAGE, allTags, bandOf, changed as crmChanged, crmClients, dropTags, healthRing, openEnd, openPause, resume, stagePill, trendChip, withScorePopover,
 } from './f-crm.js';
 import { overviewTab, statusPills } from './overview.js';
 import { lettersSection } from './letters.js';
+import { exerciseLibrary, liftList, loadedBar, whenSeen } from './lift.js';
 
 // MARK: - Formatting (the iPhone app's Fmt)
 
@@ -37,34 +38,18 @@ const fmtDuration = m => { const t = Math.round(m); return t < 60 ? `${t} min` :
 const fmtDelta = v => (v < 0 ? `−${fmtN(-v)}` : v > 0 ? `+${fmtN(v)}` : fmtN(v));
 /** "Mon" for a YYYY-MM-DD day. */
 const weekdayOf = s => DAYS[parseDay(s).getUTCDay()];
-/** "Monday 3 Nov" for an instant, in London. */
-const longDayOf = iso => { const d = londonParts(iso).day; return `${fmtWeekday(d)} ${fmtShort(d)}`; };
 /** "Aug 2026" */
 const monthYear = s => { const d = parseDay(s); return `${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`; };
 // MARK: - Small pieces
 
-const iconTile = node => h('span', { class: 'cl-tile' }, node);
+/** A wide button that adds one more ("Add an exercise"). */
+const addRow = (text, onclick) => h('button', { class: 'add-row', type: 'button', onclick }, icon('plus', 20), text);
+/** A slab with its heading, and whatever belongs on the right of the heading. */
+const slab = (title, right, ...body) => h('section', { class: 'slab' }, h('div', { class: 'slab-head' }, h('h2', null, title), right), body);
 
-/** A stat tile with a label over a value, and an optional small line under it (the iPhone's StatTile). */
-const tile = (label, value, deltaText) => h('div', { class: 'cl-stat' },
-  h('div', { class: 'k' }, label), h('div', { class: 'v' }, value), deltaText ? h('div', { class: 'd' }, deltaText) : null);
-
-/** A dashed full-width button ("+ Add exercise from the library"). */
-const dashed = (text, onclick) => h('button', { class: 'cl-dashed', type: 'button', onclick }, icon('plus', 18), text);
-
-/** "Weekday / day number" block with a title and detail (the iPhone's UpcomingRow). */
-function upcomingRow(dayString, title, detail, { chevron = true, onclick = null } = {}) {
-  const inner = [
-    h('div', { class: 'cl-date' }, h('div', { class: 'wd' }, weekdayOf(dayString).toUpperCase()), h('div', { class: 'dn' }, String(parseDay(dayString).getUTCDate()))),
-    h('div', { class: 'grow' }, h('div', { class: 'cl-title' }, title), h('div', { class: 'tiny faint' }, detail)),
-    chevron ? icon('chevron', 18) : null,
-  ];
-  return onclick ? h('button', { class: 'cl-upcoming', type: 'button', onclick }, inner) : h('div', { class: 'cl-upcoming' }, inner);
-}
-
-/** The iPhone's Loadable: loading, then content, or an error with Try again. */
-async function loadInto(box, view, loader, draw) {
-  fill(box, loading());
+/** The shape of what is coming, then the content, or an error with Try again. */
+async function loadInto(box, view, loader, draw, waiting = skeleton('card', { rows: 4 })) {
+  fill(box, waiting);
   try {
     const data = await loader();
     if (!view.fresh() || !box.isConnected) return;
@@ -72,65 +57,53 @@ async function loadInto(box, view, loader, draw) {
     draw(data);
   } catch (err) {
     if (!view.fresh()) return;
-    fill(box, errorLine(err), button('Try again', () => loadInto(box, view, loader, draw), { small: true }));
+    fill(box, failed(err, () => loadInto(box, view, loader, draw, waiting)));
   }
 }
 
-/** A small drop-down menu under a button (the iPhone's Menu). items: [[label, fn]]. */
-function menuButton(label, iconName, items, { disabled = false } = {}) {
-  const wrap = h('span', { class: 'cl-menu' });
-  const pop = h('div', { class: 'cl-menu-pop', role: 'menu', hidden: true });
-  const close = () => { pop.hidden = true; document.removeEventListener('click', outside, true); };
-  const outside = e => { if (!wrap.contains(e.target)) close(); };
-  const btn = h('button', {
-    class: 'btn small', type: 'button', disabled: disabled || !items.length, 'aria-haspopup': 'menu',
-    onclick: () => {
-      if (!pop.hidden) { close(); return; }
-      pop.hidden = false;
-      document.addEventListener('click', outside, true);
-    },
-  }, icon(iconName, 18), label);
-  fill(pop, items.map(([text, fn]) => h('button', { type: 'button', role: 'menuitem', onclick: () => { close(); fn(); } }, text)));
-  wrap.append(btn, pop);
-  return wrap;
-}
+/** A button that opens a menu. items: [[label, fn]]. */
+const menuButton = (label, items) => h('button', { class: 'btn small', type: 'button', disabled: !items.length, 'aria-haspopup': 'menu',
+  onclick: e => menu(e.currentTarget, items.map(([text, fn]) => ({ label: text, onclick: fn })), { label }) }, label, icon('expand_more', 18));
 
-/** Seven day buttons, a dot under days in `marked` (the iPhone's DayStrip). */
-function dayStrip(monday, selected, marked, onpick) {
-  const days = [0, 1, 2, 3, 4, 5, 6].map(i => addDays(monday, i));
-  return h('div', { class: 'cl-strip' }, days.map(d => h('button', {
-    type: 'button', class: d === selected ? 'sel' : '', 'aria-pressed': String(d === selected), onclick: () => onpick(d),
-  }, h('span', { class: 'wd' }, weekdayOf(d)), h('span', { class: 'dn' }, String(parseDay(d).getUTCDate())),
-  h('span', { class: 'mk' + (marked.has(d) ? ' on' : '') }))));
-}
+/** "‹ › 23 to 29 November", with anything else for the row on its right. */
+const weekNav = (monday, step, ...right) => h('div', { class: 'cl-weeknav' },
+  h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Previous week', onclick: () => step(-7) }, icon('back', 20)),
+  h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Next week', onclick: () => step(7) }, icon('chevron', 20)),
+  h('h2', { class: 'grow' }, `Week of ${fmtShort(monday)}`), right);
 
-/** "‹  Week of 17 Nov  ›" */
-const weekNav = (monday, step, { canBack = true } = {}) => h('div', { class: 'cl-weeknav' },
-  h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Previous week', disabled: !canBack, onclick: () => step(-7) }, icon('back', 16)),
-  h('span', { class: 'small muted' }, `Week of ${fmtShort(monday)}`),
-  h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Next week', onclick: () => step(7) }, icon('chevron', 16)));
-
-const checkCircle = on => h('span', { class: 'cl-check' + (on ? ' on' : '') }, on ? icon('check', 18) : null);
+const checkCircle = on => h('span', { class: 'pick-check' + (on ? ' on' : '') }, on ? icon('check', 20) : null);
 
 // MARK: - Clients list (F5): stage and segment views over one sortable table
 
 const STAGE_ORDER = ['onboarding', 'active', 'atRisk', 'paused', 'churned', 'alumni'];
 const COACHING = new Set(['onboarding', 'active', 'atRisk']);
+const QUIET_DAYS = 4; // as server/needs.mjs, so this list and Today agree on who has gone quiet
+/** The simple desk's list is grouped by what to do about people. */
+function clientGroup(c) {
+  if (c.stage === 'paused') return { key: 'paused', order: 4, title: 'Paused', line: 'Their coaching is on hold.' };
+  if (c.stage === 'churned') return { key: 'stopped', order: 5, title: 'Stopped', line: 'They left. You can still write to them.' };
+  if (c.stage === 'alumni') return { key: 'finished', order: 6, title: 'Finished', line: 'They got what they came for.' };
+  if (!c.lastActiveAt) return { key: 'new', order: 3, title: 'New', line: 'Joined, and nothing from them yet.' };
+  if (c.daysQuiet >= QUIET_DAYS) return { key: 'quiet', order: 1, title: 'Gone quiet', line: `Nothing from them for ${QUIET_DAYS} days or more. A short message often helps.` };
+  return { key: 'training', order: 2, title: 'Training', line: 'Active in the last few days.' };
+}
+const ago = c => (!c.lastActiveAt ? 'Not yet' : c.daysQuiet >= QUIET_DAYS ? `${c.daysQuiet} days ago` : fmtRelative(c.lastActiveAt).replace(/^(\d+) h ago$/, (_, n) => `${n} ${n === '1' ? 'hour' : 'hours'} ago`));
 
 route('/clients', async (el, _params, view) => {
-  await plans().catch(() => null); // the coach's plan names
+  const named = plans().catch(() => null); // the coach's plan names, fetched beside the list
   setCrumbs([{ label: 'Clients', path: '/clients' }]);
   const sub = h('span', null, ' ');
   const kpis = h('div', { class: 'crm-kpis' }, [0, 1, 2, 3].map(() => h('div', { class: 'crm-kpi' }, skeleton('lines', { rows: 2 }))));
-  const viewsBar = h('div', { class: 'crm-views', role: 'toolbar', 'aria-label': 'Views' });
+  const viewsBar = h('div', { class: 'ui-tabs crm-views', role: 'toolbar', 'aria-label': 'Views' });
   const note = h('div');
-  const tableBox = h('div', { class: 'crm-table' }, skeleton('table', { rows: 8 }));
+  const tableBox = h('div', { class: 'crm-table card flush' }, skeleton('people', { rows: 7 }));
+  const bar = h('div', { class: 'crm-bar' }, viewsBar);
   el.append(
     pageHead({ eyebrow: 'Clients', title: 'Clients', sub, actions: isSimple() ? [] : [
       link('/segments', { class: 'btn' }, icon('filter_alt', 18), 'Segments'),
       link('/retention', { class: 'btn' }, icon('monitor_heart', 18), 'Retention'),
     ] }),
-    ...(isSimple() ? [] : [kpis]), viewsBar, note, tableBox);
+    ...(isSimple() ? [] : [kpis]), bar, note, tableBox);
 
   let all, onboarding = new Map(), segments = [];
   try {
@@ -138,12 +111,13 @@ route('/clients', async (el, _params, view) => {
       crmClients(true),
       api('GET', '/api/onboarding').then(r => r.clients).catch(() => []),
       api('GET', '/api/segments').then(r => r.segments).catch(() => []),
+      named,
     ]);
     all = list;
     onboarding = new Map(onb.map(o => [o.client.id, o]));
     segments = segs;
   } catch (err) {
-    if (view.fresh()) fill(tableBox, errorLine(err), button('Try again', () => go('/clients', { replace: true }), { small: true }));
+    if (view.fresh()) fill(tableBox, failed(err, refresh));
     return;
   }
   if (!view.fresh()) return;
@@ -155,7 +129,7 @@ route('/clients', async (el, _params, view) => {
   const avg = scored.length ? Math.round(scored.reduce((n, c) => n + c.health, 0) / scored.length) : null;
   const atRisk = all.filter(c => c.stage === 'atRisk').length;
   const stuck = [...onboarding.values()].filter(o => o.stalled).length;
-  fill(sub, `${all.length} ${all.length === 1 ? 'person' : 'people'} · ${coaching.length} coaching now${all.some(c => c.stage === 'paused') ? ` · ${all.filter(c => c.stage === 'paused').length} paused` : ''}`);
+  fill(sub, h('b', null, String(all.length)), all.length === 1 ? ' person' : ' people', h('br'), h('b', null, String(coaching.length)), ' coaching now');
   const kpi = (label, value, detail, { tone = null, ring = null, path = null } = {}) => {
     const inner = [h('div', { class: 'crm-kpi-k' }, label), h('div', { class: 'crm-kpi-v' }, ring, h('span', { class: `t-num crm-kpi-n${tone ? ` tone-${tone}` : ''}` }, value)), h('div', { class: 'tiny muted' }, detail)];
     return path ? link(path, { class: 'crm-kpi' }, inner) : h('div', { class: 'crm-kpi' }, inner);
@@ -172,13 +146,12 @@ route('/clients', async (el, _params, view) => {
   const pinned = segments.filter(s => s.pinned || s.id === current.id);
   const counts = Object.fromEntries(STAGE_ORDER.map(s => [s, all.filter(c => c.stage === s).length]));
   const drawViews = () => {
-    const chipBtn = (on, label, n, onclick, extra = null) => h('button', { type: 'button', class: 'crm-view' + (on ? ' on' : ''), 'aria-pressed': String(on), onclick }, extra, label, n === null ? null : h('span', { class: 'crm-view-n t-num' }, String(n)));
+    const chipBtn = (on, label, n, onclick, extra = null) => h('button', { type: 'button', class: 'ui-tab' + (on ? ' sel' : ''), 'aria-pressed': String(on), onclick }, extra, label, n === null ? null : h('span', { class: 'ui-count' }, String(n)));
     fill(viewsBar,
       chipBtn(current.type === 'all', 'All', all.length, () => pick({ type: 'all' })),
-      STAGE_ORDER.filter(s => (counts[s] && (!isSimple() || !COACHING.has(s))) || current.id === s).map(s => chipBtn(current.type === 'stage' && current.id === s, (isSimple() && { churned: 'Stopped', alumni: 'Finished' }[s]) || STAGE[s].word, counts[s], () => pick({ type: 'stage', id: s }), h('span', { class: `dot bg-${STAGE[s].tone}`, 'aria-hidden': 'true' }))),
-      pinned.length && !isSimple() ? h('span', { class: 'crm-views-sep', 'aria-hidden': 'true' }) : null,
+      STAGE_ORDER.filter(s => (counts[s] && (!isSimple() || !COACHING.has(s))) || current.id === s).map(s => chipBtn(current.type === 'stage' && current.id === s, (isSimple() && { churned: 'Stopped', alumni: 'Finished' }[s]) || STAGE[s].word, counts[s], () => pick({ type: 'stage', id: s }))),
       (isSimple() ? [] : pinned).map(s => chipBtn(current.type === 'segment' && current.id === s.id, s.name, s.count, () => pick({ type: 'segment', id: s.id }), icon('star', 14, { filled: true }))),
-      isSimple() ? null : link('/segments', { class: 'crm-view ghost' }, icon('add', 14), 'Segment'));
+      isSimple() ? null : link('/segments', { class: 'ui-tab' }, icon('add', 18), 'Segment'));
     viewsBar.hidden = isSimple() && viewsBar.childElementCount < 2;
   };
   const pick = async v => {
@@ -189,33 +162,42 @@ route('/clients', async (el, _params, view) => {
   };
 
   const bulk = registered.bulkActions('clients');
+  const book = registered.clientActions().find(a => a.id === 'book');
+  const nextAt = iso => { const { day, time } = londonParts(iso), today = todayLondon(); return `${day === today ? 'Today' : day === addDays(today, 1) ? 'Tomorrow' : `${weekdayOf(day)} ${fmtShort(day)}`}, ${time}`; };
   const hasBalance = all.some(c => c.balancePence !== undefined);
   const columns = [
-    { key: 'name', label: 'Client', sort: true, render: c => h('span', { class: 'crm-cell-who' }, avatar(c.initials || c.name, 34),
-      h('span', { class: 'crm-cell-name' }, h('span', { class: 'strong clamp1' }, c.name, c.unread ? h('span', { class: 'crm-unread', title: `${c.unread} unread`, 'aria-label': `${c.unread} unread` }) : null),
-        h('span', { class: 'tiny muted clamp1' }, c.since ? `Since ${MONTHS[Number(c.since.slice(5, 7)) - 1]} ${c.since.slice(0, 4)}` : ''))) },
-    { key: 'stage', label: 'Stage', sort: c => STAGE_ORDER.indexOf(c.stage), render: c => stagePill(c.stage, { manual: c.manual, small: true }) },
+    { key: 'name', label: 'Client', sort: true, phone: 'main', render: c => h('span', { class: 'crm-cell-who' }, avatar(c.initials || c.name, isSimple() ? 48 : 40),
+      h('span', { class: 'crm-cell-name' }, h('span', { class: 'ui-name' }, c.name, c.unread ? h('span', { class: 'crm-unread', title: `${c.unread} unread` }, h('span', { class: 'ui-sr' }, `, ${c.unread} unread`)) : null),
+        h('span', { class: 'crm-since' }, c.since ? `Since ${MONTHS[Number(c.since.slice(5, 7)) - 1]} ${c.since.slice(0, 4)}` : ''))) },
+    { key: 'stage', label: 'Stage', phone: 'end', sort: c => STAGE_ORDER.indexOf(c.stage), render: c => stagePill(c.stage, { manual: c.manual, small: true }) },
     { key: 'health', label: 'Health', sort: c => c.health ?? 1000, render: c => h('span', { class: 'crm-cell-health' }, healthRingSmall(c.health, c.band), trendChip(c.trend)) },
     { key: 'onboarding', label: 'Onboarding', sort: c => onboarding.get(c.id)?.pct ?? 101, render: c => {
       const o = onboarding.get(c.id);
       if (!o) return null;
       return h('span', { class: 'crm-onb' + (o.stalled ? ' stuck' : '') }, h('span', { class: 'crm-onb-bar' }, h('span', { style: { '--pct': `${o.pct}%` } })), h('span', { class: 't-num tiny' }, `${o.done}/${o.total}`));
     } },
-    { key: 'planName', label: 'Plan', sort: c => ['none', 'foundation', 'performance', 'elite', 'session'].indexOf(c.plan) },
-    { key: 'lastActiveAt', label: 'Last active', sort: c => c.lastActiveAt ?? '', render: c => h('span', { class: 'small' + (c.daysQuiet >= 7 ? ' tone-attention' : ' muted') }, c.lastActiveAt ? fmtRelative(c.lastActiveAt) : '—') },
-    { key: 'nextSessionAt', label: 'Next session', sort: c => c.nextSessionAt ?? '9', render: c => h('span', { class: 'small' }, c.nextSessionAt ? `${DAYS[parseDay(londonParts(c.nextSessionAt).day).getUTCDay()]} ${fmtShort(londonParts(c.nextSessionAt).day)} · ${fmtTime(c.nextSessionAt)}` : h('span', { class: 'muted' }, '—')) },
-    hasBalance ? { key: 'balancePence', label: 'Balance', align: 'right', sort: c => c.balancePence ?? 0, render: c => h('span', { class: 't-num small' + (c.balancePence > 0 ? ' tone-attention' : ' muted') }, c.balancePence ? `£${(c.balancePence / 100).toFixed(2)}` : '—') } : null,
+    { key: 'planName', label: 'Plan', phone: 'sub', sort: c => state.plans?.plans.findIndex(p => p.id === c.plan) ?? 0, render: c => planPlates(c.plan, c.planName) },
+    { key: 'lastActiveAt', label: 'Last active', phone: 'end2', sort: c => c.lastActiveAt ?? '', render: c => h('span', { class: c.daysQuiet >= QUIET_DAYS ? 'tone-attention strong' : 'muted' }, ago(c)) },
+    { key: 'nextSessionAt', label: 'Next session', sort: c => c.nextSessionAt ?? '9', render: c => (c.nextSessionAt ? h('span', { class: 'strong' }, nextAt(c.nextSessionAt))
+      : book && COACHING.has(c.stage) ? h('button', { type: 'button', class: 'link crm-book', 'aria-label': `Book a session with ${c.name}`, onclick: () => book.run(c) }, 'Book') : h('span', { class: 'faint' }, 'None')) },
+    hasBalance ? { key: 'balancePence', label: 'Balance', align: 'right', phone: isSimple() ? 'end' : null, sort: c => c.balancePence ?? 0,
+      render: c => (c.balancePence ? h('span', { class: `ui-amt tone-${c.balancePence > 0 ? 'attention' : 'ok'}` }, c.balancePence > 0 ? fmtMoney(c.balancePence) : `${fmtMoney(-c.balancePence)} credit`) : h('span', { class: 'ui-amt zero' }, 'Nothing due')) } : null,
     { key: 'tags', label: 'Tags', render: c => h('span', { class: 'crm-cell-tags', title: c.tags.map(t => t.name).join(', ') || null },
       c.tags.slice(0, 1).map(t => tagChip({ ...t, name: t.name.length > 14 ? `${t.name.slice(0, 13)}…` : t.name })), c.tags.length > 1 ? h('span', { class: 'tiny muted' }, `+${c.tags.length - 1}`) : null) },
   ].filter(c => c && !(isSimple() && ['stage', 'health', 'onboarding', 'tags'].includes(c.key)));
   const table = dataTable({
-    columns, rows: [], selectable: bulk.length > 0, label: 'Clients', initialSort: isSimple() ? { key: 'name', dir: 1 } : { key: 'health', dir: 1 },
+    columns, rows: [], selectable: bulk.length > 0, label: 'Clients', initialSort: isSimple() ? null : { key: 'health', dir: 1 },
+    groupOf: isSimple() ? clientGroup : null, find: 'Find a client',
     bulkActions: bulk.map(a => ({ label: a.label, icon: a.icon, run: rows => a.run(rows.map(r => r.id)) })),
     onRow: c => go(`/clients/${enc(c.id)}`),
-    empty: 'Nobody in this view.',
+    empty: 'Nobody here yet',
   });
   table.el.classList.add('crm-dt');
+  bar.append(table.tools);
+  tableBox.className = 'crm-table';
   fill(tableBox, table.el);
+  // Quietest first, then soonest session, then by name.
+  if (isSimple()) all = [...all].sort((a, b) => (b.daysQuiet >= QUIET_DAYS ? b.daysQuiet : 0) - (a.daysQuiet >= QUIET_DAYS ? a.daysQuiet : 0) || (a.nextSessionAt ?? '9').localeCompare(b.nextSessionAt ?? '9') || a.name.localeCompare(b.name));
 
   async function applyView() {
     fill(note);
@@ -226,7 +208,7 @@ route('/clients', async (el, _params, view) => {
       const ids = new Set(r.clients.map(c => c.id));
       table.setRows(all.filter(c => ids.has(c.id)));
       if (r.count > r.clients.length) fill(note, h('p', { class: 'small muted' }, `Showing the first ${r.clients.length} of ${r.count}.`));
-    } catch (err) { fill(note, errorLine(err)); table.setRows([]); }
+    } catch (err) { fill(note, failed(err, applyView)); table.setRows([]); }
   }
   drawViews();
   await applyView();
@@ -234,8 +216,8 @@ route('/clients', async (el, _params, view) => {
 
 /** A small ring for table rows (no band word). */
 function healthRingSmall(health, band) {
-  if (health === null || health === undefined) return h('span', { class: 'muted small' }, '—');
-  const r = scoreRing(health, { size: 32, label: 'Health', band: { word: BAND[band]?.word ?? '', tone: BAND[band]?.tone ?? 'data' } });
+  if (health === null || health === undefined) return h('span', { class: 'muted small' }, '–');
+  const r = scoreRing(health, { size: 40, label: 'Health', band: { word: BAND[band]?.word ?? '', tone: BAND[band]?.tone ?? 'data' } });
   r.classList.add('crm-ring-s');
   return r;
 }
@@ -243,13 +225,12 @@ const healthDot = v => healthRingSmall(v, bandOf(v));
 
 // MARK: - One client (F5: Client 360)
 
-// The six existing tabs; packages add theirs with registerClientTab({key, label, order, render}).
+// The built-in tabs; packages add theirs with registerClientTab({key, label, order, render}).
 // render(box, {client, detail, view}) also gets {ctx, anchor} here, which the built-in tabs use.
 for (const [key, label, order, draw] of [
   ['overview', 'Overview', 10, (box, { ctx, openLetter }) => overviewTab(box, ctx, { openLetter })],
   ['plan', 'Plan', 30, (box, { ctx, anchor }) => planTab(box, ctx, { anchor })],
   ['letters', 'Letters', 40, (box, { ctx, anchor }) => lettersTab(box, ctx, { anchor })],
-  ['sessions', 'Sessions', 50, (box, { ctx, anchor }) => sessionsTab(box, ctx, { anchor })],
   ['progress', 'Progress', 60, (box, { ctx, anchor }) => progressTab(box, ctx, { anchor })],
   ['health', 'Health', 70, (box, { ctx, anchor }) => healthTab(box, ctx, { anchor })],
 ]) registerClientTab({ key, label, order, render: draw }, { fallback: true });
@@ -259,9 +240,6 @@ const ALIASES = { feedback: 'letters', habits: 'overview', letter: 'overview', c
 const LETTERS_SECTIONS = ['checkins', 'forms', 'autoflows'];
 const details = new Map(); // client id → last GET /api/coach/clients/:id, so switching tabs doesn't flash
 
-// Book is a client action that lives here, beside the booking sheet it opens.
-registerClientAction({ id: 'book', label: 'Book', icon: 'event_available', order: 20, run: c => bookSessionSheet({ id: c.id, name: c.name, first: () => firstName(c.name) }).then(done => { if (done) crmChanged(c.id); }) });
-
 route('/clients/:id/:tab?', async (el, params, view) => {
   plans().catch(() => null);
   const id = params.id;
@@ -269,27 +247,31 @@ route('/clients/:id/:tab?', async (el, params, view) => {
   const tabList = registered.clientTabs();
   const tab = tabList.some(t => t.key === params.tab) ? params.tab : ALIASES[params.tab] ?? 'overview';
   const summary = clientById(id);
-  const head = h('div', { class: 'crm-hero-wrap' });
+  const head = h('div', { class: `crm-top tab-${tab}` });
   const body = h('div', { class: 'cl-tab' });
-  const ctx = { id, view, name: summary?.name || details.get(id)?.client.name || 'Client', planName: planName(summary?.plan) };
+  const ctx = { id, view, name: summary?.name || details.get(id)?.client.name || '', planName: planName(summary?.plan) };
   ctx.first = () => firstName(ctx.name);
   ctx.exercisePicker = exercisePicker;
-  ctx.assignProgram = () => assignProgramSheet({ client: { id, name: ctx.name } });
+  ctx.assignProgram = () => giveProgramSheet({ id, name: ctx.name });
   ctx.sendForm = () => sendFormSheet(ctx);
 
-  const extra = { crm: null, life: null, facts: null, outreach: null, consent: null };
+  const extra = { loaded: false, crm: null, life: null, facts: null, outreach: null, consent: null };
   const drawHead = (detail, error) => {
     const c = detail?.client;
     if (c) { ctx.name = c.name; ctx.planName = planName(c.plan); }
     const who = { id, name: ctx.name, ...(summary || {}), ...(c || {}), ...(extra.crm || {}) };
-    setCrumbs([{ label: 'Clients', path: '/clients' }, { label: ctx.name, path: `/clients/${enc(id)}` }, ...(tab === 'overview' ? [] : [{ label: tabList.find(t => t.key === tab)?.label || tab }])]);
+    setCrumbs([{ label: 'Clients', path: '/clients' }, ...(ctx.name ? [{ label: ctx.name, path: `/clients/${enc(id)}` }, ...(tab === 'overview' ? [] : [{ label: tabList.find(t => t.key === tab)?.label || tab }])] : [])]);
+    // Nothing is known about them: the one true thing to say is that it did not load.
+    if (error && !detail) { fill(head, failed(error, refresh)); body.hidden = true; return; }
     fill(head,
-      clientHero({ id, who, detail, extra, ctx, reload: reloadExtra }),
-      error ? errorLine(error) : null,
+      clientHead({ id, who, detail, extra, reload: reloadExtra }),
+      error ? failed(error, () => ctx.reloadDetail()) : null,
       h('nav', { class: 'ui-tabs crm-tabs', 'aria-label': 'Client' }, tabList.filter(t => !isSimple() || MAIN_TABS.includes(t.key) || t.key === tab).map(t =>
         link(`/clients/${enc(id)}/${t.key}`, { class: 'ui-tab' + (t.key === tab ? ' sel' : ''), 'aria-current': t.key === tab ? 'page' : null }, t.label)),
       isSimple() ? h('button', { type: 'button', class: 'ui-tab', 'aria-haspopup': 'menu', onclick: e => menu(e.currentTarget, tabList.filter(t => !MAIN_TABS.includes(t.key) && t.key !== tab)
-        .map(t => ({ label: t.label, onclick: () => go(`/clients/${enc(id)}/${t.key}`) })), { label: `More about ${ctx.name}` }) }, 'More', icon('expand_more', 16)) : null));
+        .map(t => ({ label: t.label, onclick: () => go(`/clients/${enc(id)}/${t.key}`) })), { label: 'More about them' }) }, 'More', icon('expand_more', 16)) : null));
+    const nav = head.lastElementChild, on = nav.querySelector('.sel');
+    if (on && on.offsetLeft + on.offsetWidth > nav.offsetLeft + nav.clientWidth) nav.scrollLeft = on.offsetLeft - nav.offsetLeft - 60; // a phone's row of tabs is longer than its screen
   };
   drawHead(details.get(id) || null);
   el.append(head, body);
@@ -318,8 +300,8 @@ route('/clients/:id/:tab?', async (el, params, view) => {
       api('GET', `/api/coach/clients/${enc(id)}/outreach`).then(r => r.outreach).catch(() => null),
       has('voice') ? api('GET', `/api/coach/clients/${enc(id)}/ai-consent`).catch(() => null) : null,
     ]);
-    Object.assign(extra, { crm: list.find(x => x.id === id) ?? null, life, facts, outreach, consent });
-    if (view.fresh()) drawHead(details.get(id) || null);
+    Object.assign(extra, { loaded: true, crm: list.find(x => x.id === id) ?? null, life, facts, outreach, consent });
+    if (view.fresh() && !body.hidden) drawHead(details.get(id) || null);
   }
   reloadExtra();
   const onChanged = e => { if ((!e.detail?.clientId || e.detail.clientId === id) && view.fresh()) { reloadExtra(); if (tab === 'overview') ctx.reloadDetail(); } };
@@ -327,75 +309,75 @@ route('/clients/:id/:tab?', async (el, params, view) => {
   view.onLeave(() => window.removeEventListener('crm:changed', onChanged));
 
   const entry = tabList.find(t => t.key === tab);
-  const client = { id, name: ctx.name, ...(summary || {}) };
+  const client = { id, ...(summary || {}) };
   // Built-in tabs load their own data beside the header; a package's tab gets the detail once it is in.
-  const builtIn = ['overview', 'plan', 'letters', 'sessions', 'progress', 'health'].includes(tab);
-  const detail = details.get(id) || (builtIn ? null : await ctx.detail()?.catch(() => null));
-  if (!view.fresh()) return;
-  await entry.render(body, { client: { ...client, ...(detail?.client || {}) }, detail, view, ctx, anchor, openLetter: params.tab === 'letter' });
+  const builtIn = ['overview', 'plan', 'letters', 'progress', 'health'].includes(tab);
+  const detail = details.get(id) || (builtIn && ctx.name ? null : await ctx.detail()?.catch(() => null));
+  if (!view.fresh() || body.hidden) return;
+  await entry.render(body, { client: { ...client, name: ctx.name, ...(detail?.client || {}) }, detail, view, ctx, anchor, openLetter: params.tab === 'letter' });
 });
 
-const MAIN_ACTIONS = 5; // shown as buttons; the rest go under More
+/** The page's head: the name as the title, plan and status beside it, the actions, then the facts (and in the advanced desk the CRM row). */
+function clientHead({ id, who, detail, extra, reload }) {
+  const crm = extra.crm, life = extra.life, facts = extra.facts || {}, simple = isSimple();
+  const base = `/clients/${enc(id)}`;
+  const day = iso => `${weekdayOf(londonParts(iso).day)} ${fmtShort(londonParts(iso).day)}, ${fmtTime(iso)}`;
+  const has = k => k in facts && facts[k] !== null;
+  const next = detail?.nextBooking?.start ?? crm?.nextSessionAt, owes = facts['billing.balance'];
+  const known = !!detail && extra.loaded;
 
-/** The Client 360 hero: who, stage, plan, tags, the health ring, money and state chips, then the actions. */
-function clientHero({ id, who, detail, extra, ctx, reload }) {
-  const crm = extra.crm, life = extra.life, facts = extra.facts || {};
+  // The first few actions as buttons (a phone keeps two), the rest under More.
+  const acts = registered.clientActions();
+  const main = simple ? 3 : 4;
+  const more = e => menu(e.currentTarget, acts.slice(matchMedia('(max-width:820px)').matches ? 2 : main)
+    .map(a => ({ label: a.label, icon: a.icon, onclick: () => a.run(who) })), { label: `More for ${firstName(who.name)}` });
+  const actions = [
+    ...acts.slice(0, main).map((a, i) => h('button', { type: 'button', class: `btn${i === 0 ? ' primary' : ''}${i > 1 ? ' hide-phone' : ''}`, 'data-action': a.id, disabled: !who.name, onclick: () => a.run(who) }, a.label)),
+    acts.length > 2 ? h('button', { type: 'button', class: 'btn', 'aria-haspopup': 'menu', disabled: !who.name, onclick: more }, 'More', icon('expand_more', 18)) : null];
+
+  const states = [
+    life?.stage === 'paused' && life.pausedUntil ? pillState('pause_circle', `Back ${fmtShort(life.pausedUntil)}`, 'warn') : null,
+    life?.endedAt && ['churned', 'alumni'].includes(life.stage) ? pillState('logout', [`Ended ${fmtShort(londonParts(life.endedAt).day)}`, EXIT[life.exitReason]].filter(Boolean).join(', ')) : null];
+  return [
+    pageHead({ title: who.name || bone('4em'), sub: h('span', { class: 'crm-who', 'aria-busy': detail ? null : 'true' }, who.plan ? planPlates(who.plan, planName(who.plan)) : bone('8em'), detail ? statusPills(detail) : bone('6em'), simple ? states : null), actions }),
+    factRow([
+      { label: 'Next session', value: next ? day(next) : detail ? 'None booked' : bone('7em'), to: `${base}/sessions` },
+      has('billing.balance') ? { label: owes < 0 ? 'In credit' : 'Owes', value: owes ? fmtMoney(Math.abs(owes)) : 'Nothing', tone: owes > 0 ? 'attention' : null, to: `${base}/billing` } : null,
+      has('billing.credits') ? { label: 'Sessions left', value: String(facts['billing.credits']), to: `${base}/billing` } : null,
+      !simple && has('billing.ltv') ? { label: 'Paid so far', value: fmtMoney(facts['billing.ltv']) } : null,
+      !simple && facts['campaign.name'] ? { label: 'Campaign', value: String(facts['campaign.name']) } : null,
+      crm || !known ? { label: 'Last active', value: crm ? (crm.lastActiveAt ? ago(crm) : 'Not yet') : bone('5em'), tone: crm?.daysQuiet >= 7 ? 'attention' : null } : null,
+      who.since || !known ? { label: 'With you since', value: who.since ? monthYear(String(who.since).slice(0, 10)) : bone('4em') } : null,
+    ], { className: 'crm-facts' }),
+    simple ? null : crmRow({ id, who, extra, reload, states }),
+  ];
+}
+
+const pillState = (glyph, text, tone = '', attrs = null) => h(attrs ? 'button' : 'span', { ...(attrs ? { type: 'button', ...attrs } : {}), class: `crm-state ${tone}` }, icon(glyph, 18), text);
+
+/** The advanced desk's row: health, stage, tags, and what they have agreed to. */
+function crmRow({ id, who, extra, reload, states }) {
+  const crm = extra.crm, life = extra.life, o = extra.outreach, consent = extra.consent;
   const stage = life?.stage ?? crm?.stage ?? null;
-  const first = firstName(who.name);
-  // Stage pill: a menu to set, clear or end.
-  const stageBtn = stage ? h('button', { type: 'button', class: 'crm-stage-btn', 'aria-haspopup': 'menu', 'aria-label': `Stage: ${STAGE[stage].word}. Change`,
-    onclick: e => stageMenu(e.currentTarget, who, life, reload) }, stagePill(stage, { manual: life?.manual }), icon('expand_more', 16)) : null;
-  const tagsBox = h('div', { class: 'crm-hero-tags' });
+  const tagsBox = h('div', { class: 'crm-tags' });
   if (crm) {
     allTags().then(all => fill(tagsBox, tagPicker({ selected: crm.tags.map(t => t.id), all, allowCreate: true, onChange: async ids => {
       try { await api('PUT', `/api/coach/clients/${enc(id)}/tags`, { tagIds: ids }); dropTags(); crmChanged(id); } catch (err) { toast(err.message, { error: true }); }
     } }))).catch(() => fill(tagsBox, crm.tags.map(t => tagChip(t))));
   }
-  // Ring with its factor popover.
-  const ringBox = crm && crm.health !== null ? withScorePopover(h('div', { class: 'crm-hero-ring', role: 'button', 'aria-label': `Health ${crm.health}, ${BAND[crm.band]?.word}. Show why` },
-    healthRing(crm.health, crm.band, { size: 84 }), trendChip(crm.trend)), () => api('GET', `/api/coach/clients/${enc(id)}/score`)) : null;
-  // Stat chips from facts, when those features are here.
-  const money = p => `£${(p / 100).toLocaleString('en-GB', { minimumFractionDigits: p % 100 ? 2 : 0, maximumFractionDigits: 2 })}`;
-  const stat = (label, value, tone = null) => h('div', { class: 'crm-stat' }, h('div', { class: 'crm-stat-k' }, label), h('div', { class: `crm-stat-v t-num${tone ? ` tone-${tone}` : ''}` }, value));
-  const nb = detail?.nextBooking;
-  const stats = [
-    'billing.balance' in facts ? stat('Balance', facts['billing.balance'] ? money(facts['billing.balance']) : '£0', facts['billing.balance'] > 0 ? 'attention' : null) : null,
-    'billing.credits' in facts && facts['billing.credits'] !== null ? stat('Credits left', String(facts['billing.credits'])) : null,
-    !isSimple() && 'billing.ltv' in facts && facts['billing.ltv'] !== null ? stat('Lifetime value', money(facts['billing.ltv'])) : null,
-    stat('Next session', nb ? `${fmtShort(londonParts(nb.start).day)} · ${fmtTime(nb.start)}` : crm?.nextSessionAt ? `${fmtShort(londonParts(crm.nextSessionAt).day)} · ${fmtTime(crm.nextSessionAt)}` : 'None booked'),
-    !isSimple() && facts['campaign.name'] ? stat('Campaign', String(facts['campaign.name'])) : null,
-    stat('Last active', crm?.lastActiveAt ? fmtRelative(crm.lastActiveAt) : '—', crm?.daysQuiet >= 7 ? 'attention' : null),
-    stat('With you since', who.since ? `${MONTHS[Number(String(who.since).slice(5, 7)) - 1]} ${String(who.since).slice(0, 4)}` : '—'),
-  ];
-  // State chips: AI consent (WP6), outreach, pause, birthday.
-  const o = extra.outreach;
-  const outreachChip = o ? h('button', { type: 'button', class: 'crm-state' + (o.paused || o.noBroadcasts ? ' warn' : ''), 'aria-haspopup': 'dialog',
-    onclick: e => outreachPopover(e.currentTarget, id, o, reload) }, icon(o.paused ? 'block' : 'campaign', 14), o.paused ? 'Outreach paused' : o.noBroadcasts ? 'No broadcasts' : 'Outreach on') : null;
-  const consent = extra.consent;
-  const consentChip = consent ? h('span', { class: 'crm-state' + (consent.voice === 'on' ? ' ok' : '') }, icon('graphic_eq', 14), `Voice AI: ${consent.voice === 'on' ? 'allowed' : consent.voice === 'off' ? 'declined' : 'not asked'}`) : null;
-  const pauseChip = life?.stage === 'paused' && life.pausedUntil ? h('span', { class: 'crm-state warn' }, icon('pause_circle', 14), `Back ${fmtShort(life.pausedUntil)}`) : null;
-  const endedChip = life?.endedAt && ['churned', 'alumni'].includes(life.stage) ? h('span', { class: 'crm-state' }, icon('logout', 14), `Ended ${fmtShort(londonParts(life.endedAt).day)} · ${EXIT[life.exitReason] ?? ''}`) : null;
-  const bday = life ? h('button', { type: 'button', class: 'crm-state', onclick: e => birthdayPopover(e.currentTarget, id, life.birthday, reload) }, icon('cake', 14),
-    life.birthday ? `Birthday ${Number(life.birthday.slice(3))} ${MONTHS[Number(life.birthday.slice(0, 2)) - 1]}` : 'Add birthday') : null;
-  // Actions: the first few as buttons, the rest under More.
-  const acts = registered.clientActions();
-  const main = isSimple() ? 4 : MAIN_ACTIONS;
-  const shown = acts.slice(0, main), rest = acts.slice(main);
-  const actBtn = (a, i) => h('button', { type: 'button', class: 'btn' + (i === 0 ? ' primary' : ''), 'data-action': a.id, onclick: () => a.run(who) }, a.icon ? icon(a.icon, 18) : null, a.label);
-  return h('section', { class: 'crm-hero' + (stage ? ` stage-${stage}` : '') },
-    h('div', { class: 'crm-hero-top' },
-      h('div', { class: 'crm-hero-id' },
-        avatar(who.initials || who.name, 72),
-        h('div', { class: 'crm-hero-text' },
-          isSimple() ? null : h('div', { class: 'ui-eyebrow' }, link('/clients', null, 'Clients')),
-          h('h1', { class: 'crm-hero-name' }, who.name || 'Client'),
-          h('div', { class: 'crm-hero-pills' }, isSimple() ? null : stageBtn, h('span', { class: 'pill crm-plan' }, icon('workspace_premium', 14), planName(who.plan)), detail ? statusPills(detail) : null))),
-      isSimple() ? null : ringBox),
-    isSimple() ? null : h('div', { class: 'crm-hero-tagrow' }, tagsBox),
-    h('div', { class: 'crm-stats' }, stats),
-    h('div', { class: 'crm-hero-states' }, isSimple() ? [pauseChip, endedChip] : [consentChip, outreachChip, pauseChip, endedChip, bday]),
-    h('div', { class: 'crm-hero-actions' }, shown.map(actBtn),
-      rest.length ? h('button', { type: 'button', class: 'btn', 'aria-haspopup': 'menu', onclick: e => menu(e.currentTarget, rest.map(a => ({ label: a.label, icon: a.icon, onclick: () => a.run(who) })), { label: `More for ${first}` }) }, icon('more_horiz', 18), 'More') : null));
+  return h('div', { class: 'crm-row' },
+    crm && crm.health !== null ? withScorePopover(h('div', { class: 'crm-health', role: 'button', 'aria-label': `Health ${crm.health}, ${BAND[crm.band]?.word}. Show why` },
+      healthRing(crm.health, crm.band, { size: 60 }), trendChip(crm.trend)), () => api('GET', `/api/coach/clients/${enc(id)}/score`)) : null,
+    stage ? h('button', { type: 'button', class: 'crm-stage-btn', 'aria-haspopup': 'menu', 'aria-label': `Stage: ${STAGE[stage].word}. Change`,
+      onclick: e => stageMenu(e.currentTarget, who, life, reload) }, stagePill(stage, { manual: life?.manual }), icon('expand_more', 18)) : null,
+    tagsBox,
+    h('div', { class: 'crm-states' },
+      consent ? pillState('graphic_eq', `Voice AI: ${consent.voice === 'on' ? 'allowed' : consent.voice === 'off' ? 'declined' : 'not asked'}`, consent.voice === 'on' ? 'ok' : '') : null,
+      o ? pillState(o.paused ? 'block' : 'campaign', o.paused ? 'Outreach paused' : o.noBroadcasts ? 'No broadcasts' : 'Outreach on', o.paused || o.noBroadcasts ? 'warn' : '',
+        { 'aria-haspopup': 'dialog', onclick: e => outreachPopover(e.currentTarget, id, o, reload) }) : null,
+      states,
+      life ? pillState('cake', life.birthday ? `Birthday ${Number(life.birthday.slice(3))} ${MONTHS[Number(life.birthday.slice(0, 2)) - 1]}` : 'Add birthday', '',
+        { 'aria-haspopup': 'dialog', onclick: e => birthdayPopover(e.currentTarget, id, life.birthday, reload) }) : null));
 }
 
 /** The stage pill's menu: set a stage, clear the override, pause or resume, end, history. */
@@ -445,20 +427,21 @@ function birthdayPopover(anchor, id, current, reload) {
 /** Send one of the coach's forms to this client. */
 function sendFormSheet(ctx) {
   return sheet(`Send a form to ${ctx.first()}`, (body, close) => {
-    const list = h('div', null, loading());
+    const list = h('div', null, skeleton('people', { rows: 3 }));
     const status = h('div');
     body.append(list, status);
-    api('GET', '/api/forms').then(f => {
+    const load = () => api('GET', '/api/forms').then(f => {
       fill(list, f.forms.length ? card({ class: 'flush' }, f.forms.map(form => h('button', {
-        class: 'cl-pick', type: 'button',
+        class: 'pick', type: 'button',
         onclick: e => busy(e.currentTarget, status, async () => {
           await api('POST', `/api/forms/${enc(form.id)}/send`, { clientId: ctx.id });
           toast(`Sent ${form.name} to ${ctx.first()}.`);
           close(true);
         }),
-      }, iconTile(icon('form', 20)), h('div', { class: 'grow' }, h('div', { class: 'strong' }, form.name), form.questions ? h('div', { class: 'small muted' }, `${form.questions.length} questions`) : null), icon('send', 18)))) : emptyCard('form', 'No forms yet.', 'Write one under Programs › Forms.'));
-    }, err => fill(list, errorLine(err)));
-    return h('div', { class: 'row end' }, button('Close', () => close(false)));
+      }, h('div', { class: 'grow' }, h('div', { class: 'strong' }, form.name), form.questions ? h('div', { class: 'small' }, `${form.questions.length} questions`) : null), icon('send', 20)))) : emptyCard('form', 'No forms yet.', 'Write one under Workouts, Forms.'));
+    }, err => fill(list, failed(err, load)));
+    load();
+    return h('div', { class: 'row end' }, button('Close', () => close.leave()));
   });
 }
 
@@ -488,6 +471,14 @@ function workoutInput(d, clientId) {
   };
 }
 
+/**
+ * Workouts changed but not saved, kept while the desk is open: looking at another day, another tab or another client
+ * and coming back finds them as they were left. client|workout (or client|day, for a new one) → {clientId, draft, saved}.
+ */
+const unsaved = new Map();
+const draftKey = (clientId, d) => `${clientId}|${d.id ?? d.date}`;
+addEventListener('beforeunload', e => { if (unsaved.size) e.preventDefault(); });
+
 async function planTab(box, ctx) {
   const { id: clientId, view } = ctx;
   let day = todayLondon();
@@ -495,29 +486,69 @@ async function planTab(box, ctx) {
   let draft = null, saved = null; // the open workout, and its last saved shape
   let notice = null, error = null, working = false;
 
-  const top = h('div', { class: 'spread cl-plan-top' },
-    h('span', { class: 'small faint' }, 'Write and publish workouts, or lay down a programme.'),
-    button(h('span', { class: 'row gap4' }, icon('programs', 18), 'Assign a programme'), async () => {
-      await assignProgramSheet({ client: { id: clientId, name: ctx.name } });
-      if (view.fresh()) await loadWeek(); // closed with × after assigning still shows the new drafts
-    }, { small: true }));
-  const nav = h('div');
-  const strip = h('div');
+  const nav = h('div', { class: 'cl-planner' });
   const content = h('div');
-  fill(box, top, nav, strip, content);
-
-  const dayWorkouts = () => (week || []).filter(w => w.date === day);
-
-  const drawNav = () => {
-    fill(nav, weekNav(mondayOf(day), n => { day = addDays(day, n); afterDayChange(true); }));
-    fill(strip, dayStrip(mondayOf(day), day, new Set((week || []).map(w => w.date)), d => { day = d; afterDayChange(false); }));
+  fill(box, nav, content);
+  const give = async () => {
+    await giveProgramSheet({ id: clientId, name: ctx.name });
+    if (view.fresh()) await loadWeek(); // closed with × after giving still shows the new workouts
   };
 
-  async function afterDayChange(weekMayChange) {
-    if (weekMayChange) { week = null; drawNav(); draw(); await loadWeek(); return; }
-    drawNav();
+  const dayWorkouts = () => (week || []).filter(w => w.date === day);
+  const kept = d => unsaved.get(draftKey(clientId, d));
+  const differs = () => !!draft && draftShape(draft) !== (saved ?? draftShape(newDraft(draft.date)));
+  /** Remember the open workout while it differs from what is saved, and forget it once it does not. */
+  function keep() {
+    if (!draft) return;
+    if (differs()) unsaved.set(draftKey(clientId, draft), { clientId, draft, saved }); else unsaved.delete(draftKey(clientId, draft));
+  }
+
+  /** The week's drafts, to publish at once; and work left unsaved on another day, one press away. */
+  function drawAlso() {
+    const drafts = (week || []).filter(w => !w.published);
+    const left = [...unsaved.values()].filter(u => u.clientId === clientId && u.draft !== draft);
+    return [
+      drafts.length ? h('div', { class: 'cl-also' }, h('span', null, `${drafts.length === 1 ? 'One workout' : `${drafts.length} workouts`} this week ${ctx.first()} can’t see yet`),
+        button('Publish this week', e => publishWeek(e.currentTarget, drafts), { small: true })) : null,
+      left.length ? h('div', { class: 'cl-also' }, h('span', null, 'Not saved yet'), left.map(u => button(`${u.draft.title.trim() || 'New workout'}, ${fmtWeekday(u.draft.date)} ${fmtShort(u.draft.date)}`, () => {
+        const other = mondayOf(u.draft.date) !== mondayOf(day);
+        day = u.draft.date; draft = u.draft; saved = u.saved; notice = null; error = null;
+        if (other) { week = null; loadWeek(); }
+        drawNav(); draw();
+      }, { small: true }))) : null];
+  }
+
+  const drawNav = () => fill(nav,
+    weekNav(mondayOf(day), n => { day = addDays(day, n); afterDayChange(true); },
+      day === todayLondon() ? null : button('Today', () => { const other = mondayOf(day) !== mondayOf(todayLondon()); day = todayLondon(); afterDayChange(other); }, { small: true }),
+      button('Give a programme', give, { small: true })),
+    dayStrip(mondayOf(day), day, new Map((week || []).map(w => [w.date, 1])), d => { day = d; afterDayChange(false); }),
+    drawAlso());
+
+  async function publishWeek(btn, drafts) {
+    if (!await confirmBox(drafts.length === 1 ? 'Publish this week’s workout?' : `Publish ${drafts.length} workouts?`, { ok: 'Publish',
+      detail: `${ctx.first()} sees ${drafts.length === 1 ? 'it' : 'them'} straight away.${differs() && drafts.some(w => w.id === draft.id) ? ' What you have changed since the last save stays with you.' : ''}` })) return;
+    const done = await busy(btn, null, async () => { for (const w of drafts) await api('POST', `/api/workouts/${enc(w.id)}/publish`); return true; });
+    if (done) toast(`Published. ${ctx.first()} can see the week.`);
+    if (!view.fresh()) return;
+    await refreshWeekQuietly();
+    if (draft?.id) { const w = week?.find(x => x.id === draft.id); if (w) draft.published = w.published; }
+    drawNav(); draw();
+  }
+
+  /** The day's workout: one left unsaved first, then the first on the calendar. */
+  async function openDay() {
+    const mine = [...unsaved.values()].find(u => u.clientId === clientId && u.draft.date === day);
+    if (mine) { draft = mine.draft; saved = mine.saved; notice = null; error = null; drawNav(); draw(); return; }
     const first = dayWorkouts()[0];
     if (first) await open(first.id); else { draft = null; saved = null; notice = null; draw(); }
+  }
+
+  async function afterDayChange(weekMayChange) {
+    draft = null; saved = null; // kept in `unsaved` if it had changes
+    if (weekMayChange) { week = null; drawNav(); draw(); await loadWeek(); return; }
+    drawNav();
+    await openDay();
   }
 
   async function loadWeek() {
@@ -528,11 +559,9 @@ async function planTab(box, ctx) {
     } catch (err) {
       error = err;
     }
-    if (!view.fresh()) return;
+    if (!view.fresh() || mondayOf(day) !== from) return;
     drawNav();
-    const first = dayWorkouts()[0];
-    if (week && (!draft || draft.date !== day) && first) await open(first.id);
-    else { if (draft && draft.date !== day) { draft = null; saved = null; } draw(); }
+    if (week && (!draft || draft.date !== day)) await openDay(); else draw();
   }
 
   async function refreshWeekQuietly() {
@@ -541,38 +570,57 @@ async function planTab(box, ctx) {
   }
 
   async function open(id) {
+    const wanted = day;
+    const mine = kept({ id });
+    if (mine) { draft = mine.draft; saved = mine.saved; notice = null; error = null; drawNav(); draw(); return; }
     try {
       const w = await api('GET', `/api/workouts/${enc(id)}`);
+      if (day !== wanted) return; // moved on while it was coming
       draft = workoutDraft(w);
       saved = draftShape(draft);
       notice = null; error = null;
     } catch (err) {
+      if (day !== wanted) return;
       error = err;
     }
     if (view.fresh()) { drawNav(); draw(); }
   }
 
-  const valid = d => d.title.trim() !== '' && d.items.length > 0;
+  /** What still has to be there before a workout can be saved. */
+  const missing = d => [d.title.trim() ? null : 'a title', d.items.length ? null : 'an exercise'].filter(Boolean);
 
   async function save(publish) {
     if (!draft) return;
+    if (missing(draft).length) {
+      // Say what is missing and go there, rather than a button that does nothing.
+      const title = draft.title.trim() ? null : content.querySelector('.cl-f-title input');
+      fault(lineEl, title ? 'Add a title first.' : 'Add an exercise first.', title);
+      if (!title) content.querySelector('.add-row')?.focus();
+      return;
+    }
+    const at = publish ? publishBtn : saveBtn;
     working = true; syncButtons();
+    at.disabled = false; at.setAttribute('aria-busy', 'true');
+    const from = draft, key = draftKey(clientId, from);
     try {
       let w;
-      if (draftShape(draft) !== saved || !draft.id) {
-        const body = workoutInput(draft, clientId);
-        w = draft.id ? await api('PUT', `/api/workouts/${enc(draft.id)}`, body) : await api('POST', '/api/workouts', body);
+      if (differs() || !from.id) {
+        const body = workoutInput(from, clientId);
+        w = from.id ? await api('PUT', `/api/workouts/${enc(from.id)}`, body) : await api('POST', '/api/workouts', body);
       } else {
-        w = await api('GET', `/api/workouts/${enc(draft.id)}`);
+        w = await api('GET', `/api/workouts/${enc(from.id)}`);
       }
+      unsaved.delete(key);
       if (publish && !w.published) w = await api('POST', `/api/workouts/${enc(w.id)}/publish`);
-      draft = workoutDraft(w);
-      saved = draftShape(draft);
-      notice = publish ? `Published. ${ctx.name} can see it now.` : w.published ? 'Saved. The client sees the change.' : 'Saved as a draft.';
-      error = null;
+      if (draft === from) {
+        draft = workoutDraft(w);
+        saved = draftShape(draft);
+        notice = publish ? `Published. ${ctx.name} can see it now.` : w.published ? 'Saved. The client sees the change.' : 'Saved as a draft.';
+        error = null;
+      }
       await refreshWeekQuietly();
     } catch (err) {
-      error = err;
+      if (draft === from) error = err; else toast(err.message, { error: true });
     }
     working = false;
     if (view.fresh()) { drawNav(); draw(); }
@@ -584,6 +632,7 @@ async function planTab(box, ctx) {
     if (!ok) return;
     try {
       await api('DELETE', `/api/workouts/${enc(draft.id)}`);
+      unsaved.delete(draftKey(clientId, draft));
       draft = null; saved = null; notice = null;
       await refreshWeekQuietly();
     } catch (err) {
@@ -592,99 +641,103 @@ async function planTab(box, ctx) {
     if (view.fresh()) { drawNav(); draw(); }
   }
 
+  /** Throw away what was not saved: back to the saved workout, or to an empty day. */
+  async function dropChanges() {
+    if (!await confirmBox(draft.id ? 'Go back to the saved one?' : 'Discard this workout?', { ok: 'Discard', cancel: 'Keep editing', danger: true, detail: draft.id ? 'What you have changed since the last save goes.' : null })) return;
+    unsaved.delete(draftKey(clientId, draft));
+    draft = null; saved = null;
+    await openDay();
+    drawNav();
+  }
+
   // Save / Publish follow the draft as it's typed, without redrawing the form.
-  let saveBtn = null, publishBtn = null, headTitle = null;
+  let saveBtn = null, publishBtn = null, headTitle = null, lineEl = null;
   function syncButtons() {
     if (!draft || !saveBtn) return;
-    const same = draftShape(draft) === saved;
-    saveBtn.disabled = working || !valid(draft) || same;
-    publishBtn.disabled = working || !valid(draft) || (draft.published && same);
-    publishBtn.textContent = working ? 'Saving…' : draft.published && same ? 'Published' : `Publish to ${ctx.first()}`;
-    if (headTitle) headTitle.textContent = `${fmtWeekday(draft.date)} · ${draft.title.trim() || 'New workout'}`;
+    keep();
+    const same = !differs();
+    saveBtn.disabled = working || (!!draft.id && same);
+    publishBtn.disabled = working || (draft.published && same);
+    publishBtn.textContent = draft.published && same ? 'Published' : `Publish to ${ctx.first()}`;
+    // Nothing to save: the bar goes back to the foot of the page.
+    saveBtn.parentElement?.classList.toggle('clean', !!draft.id && draft.published && same && !error);
+    if (headTitle) headTitle.textContent = draft.title.trim() || 'New workout';
+    // After the field has cleared its own complaint, if it had one.
+    setTimeout(() => { if (lineEl && !lineEl.querySelector('.error')) fill(lineEl, notice && !differs() ? h('span', { class: 'tone-ok' }, notice) : draft ? statusLine(draft) : null); }, 0);
   }
 
+  /** What the client can see, and who touched it last. */
   function statusLine(d) {
-    const parts = [];
-    parts.push(!d.id ? 'Not saved yet' : d.published ? 'Published' : 'Draft · the client can\'t see it');
-    if (d.editedAt) parts.push(`last edit by ${d.editedBy === 'coach' ? 'you' : ctx.name} ${fmtRelative(d.editedAt)}`);
-    if (d.loggedSets > 0) parts.push(`${d.loggedSets} sets logged`);
-    if (d.completedAt) parts.push('completed');
-    return parts.join(' · ');
+    const needs = missing(d);
+    if (needs.length) return `It needs ${needs.join(' and ')} before ${ctx.first()} can see it.`;
+    if (!d.id) return `Not saved yet. ${ctx.first()} can’t see it until you publish.`;
+    if (differs()) return d.published ? `Changes not saved yet. ${ctx.first()} sees the last saved one.` : `Changes not saved yet. ${ctx.first()} can’t see it until you publish.`;
+    return [d.published ? null : `${ctx.first()} can’t see it yet`, d.editedAt ? `Last changed by ${d.editedBy === 'coach' ? 'you' : ctx.first()} ${fmtRelative(d.editedAt)}` : null,
+      d.loggedSets > 0 ? `${d.loggedSets} sets logged` : null, d.completedAt ? 'Finished' : null].filter(Boolean).join('. ');
   }
 
-  function textField(label, key, placeholder, attrs = {}) {
-    return field(label, h('input', { ...attrs, value: draft[key], placeholder, oninput: e => { draft[key] = e.target.value; syncButtons(); } }));
-  }
-
-  function itemsEditor(itemsBox) {
-    const d = draft;
-    if (!d.items.length) { fill(itemsBox, h('p', { class: 'tiny faint' }, 'No exercises yet.')); return; }
-    const redraw = () => { itemsEditor(itemsBox); syncButtons(); };
-    fill(itemsBox, d.items.map((it, i) => {
-      const input = (label, key, attrs, cls) => h('div', { class: `cl-f ${cls || ''}` }, h('label', null, label),
-        h('input', { ...attrs, value: it[key], oninput: e => { it[key] = e.target.value; syncButtons(); } }));
-      return h('div', { class: 'cl-item' },
-        h('div', { class: 'spread' },
-          h('div', { class: 'row gap4' }, h('span', { class: 'strong' }, it.exerciseName || it.exerciseId), it.id ? null : h('span', { class: 'cl-new' }, 'New')),
-          h('div', { class: 'row gap4 cl-item-tools' },
-            h('button', { class: 'icon-btn cl-sm', type: 'button', 'aria-label': 'Move up', disabled: i === 0, onclick: () => { [d.items[i - 1], d.items[i]] = [d.items[i], d.items[i - 1]]; redraw(); } }, icon('up', 16)),
-            h('button', { class: 'icon-btn cl-sm', type: 'button', 'aria-label': 'Move down', disabled: i === d.items.length - 1, onclick: () => { [d.items[i + 1], d.items[i]] = [d.items[i], d.items[i + 1]]; redraw(); } }, icon('down', 16)),
-            h('button', { class: 'icon-btn cl-sm', type: 'button', 'aria-label': 'Remove', onclick: () => { d.items.splice(i, 1); redraw(); } }, icon('trash', 18)))),
-        h('div', { class: 'cl-item-fields' },
-          input('Sets', 'sets', { type: 'number', min: '1', max: '20', inputmode: 'numeric' }, 'narrow'),
-          input('Reps', 'reps', { placeholder: '10', maxlength: '30' }),
-          input('Load', 'load', { placeholder: '60 kg', maxlength: '30' }),
-          input('RPE', 'rpe', { placeholder: '7–8', maxlength: '10' }, 'narrow'),
-          input('Note', 'note', { placeholder: 'Cue for the client', maxlength: '300' }, 'cl-f-note'),
-          input('Tempo', 'tempo', { placeholder: '3-1-1', maxlength: '7', title: 'Down, pause, drive in seconds (3-1-1); optional' }, 'narrow')));
-    }));
+  function textField(label, key, placeholder, attrs = {}, tag = 'input') {
+    const el = field(label, h(tag, { ...attrs, value: draft[key], placeholder, rows: tag === 'textarea' ? '2' : null, oninput: e => { draft[key] = e.target.value; syncButtons(); } }));
+    el.classList.add(`cl-f-${key}`);
+    return el;
   }
 
   function draw() {
-    saveBtn = publishBtn = headTitle = null;
+    saveBtn = publishBtn = headTitle = lineEl = null;
     if (error && week === null) {
-      fill(content, errorLine(error), button('Try again', () => loadWeek(), { small: true }));
+      fill(content, failed(error, () => { error = null; draw(); loadWeek(); }));
       return;
     }
-    if (week === null) { fill(content, loading()); return; }
-    const chips = h('div', { class: 'cl-chiprow' },
-      dayWorkouts().map(w => h('button', { type: 'button', class: 'cl-chip' + (draft?.id === w.id ? ' on' : ''), onclick: () => open(w.id) },
-        w.published ? w.title : `${w.title} · draft`)),
-      h('button', { type: 'button', class: 'cl-chip' + (draft && !draft.id ? ' on' : ''), onclick: () => { draft = newDraft(day); saved = null; notice = null; error = null; draw(); } }, '+ New workout'));
+    if (week === null) { fill(content, skeleton('card', { rows: 5 })); return; }
+    const list = dayWorkouts();
+    const blank = kept({ id: null, date: day });
+    const write = () => {
+      if (blank) { draft = blank.draft; saved = null; } else { draft = newDraft(day); saved = null; }
+      notice = null; error = null; draw(); drawNav();
+    };
+    if (!draft && error) { fill(content, failed(error, () => { error = null; openDay(); })); return; }
     if (!draft) {
-      fill(content, chips, dayWorkouts().length ? null
-        : emptyCard('calendar', `Nothing planned for ${weekdayOf(day)} ${fmtShort(day)}`, `Use “+ New workout” to write one for ${ctx.name}.`));
+      fill(content, h('div', { class: 'slab cl-plan-none' }, emptyHero({ title: `${fmtWeekday(day)} is clear`, line: `Nothing is planned for ${ctx.first()} on ${fmtShort(day)}.`, action: { label: 'Write a workout', onclick: write } })));
       return;
     }
+    // Which of the day's workouts this is, only when there is more than one thing to choose.
+    const fresh = !draft.id || !!blank;
+    const which = list.length + (fresh ? 1 : 0) > 1 ? tabs([...list.map(w => ({ id: w.id, label: w.published ? w.title : `${w.title}, draft` })), ...(fresh ? [{ id: '', label: 'New workout' }] : [])],
+      draft.id ?? '', id => { if (id) open(id); else write(); }, { label: 'Workouts this day' }) : null;
     const d = draft;
-    headTitle = h('div', { class: 'strong' });
-    const itemsBox = h('div', { class: 'cl-items' });
-    saveBtn = button('Save', () => save(false));
+    headTitle = h('h2', { class: 'cl-plan-title' });
+    const rows = liftList(d.items, { onChange: () => syncButtons(), markNew: true });
+    saveBtn = button(d.published ? 'Save' : 'Save draft', () => save(false));
     publishBtn = button('Publish', () => save(true), { kind: 'primary' });
-    fill(content, chips,
-      h('div', { class: 'cl-editor-head' }, headTitle, h('div', { class: 'tiny faint' }, statusLine(d))),
-      h('div', { class: 'cl-editor' },
-        card({ class: 'cl-editor-fields' },
-          textField('Title', 'title', 'Lower Body Strength', { maxlength: '80' }),
-          h('div', { class: 'grid2' },
-            textField('Starts (HH:mm)', 'startsAt', '11:00', { maxlength: '5', inputmode: 'numeric' }),
-            textField('Location', 'location', 'Studio 2', { maxlength: '80' })),
-          field('Notes for the client', h('textarea', { value: d.notes, placeholder: 'Optional', maxlength: '1000', rows: '3', oninput: e => { d.notes = e.target.value; syncButtons(); } }))),
-        h('div', { class: 'cl-editor-items' },
-          eyebrow('Exercises', d.items.length ? String(d.items.length) : null),
-          itemsBox,
-          dashed('Add exercise from the library', async () => {
-            const ex = await exercisePicker();
-            if (!ex || draft !== d) return;
-            d.items.push({ id: null, exerciseId: ex.id, exerciseName: ex.name, sets: 3, reps: '10', load: '', rpe: '', note: '', tempo: '' });
-            itemsEditor(itemsBox);
-            syncButtons();
-          }))),
-      notice ? h('p', { class: 'ok row gap4' }, icon('check', 18), notice) : null,
-      error ? errorLine(error) : null,
-      h('div', { class: 'row cl-actions' }, saveBtn, publishBtn,
-        d.id ? h('button', { class: 'btn danger', type: 'button', onclick: remove }, 'Delete workout') : null));
-    itemsEditor(itemsBox);
+    lineEl = h('div', { class: 'cl-save-line', role: 'status' }, error ? errorLine(error) : notice ? h('span', { class: 'tone-ok' }, notice) : statusLine(d));
+    const moreItems = () => [
+      ...(d.id ? [{ label: 'Write another for this day', icon: 'add', onclick: write }] : []),
+      ...(differs() || !d.id ? [{ label: d.id ? 'Go back to the saved one' : 'Discard this workout', icon: 'undo', onclick: dropChanges }] : []),
+      ...(d.id ? ['sep', { label: 'Delete this workout', icon: 'delete', danger: true, onclick: remove }] : [])];
+    fill(content,
+      which ? h('div', { class: 'cl-which' }, which) : null,
+      h('div', { class: 'slab cl-editor' },
+        h('div', { class: 'cl-editor-head' }, h('div', { class: 'grow' }, headTitle, h('p', { class: 'cl-plan-when' }, `${fmtWeekday(d.date)} ${fmtShort(d.date)}`)),
+          d.published ? pill('Published', 'ok') : pill(d.id ? 'Draft' : 'Not saved yet', 'attention'),
+          h('button', { type: 'button', class: 'ui-icon-btn', 'aria-haspopup': 'menu', 'aria-label': 'More for this workout', onclick: e => menu(e.currentTarget, moreItems()) }, icon('more_horiz', 22))),
+        h('div', { class: 'cl-fields' },
+          textField('Title', 'title', 'e.g. Lower Body Strength', { maxlength: '80' }),
+          textField('Starts', 'startsAt', 'e.g. 11:00', { maxlength: '5', inputmode: 'numeric' }),
+          textField('Where', 'location', 'The gym, or at home', { maxlength: '80' }),
+          textField('Notes for the client', 'notes', 'Optional', { maxlength: '1000' }, 'textarea'))),
+      h('div', { class: 'slab cl-lifts' },
+        h('div', { class: 'slab-head' }, h('h2', null, 'Exercises'), h('span', { class: 'cl-lift-count' }, d.items.length ? String(d.items.length) : '')),
+        rows,
+        addRow('Add an exercise', async () => {
+          const ex = await exercisePicker();
+          if (!ex || draft !== d) return;
+          d.items.push({ id: null, exerciseId: ex.id, exerciseName: ex.name, sets: 3, reps: '10', load: '', rpe: '', note: '', tempo: '' });
+          if (lineEl?.querySelector('.error')) fill(lineEl);
+          rows.redraw();
+          syncButtons();
+          rows.lastElementChild?.querySelector('.lf-sets input')?.select();
+        })),
+      h('div', { class: 'cl-save' }, lineEl, saveBtn, publishBtn));
     syncButtons();
   }
 
@@ -693,91 +746,41 @@ async function planTab(box, ctx) {
   await loadWeek();
 }
 
-/** Pick an exercise from the library (the iPhone's ExercisePickerSheet). Resolves with it, or undefined. */
-const CATEGORIES = ['All', 'Legs', 'Push', 'Pull', 'Core', 'Mobility', 'Conditioning'];
-function exercisePicker() {
-  return sheet('Add exercise', (body, close) => {
-    let category = 'All';
-    let timer = null, seq = 0;
-    const search = h('input', { type: 'search', placeholder: 'Search exercises', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Search exercises' });
-    const cats = h('div', { class: 'cl-chiprow' });
-    const list = h('div');
-    const drawCats = () => fill(cats, CATEGORIES.map(c => h('button', { type: 'button', class: 'cl-chip' + (c === category ? ' on' : ''), onclick: () => { category = c; drawCats(); load(0); } }, c)));
-    async function load(delay = 250) {
-      clearTimeout(timer);
-      const mine = ++seq;
-      timer = setTimeout(async () => {
-        try {
-          const { exercises } = await api('GET', `/api/exercises?${q({ q: search.value.trim(), category: category === 'All' ? '' : category })}`);
-          if (mine !== seq) return;
-          fill(list, exercises.length ? card({ class: 'flush' }, exercises.map(e => h('button', { class: 'cl-pick', type: 'button', onclick: () => close(e) },
-            iconTile(icon('dumbbell', 16), 34),
-            h('div', { class: 'grow' }, h('div', { class: 'strong' }, e.name), h('div', { class: 'tiny faint' }, `${e.equipment} · ${e.pattern}`)),
-            h('span', { class: 'faint' }, icon('plus', 16)))))
-            : emptyCard('search', 'No matches'));
-        } catch (err) {
-          if (mine === seq) fill(list, errorLine(err));
-        }
-      }, delay);
-    }
-    search.addEventListener('input', () => load());
-    drawCats();
-    body.append(h('label', { class: 'cl-search card' }, icon('search', 16), search), cats, list);
-    fill(list, loading());
-    load(0);
-    setTimeout(() => search.focus(), 0);
-  });
-}
+/** Pick an exercise from the library. Resolves with it, or undefined. */
+const exercisePicker = () => sheet('Add an exercise', exerciseLibrary);
 
-// MARK: - Assign a programme
+// MARK: - Give a programme
 
-/**
- * Lay a programme onto a client's calendar as drafts (the iPhone's
- * AssignProgramSheet). Give `client` to choose the programme, or `program` to
- * choose the client. Resolves with the number of workouts created, or
- * undefined when nothing was assigned.
- */
-export function assignProgramSheet({ client = null, program = null } = {}) {
-  return sheet('Assign programme', (body, close) => {
-    let chosen = null, created = null;
-    const start = h('input', { type: 'date', value: addDays(todayLondon(), 1), 'aria-label': 'Start date' });
-    const listBox = h('div');
-    const status = h('div');
-    const go = button('Assign', async () => {
-      if (created !== null) { close(created); return; }
-      if (!chosen || !start.value) return;
-      const programId = program ? program.id : chosen;
-      const clientId = client ? client.id : chosen;
+/** Lay a programme onto a client's calendar, as drafts or published (the iPhone's AssignProgramSheet). */
+function giveProgramSheet(client) {
+  const first = firstName(client.name);
+  return sheet(`Give ${first} a programme`, (body, close) => {
+    let chosen = null, given = false, rows = null;
+    close.changed = () => false; // two taps to do again
+    const start = h('input', { type: 'date', value: addDays(todayLondon(), 1) });
+    const listBox = h('div'), status = h('div'), seen = whenSeen();
+    const go = button('Give the programme', async () => {
+      if (given) { close(true); return; }
+      if (!start.value) { fault(status, 'Pick the day it starts.', start); return; }
       await busy(go, status, async () => {
-        const out = await api('POST', `/api/programs/${enc(programId)}/assign`, { clientId, startDate: start.value });
-        created = out.created;
-        fill(status, h('p', { class: 'ok row gap4' }, icon('check', 18), `Created ${created} draft workouts. Publish them from the client's Plan tab.`));
+        const out = await api('POST', `/api/programs/${enc(chosen)}/assign`, { clientId: client.id, startDate: start.value, publish: seen.publish() });
+        given = true;
+        fill(body, h('p', { class: 'strong m0' }, seen.said(out.created, first)));
         go.textContent = 'Done';
+        cancel.hidden = true;
       });
-      go.disabled = false;
     }, { kind: 'primary', disabled: true });
-    const pick = id => { chosen = id; go.disabled = created === null && !chosen; draw(); };
-    let rows = null;
-    const draw = () => {
-      if (!rows) return;
-      fill(listBox, rows.length ? card({ class: 'flush' }, rows.map(r => h('button', { class: 'cl-pick', type: 'button', 'aria-pressed': String(chosen === r.id), onclick: () => pick(r.id) },
-        r.lead, h('div', { class: 'grow' }, h('div', { class: 'strong' }, r.title), r.detail ? h('div', { class: 'tiny faint' }, r.detail) : null), checkCircle(chosen === r.id))))
-        : emptyCard(program ? 'people' : 'programs', program ? 'No clients yet' : 'No programmes yet', program ? null : 'Write one under Programs › Programs.'));
+    const cancel = button('Cancel', () => close.leave());
+    const draw = () => fill(listBox, rows.length ? card({ class: 'flush' }, rows.map(p => h('button', { class: 'pick', type: 'button', 'aria-pressed': String(chosen === p.id), onclick: () => { chosen = p.id; go.disabled = false; draw(); } },
+      h('div', { class: 'grow' }, h('div', { class: 'strong' }, p.name), h('div', { class: 'small' }, `${p.weeks} ${p.weeks === 1 ? 'week' : 'weeks'}, ${p.daysPerWeek} ${p.daysPerWeek === 1 ? 'day' : 'days'} a week, ${p.workouts.length} ${p.workouts.length === 1 ? 'workout' : 'workouts'}`)), checkCircle(chosen === p.id))))
+      : emptyCard('programs', 'No programmes yet', 'Write one under Workouts.'));
+    body.append(field('Starts on', start), seen, eyebrow('Programme'), listBox, status);
+    const load = () => {
+      fill(listBox, skeleton('people', { rows: 4 }));
+      return api('GET', '/api/programs').then(r => { rows = r.programs; draw(); }, err => fill(listBox, failed(err, load)));
     };
-    body.append(
-      h('h3', { class: 'mb' }, program ? program.name : `For ${client.name}`),
-      field('Start date', start),
-      eyebrow(program ? 'Client' : 'Programme'),
-      listBox, status);
-    fill(listBox, loading());
-    (program ? api('GET', '/api/coach/clients').then(r => r.clients.slice().sort((a, b) => a.name.localeCompare(b.name))
-      .map(c => ({ id: c.id, title: c.name, lead: avatar(c.initials || c.name, 28) })))
-      : api('GET', '/api/programs').then(r => r.programs.map(p => ({
-        id: p.id, title: p.name, lead: iconTile(icon('programs', 16), 30),
-        detail: [p.detail, `${p.weeks} weeks · ${p.daysPerWeek} days a week · ${p.workouts.length} workouts`].filter(Boolean).join(' · '),
-      }))))
-      .then(r => { rows = r; draw(); }, err => fill(listBox, errorLine(err)));
-    return h('div', { class: 'row end' }, button('Cancel', () => close(created ?? undefined)), go);
+    load();
+    return h('div', { class: 'row end' }, cancel, go);
   });
 }
 
@@ -787,11 +790,10 @@ async function lettersTab(box, ctx, { anchor }) {
   const letters = h('section', { id: 'cl-letters' });
   const checkins = h('section', { id: 'cl-checkins' });
   const automation = h('section', { id: 'cl-automation' });
-  // Letters on the left; check-ins (read only: the letter is the reply) and forms and autoflows beside them.
-  fill(box, h('div', { class: 'cl-fb' },
-    h('div', { class: 'cl-fb-reports' }, h('h2', { class: 'cl-h2' }, 'Letters'), letters),
-    h('div', { class: 'cl-fb-checkins' }, h('h2', { class: 'cl-h2' }, 'Check-ins'), checkins),
-    h('div', { class: 'cl-fb-auto' }, automation)));
+  // Letters and forms on the left; check-ins (read only: the letter is the reply) beside them.
+  fill(box, h('div', { class: 'stacks even cl-fb' },
+    h('div', null, h('section', { class: 'slab cl-fb-reports' }, h('div', { class: 'slab-head' }, h('h2', null, 'Letters')), letters), automation),
+    h('div', null, h('section', { class: 'slab cl-fb-checkins' }, h('div', { class: 'slab-head' }, h('h2', null, 'Check-ins')), checkins))));
   await Promise.allSettled([lettersSection(letters, ctx), checkinsSection(checkins, ctx), automationSection(automation, ctx)]);
   if (anchor && ctx.view.fresh()) {
     box.querySelector(anchor === 'checkins' ? '.cl-fb-checkins' : anchor === 'forms' ? '#cl-forms' : '#cl-autoflows')?.scrollIntoView({ block: 'start' });
@@ -802,16 +804,16 @@ async function lettersTab(box, ctx, { anchor }) {
 async function checkinsSection(box, ctx) {
   await loadInto(box, ctx.view, () => api('GET', `/api/checkins?${q({ clientId: ctx.id })}`), d => {
     const list = d.checkins.slice().sort((a, b) => b.week.localeCompare(a.week));
-    if (!list.length) { fill(box, emptyCard('checkIn', 'No check-ins yet.')); return; }
-    fill(box, card({ class: 'flush' }, list.map(c => h('div', { class: 'cl-checkin' },
-      h('div', { class: 'spread' }, h('span', { class: 'strong' }, `Week of ${fmtShort(c.week)}`),
-        h('span', { class: 'small muted row gap4' }, c.reviewedAt ? [icon('check', 16), 'Letter written'] : 'Waiting for the letter')),
-      h('div', { class: 'small t-num' }, [`Energy ${c.energy} of 5`, `Sleep ${c.sleep} of 5`, c.stress ? `Stress ${c.stress} of 5` : null].filter(Boolean).join(' · ')),
-      c.pain.length ? h('div', { class: 'small row gap4 tone-urgent' }, icon('pain', 16), `Sore: ${c.pain.join(', ')}`) : null,
-      c.win ? h('div', { class: 'small' }, h('span', { class: 'muted' }, 'Win: '), c.win) : null,
-      c.struggle ? h('div', { class: 'small' }, h('span', { class: 'muted' }, 'Struggle: '), c.struggle) : null,
-      c.note ? h('div', { class: 'small' }, h('span', { class: 'muted' }, 'Note: '), c.note) : null,
-      c.reply ? h('div', { class: 'small muted row gap4' }, icon('reply', 16), c.reply) : null))));
+    if (!list.length) { fill(box, h('p', { class: 'muted' }, 'No check-ins yet.')); return; }
+    fill(box, h('div', { class: 'cl-rowlist' }, list.map(c => h('div', { class: 'cl-checkin' },
+      h('div', { class: 'spread' }, h('h3', null, `Week of ${fmtShort(c.week)}`),
+        pill(c.reviewedAt ? 'Letter written' : 'Waiting for the letter', c.reviewedAt ? 'ok' : 'attention')),
+      h('div', { class: 'cl-scores' }, [['Energy', c.energy], ['Sleep', c.sleep], ['Stress', c.stress]].map(([k, v]) => (v ? h('span', null, `${k} `, h('b', null, String(v)), ' of 5') : null))),
+      c.pain.length ? h('div', { class: 'strong tone-urgent' }, `Sore: ${c.pain.join(', ')}`) : null,
+      c.win ? h('div', null, h('span', { class: 'muted' }, 'Win: '), c.win) : null,
+      c.struggle ? h('div', null, h('span', { class: 'muted' }, 'Struggle: '), c.struggle) : null,
+      c.note ? h('div', null, h('span', { class: 'muted' }, 'Note: '), c.note) : null,
+      c.reply ? h('div', { class: 'muted' }, `You replied: ${c.reply}`) : null))));
   });
 }
 
@@ -838,15 +840,15 @@ async function automationSection(box, ctx) {
     });
     const running = new Set(a.runs.filter(x => !x.stoppedAt).map(x => x.autoflowId));
     fill(box,
-      h('div', { class: 'spread cl-sec-head', id: 'cl-forms' }, eyebrow('Forms'),
-        menuButton('Send', 'form', f.forms.map(form => [form.name, () => sendForm(form)]))),
+      h('section', { class: 'slab', id: 'cl-forms' }, h('div', { class: 'slab-head' }, h('h2', null, 'Forms'),
+        menuButton('Send a form', f.forms.map(form => [form.name, () => sendForm(form)]))),
       status,
       r.requests.length
-        ? card({ class: 'flush' }, r.requests.map(req => formRequestRow(req, () => formResponse(req, ctx).then(changed => { if (changed && ctx.view.fresh()) again(); }))))
-        : h('p', { class: 'small faint' }, 'No forms sent yet.'),
-      h('div', { class: 'spread cl-sec-head', id: 'cl-autoflows' }, eyebrow('Autoflows'),
-        menuButton('Start', 'bolt', flows.autoflows.filter(fl => !running.has(fl.id)).map(fl => [fl.name, () => enrol(fl)]), { disabled: !flows.autoflows.length })),
-      a.runs.length ? a.runs.map(run => autoflowRunRow(run, ctx, again)) : h('p', { class: 'small faint' }, 'Not in any autoflow.'));
+        ? h('div', { class: 'cl-rowlist' }, r.requests.map(req => formRequestRow(req, () => formResponse(req, ctx).then(changed => { if (changed && ctx.view.fresh()) again(); }))))
+        : h('p', { class: 'muted' }, 'No forms sent yet.')),
+      h('section', { class: 'slab', id: 'cl-autoflows' }, h('div', { class: 'slab-head' }, h('h2', null, 'Automatic steps'),
+        menuButton('Start one', flows.autoflows.filter(fl => !running.has(fl.id)).map(fl => [fl.name, () => enrol(fl)]))),
+      a.runs.length ? h('div', { class: 'cl-rowlist' }, a.runs.map(run => autoflowRunRow(run, ctx, again))) : h('p', { class: 'muted' }, 'Nothing running for them.')));
   });
 }
 
@@ -859,12 +861,11 @@ function formRequestRow(r, onclick) {
   } else {
     line = `Sent ${fmtRelative(r.sentAt)} · not answered yet`;
   }
-  return h('button', { class: 'cl-pick', type: 'button', onclick },
-    iconTile(icon('form', 16), 30),
+  return h('button', { class: 'pick', type: 'button', onclick },
     h('div', { class: 'grow' }, h('div', { class: 'strong clamp1' }, r.name),
-      h('div', { class: 'tiny', style: { color: flagged && !r.reviewedAt ? COLOR.urgent : 'var(--faint)' } }, line)),
-    r.submittedAt && !r.reviewedAt ? dot(flagged ? COLOR.urgent : COLOR.waiting) : null,
-    h('span', { class: 'faint' }, icon('chevron', 18)));
+      h('div', { class: `small${flagged && !r.reviewedAt ? ' tone-urgent' : ''}` }, line)),
+    r.submittedAt && !r.reviewedAt ? pill(flagged ? 'Read this' : 'To read', flagged ? 'urgent' : 'attention') : null,
+    icon('chevron', 20));
 }
 
 const answerText = v => (v === undefined || v === null ? '–' : typeof v === 'boolean' ? (v ? 'Yes' : 'No') : typeof v === 'number' ? `${v} / 5` : String(v));
@@ -877,11 +878,11 @@ function formResponse(start, ctx) {
       const flagged = (r.flagged ?? []).length > 0;
       const status = h('div');
       fill(body,
-        h('p', { class: 'small faint m0' }, `${r.client?.name ?? 'Client'} · sent ${fmtShort(londonParts(r.sentAt).day)}${r.fromAutoflow ? ' by an autoflow' : ''}`),
+        h('p', { class: 'muted m0' }, `${r.client?.name ?? 'Client'}, sent ${fmtShort(londonParts(r.sentAt).day)}${r.fromAutoflow ? ' automatically' : ''}`),
         flagged ? card({ class: 'cl-flagged' },
-          h('div', { class: 'small strong row gap4', style: { color: COLOR.urgent } }, icon('pain', 16), 'Answered yes to'),
-          r.flagged.map(f => h('div', { class: 'small' }, `• ${f}`)),
-          h('div', { class: 'tiny faint' }, 'Talk to them before the next hard session.')) : null,
+          h('h3', { class: 'tone-urgent' }, 'Answered yes to'),
+          h('ul', null, r.flagged.map(f => h('li', null, f))),
+          h('div', { class: 'muted' }, 'Talk to them before the next hard session.')) : null,
         status,
         !r.submittedAt ? [
           emptyCard('clock', 'Not answered yet', `Sent ${fmtRelative(r.sentAt)}.`),
@@ -894,8 +895,8 @@ function formResponse(start, ctx) {
         ] : [
           r.questions.map(qn => {
             const v = r.answers?.[qn.id];
-            return card({ class: 'cl-answer' }, h('div', { class: 'tiny faint' }, qn.label),
-              h('div', { class: 'strong', style: qn.flag && v === true ? { color: COLOR.urgent } : null }, answerText(v)));
+            return card({ class: 'cl-answer' }, h('div', { class: 'muted' }, qn.label),
+              h('div', { class: `cl-answer-v${qn.flag && v === true ? ' tone-urgent' : ''}` }, answerText(v)));
           }),
           r.client ? link(`/messages/${enc(r.client.id)}`, { class: 'btn', onclick: () => close(changed) }, icon('bubble', 18), `Message ${firstName(r.client.name)}`) : null,
         ]);
@@ -916,173 +917,50 @@ function autoflowRunRow(run, ctx, onChanged) {
   else detail = `Next ${run.next.date === todayLondon() ? 'today' : fmtShort(run.next.date)}: ${run.next.label}`;
   const fraction = run.steps ? run.stepsDone / run.steps : 0;
   return h('div', { class: 'cl-run' },
-    h('div', { class: 'row' },
-      iconTile(icon('bolt', 18), 26),
-      h('div', { class: 'grow' }, h('div', { class: 'small strong' }, run.autoflowName ?? 'Autoflow'), h('div', { class: 'tiny faint clamp2' }, detail)),
-      h('span', { class: 'tiny muted cl-num' }, `${run.stepsDone}/${run.steps}`),
+    h('div', { class: 'cl-run-top' },
+      h('div', { class: 'grow' }, h('div', { class: 'strong' }, run.autoflowName ?? 'Automatic steps'), h('div', { class: 'small muted clamp2' }, detail)),
+      h('span', { class: 'cl-run-n' }, `${run.stepsDone} of ${run.steps}`),
       !run.stoppedAt && run.next ? h('button', {
-        class: 'icon-btn cl-sm', type: 'button', 'aria-label': 'Stop', title: 'Stop',
+        class: 'ui-icon-btn', type: 'button', 'aria-label': 'Stop', title: 'Stop',
         onclick: async () => {
-          const ok = await confirmBox(`Stop this autoflow for ${ctx.name}?`, { ok: 'Stop', danger: true, detail: 'What already happened stays; nothing more is sent.' });
+          const ok = await confirmBox(`Stop these steps for ${ctx.name}?`, { ok: 'Stop', danger: true, detail: 'What already happened stays; nothing more is sent.' });
           if (!ok) return;
           await busy(null, status, async () => { await api('DELETE', `/api/autoflows/${enc(run.autoflowId)}/runs/${enc(run.id)}`); onChanged(); });
         },
       }, icon('stop', 18)) : null),
-    h('div', { class: 'cl-bar' }, h('div', { style: { width: `${Math.round(fraction * 100)}%` } })),
+    progressBar(fraction * 100),
     status);
 }
 
 // MARK: - Health tab
 
-const ACTIVITY_ICON = type => (/(Strength|Functional|Core|Cross)/.test(type) ? 'dumbbell' : /HIIT|cardio/i.test(type) ? 'bolt' : 'heart');
 function activityDetail(a) {
   const parts = [fmtDuration(a.minutes)];
   if (a.distanceKm > 0) parts.push(`${fmtN(a.distanceKm)} km`);
   if (a.kcal > 0) parts.push(`${fmtN(a.kcal, 0)} kcal`);
   if (a.avgHr > 0) parts.push(`${fmtN(a.avgHr, 0)} bpm`);
-  return parts.join(' · ');
+  return parts.join(', ');
 }
 
 async function healthTab(box, ctx) {
   await loadInto(box, ctx.view, () => api('GET', `/api/health/week?${q({ clientId: ctx.id })}`), w => {
     if (!w.shared) {
-      fill(box, emptyCard('heart', 'Not shared', `${ctx.first()} hasn't shared Apple Health with you. They can turn it on in Account › Apple Health.`));
+      fill(box, h('div', { class: 'slab cl-plan-none' }, emptyHero({ title: 'Not shared with you', line: `${ctx.first()} hasn’t shared their health data. They can turn it on in the app, under Account, Apple Health.` })));
       return;
     }
-    const cell = v => h('td', null, v);
-    fill(box, h('div', { class: 'cl-cols' },
-      h('div', null,
-        eyebrow('Last 7 days', w.sharedSince ? `Shared since ${fmtShort(londonParts(w.sharedSince).day)}` : null),
-        card({ class: 'flush cl-table' }, h('table', null,
-          h('thead', null, h('tr', null, h('th', null, ''), h('th', null, 'Steps'), h('th', null, 'Sleep'), h('th', null, 'RHR'), h('th', null, 'kcal'))),
-          h('tbody', null, w.days.slice().reverse().map(d => h('tr', null,
-            h('td', { class: 'faint' }, weekdayOf(d.date)),
-            cell(d.steps === null ? '–' : fmtN(d.steps, 0)),
-            cell(d.sleepMinutes === null ? '–' : fmtHM(d.sleepMinutes)),
-            cell(d.restingHr === null ? '–' : fmtN(d.restingHr, 0)),
-            cell(d.activeKcal === null ? '–' : fmtN(d.activeKcal, 0)))))))),
-      h('div', null,
-        eyebrow('Workouts', w.activities.length ? `${w.activities.length} this week` : null),
-        w.activities.length
-          ? card({ class: 'flush' }, w.activities.map(a => h('div', { class: 'cl-pick static' },
-            iconTile(icon(ACTIVITY_ICON(a.type), 16), 32),
-            h('div', { class: 'grow' }, h('div', { class: 'strong' }, a.type),
-              h('div', { class: 'tiny faint' }, `${weekdayOf(londonParts(a.start).day)} ${fmtShort(londonParts(a.start).day)} · ${fmtTime(a.start)}`)),
-            h('span', { class: 'tiny muted cl-right' }, activityDetail(a)))))
-          : h('p', { class: 'small faint' }, 'No workouts recorded this week.'))));
+    const cell = (v, show) => h('td', null, v === null ? h('span', { class: 'faint' }, '–') : show(v));
+    fill(box, h('div', { class: 'stacks even' },
+      h('div', null, slab('Last 7 days', w.sharedSince ? h('span', { class: 'muted' }, `Shared since ${fmtShort(londonParts(w.sharedSince).day)}`) : null,
+        h('div', { class: 'scroll' }, h('table', { class: 'cl-table' },
+          h('thead', null, h('tr', null, ['Day', 'Steps', 'Sleep', 'Resting', 'Active kcal'].map(t => h('th', { scope: 'col' }, t)))),
+          h('tbody', null, w.days.slice().reverse().map(d => h('tr', null, h('th', { scope: 'row' }, weekdayOf(d.date)),
+            cell(d.steps, v => fmtN(v, 0)), cell(d.sleepMinutes, fmtHM), cell(d.restingHr, v => `${fmtN(v, 0)} bpm`), cell(d.activeKcal, v => fmtN(v, 0))))))))),
+      h('div', null, slab('Workouts', w.activities.length ? h('span', { class: 'muted' }, `${w.activities.length} this week`) : null,
+        w.activities.length ? h('div', { class: 'cl-rowlist' }, w.activities.map(a => h('div', { class: 'pick' },
+          h('div', { class: 'grow' }, h('div', { class: 'strong' }, a.type), h('div', { class: 'small' }, `${weekdayOf(londonParts(a.start).day)} ${fmtShort(londonParts(a.start).day)}, ${fmtTime(a.start)}`)),
+          h('span', { class: 'cl-right muted' }, activityDetail(a)))))
+          : h('p', { class: 'muted' }, 'No workouts recorded this week.')))));
   });
-}
-
-// MARK: - Sessions tab
-
-const kindLabel = k => (k === 'video' ? 'Video' : k === 'group' ? 'Group' : '1:1');
-
-async function sessionsTab(box, ctx) {
-  const reload = () => sessionsTab(box, ctx);
-  const today = todayLondon();
-  // The server answers at most 62 days at a time: the past month and the next two, asked separately.
-  const load = () => Promise.all([
-    api('GET', `/api/bookings?${q({ clientId: ctx.id, from: addDays(today, -30), to: today })}`),
-    api('GET', `/api/bookings?${q({ clientId: ctx.id, from: addDays(today, 1), to: addDays(today, 60) })}`),
-  ]).then(([a, b]) => {
-    const seen = new Set();
-    return [...a.bookings, ...b.bookings].filter(x => !seen.has(x.id) && seen.add(x.id));
-  });
-  await loadInto(box, ctx.view, load, list => {
-    const now = Date.now();
-    const upcoming = list.filter(b => Date.parse(b.end) >= now).sort((x, y) => x.start.localeCompare(y.start));
-    const past = list.filter(b => Date.parse(b.end) < now).sort((x, y) => y.start.localeCompare(x.start));
-    const row = b => card({ class: 'flush' }, upcomingRow(londonParts(b.start).day, b.title ?? kindLabel(b.kind),
-      [`${fmtTime(b.start)}–${fmtTime(b.end)}`, kindLabel(b.kind), b.location].filter(Boolean).join(' · '),
-      { onclick: async () => { if (await bookingSheet(b)) reload(); } }));
-    fill(box, h('div', { class: 'cl-cols' },
-      h('div', null,
-        eyebrow('Upcoming'),
-        upcoming.length ? upcoming.map(row) : h('p', { class: 'small faint' }, 'Nothing booked.'),
-        dashed(`Book a session for ${ctx.name}`, async () => { if (await bookSessionSheet(ctx)) reload(); })),
-      h('div', null, past.length ? [eyebrow('Past 30 days'), past.map(row)] : null)));
-  });
-}
-
-/** One booking or class: who's coming, and cancel (the iPhone's ClassDetailView). Resolves true when cancelled. */
-function bookingSheet(b) {
-  return sheet(b.title ?? kindLabel(b.kind), (body, close) => {
-    const people = b.attendees?.length ? b.attendees : b.client ? [b.client] : [];
-    const status = h('div');
-    fill(body,
-      h('p', { class: 'small muted m0' }, `${longDayOf(b.start)} · ${fmtTime(b.start)}–${fmtTime(b.end)}`),
-      b.location ? h('p', { class: 'small faint m0' }, b.location) : null,
-      eyebrow('Attendees', b.capacity ? `${b.attendeeCount ?? b.attendees?.length ?? 0} of ${b.capacity}` : null),
-      people.length ? card({ class: 'flush' }, people.map(p => h('div', { class: 'cl-pick static' }, avatar(p.name, 28), h('span', null, p.name))))
-        : emptyCard('people', 'Nobody yet'),
-      status);
-    const canCancel = b.cancellable !== false && Date.parse(b.start) > Date.now();
-    const cancel = h('button', {
-      class: 'btn danger', type: 'button',
-      onclick: async () => {
-        if (!await confirmBox('Cancel this?', { ok: 'Cancel it', danger: true })) return;
-        await busy(cancel, status, async () => { await api('DELETE', `/api/bookings/${enc(b.id)}`); close(true); });
-      },
-    }, b.kind === 'group' ? 'Cancel class' : 'Cancel booking');
-    return h('div', { class: 'spread' }, canCancel ? cancel : h('span'), button('Close', () => close(false)));
-  }).then(v => v === true);
-}
-
-/** Book a 1:1 or video call for this client from the coach's open slots (the iPhone's BookSessionView). */
-function bookSessionSheet(ctx) {
-  return sheet('Book a client', (body, close) => {
-    const today = todayLondon();
-    let day = today, kind = 'inperson', chosen = null, seq = 0;
-    const KINDS = [['inperson', '1:1 · in person'], ['video', 'Video call']];
-    const label = () => KINDS.find(k => k[0] === kind)[1];
-    const nav = h('div'), strip = h('div'), kinds = h('div'), slots = h('div'), summary = card(null), status = h('div');
-    const confirmBtn = button('Confirm booking', async () => {
-      if (!chosen) return;
-      await busy(confirmBtn, status, async () => {
-        await api('POST', '/api/bookings', { start: chosen.start, kind, clientId: ctx.id });
-        toast(`Booked ${ctx.first()} in.`);
-        close(true);
-      });
-      confirmBtn.disabled = !chosen;
-    }, { kind: 'primary', disabled: true });
-    const drawTop = () => {
-      fill(nav, weekNav(mondayOf(day), n => { const next = addDays(day, n); day = next < today ? today : next; drawTop(); loadSlots(); }, { canBack: mondayOf(day) > mondayOf(today) }));
-      fill(strip, dayStrip(mondayOf(day), day, new Set(), d => { if (d < today) return; day = d; drawTop(); loadSlots(); }));
-      fill(kinds, segmented(KINDS, kind, v => { kind = v; drawTop(); loadSlots(); }));
-    };
-    const drawSummary = () => {
-      fill(summary,
-        h('div', { class: 'spread small' }, h('span', null, chosen ? `${weekdayOf(londonParts(chosen.start).day)} ${fmtShort(londonParts(chosen.start).day)} · ${fmtTime(chosen.start)}–${fmtTime(chosen.end)}` : 'Pick a time'),
-          h('span', null, chosen?.location || label())),
-        h('div', { class: 'divider' }),
-        h('div', { class: 'spread small faint' }, h('span', null, 'Uses 1 credit'), h('span', null, label())));
-      confirmBtn.disabled = !chosen;
-    };
-    async function loadSlots() {
-      const mine = ++seq;
-      chosen = null; drawSummary();
-      fill(slots, h('p', { class: 'small faint' }, 'Finding times…'));
-      try {
-        const r = await api('GET', `/api/slots?${q({ from: day, to: day, kind })}`);
-        if (mine !== seq) return;
-        const open = r.slots.filter(s => Date.parse(s.start) > Date.now()).sort((a, b) => a.start.localeCompare(b.start));
-        const draw = () => fill(slots, open.length ? h('div', { class: 'cl-slots' }, open.map(s => h('button', {
-          type: 'button', class: 'cl-slot' + (chosen?.start === s.start ? ' sel' : '') + (s.open ? '' : ' taken'), disabled: !s.open,
-          onclick: () => { chosen = s; draw(); drawSummary(); },
-        }, fmtTime(s.start)))) : emptyCard('clock', 'No times this day', 'Try another day or session type.'));
-        draw();
-      } catch (err) {
-        if (mine === seq) fill(slots, errorLine(err), button('Try again', loadSlots, { small: true }));
-      }
-    }
-    body.append(
-      card({ class: 'row' }, avatar(ctx.name, 34), h('span', { class: 'strong' }, `Booking for ${ctx.name}`)),
-      nav, strip, h('div', { class: 'mt' }, kinds), h('div', { class: 'mt' }, slots), summary, status,
-      h('p', { class: 'tiny faint center' }, 'Free cancellation up to 24h before'));
-    drawTop();
-    loadSlots();
-    return h('div', { class: 'row end' }, button('Cancel', () => close(false)), confirmBtn);
-  }).then(v => v === true);
 }
 
 // MARK: - Progress tab (the client's own Progress screen, read-only for the coach)
@@ -1100,54 +978,47 @@ function weightChart(series) {
   const y = v => H - ((v - low) / (high - low)) * H;
   const pts = series.map(p => `${x(p.date).toFixed(1)},${y(p.value).toFixed(1)}`);
   return svgEl('svg', { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none', class: 'cl-chart', role: 'img', 'aria-label': `Body weight from ${fmtN(values[0])} to ${fmtN(values.at(-1))} kg` },
-    svgEl('polyline', { points: pts.join(' '), fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5, 'vector-effect': 'non-scaling-stroke', 'stroke-linejoin': 'round' }));
+    svgEl('polyline', { points: pts.join(' '), fill: 'none', stroke: 'currentColor', 'stroke-width': 3, 'vector-effect': 'non-scaling-stroke', 'stroke-linejoin': 'round' }));
 }
 
 async function progressTab(box, ctx) {
   const urls = [];
   ctx.view.onLeave(() => urls.forEach(u => URL.revokeObjectURL(u)));
-  const top = h('div');
+  const since = h('span', { class: 'muted' });
   const content = h('div');
-  fill(box, top, content);
-  const drawTop = since => fill(top, h('div', { class: 'spread' },
-    h('span', { class: 'small faint' }, since ? `Since ${fmtShort(since)}` : ''),
-    segmented([['3m', '3M'], ['6m', '6M'], ['all', 'All']], progressRange, v => { progressRange = v; progressTab(box, ctx); })));
-  drawTop(null);
+  fill(box, h('div', { class: 'cl-range' }, segmentedNav([['3m', '3 months'], ['6m', '6 months'], ['all', 'Everything']], progressRange, v => { progressRange = v; progressTab(box, ctx); }, { label: 'How far back' }), since), content);
   await loadInto(content, ctx.view, () => Promise.all([
     api('GET', `/api/progress?${q({ clientId: ctx.id, range: progressRange })}`),
     api('GET', `/api/photos?${q({ clientId: ctx.id })}`),
   ]), ([p, ph]) => {
-    drawTop(p.since);
-    const series = p.weight?.series ?? [];
+    since.textContent = p.since ? `Since ${fmtShort(p.since)}` : '';
+    const series = p.weight?.series ?? [], w = p.weight?.latest, delta = p.weight?.delta;
     const photos = h('div', { class: 'cl-photos' });
-    fill(content, h('div', { class: 'cl-cols' },
+    fill(content, h('div', { class: 'stacks' },
       h('div', null,
-        card({ class: 'cl-wcard' },
-          h('div', { class: 'spread' }, eyebrow('Body weight'), p.weight?.delta !== null && p.weight?.delta !== undefined ? chip(`${fmtDelta(p.weight.delta)} kg`) : null),
-          h('div', { class: 'row baseline gap4' }, h('span', { class: 'big-num' }, p.weight?.latest === null || p.weight?.latest === undefined ? '–' : fmtN(p.weight.latest)), h('span', { class: 'small faint' }, 'kg')),
-          series.length >= 2 ? weightChart(series) : h('p', { class: 'tiny faint' }, 'Two weigh-ins (or Apple Health) show the trend.')),
-        p.stats.length ? h('div', { class: 'cl-tiles3' }, p.stats.map(s => tile(STAT_LABEL[s.kind] ?? s.kind,
-          s.latest === null ? '–' : fmtN(s.latest) + (STAT_UNIT[s.kind] ?? ''), s.delta === null || s.delta === undefined ? null : fmtDelta(s.delta)))) : null,
-        eyebrow('Progress photos', 'Private to the client and you'),
-        photos),
-      h('div', null,
-        eyebrow('Personal records', 'Best logged load'),
+        slab('Body weight', delta === null || delta === undefined ? null : h('span', { class: 'muted' }, `${fmtDelta(delta)} kg in this time`),
+          h('div', { class: 'cl-weight' }, h('span', { class: 'num' }, w === null || w === undefined ? '–' : fmtN(w)), h('span', { class: 'muted' }, 'kg')),
+          series.length >= 2 ? weightChart(series) : h('p', { class: 'muted m0' }, 'Two weigh-ins, or Apple Health, show the line.')),
+        p.stats.length ? factRow(p.stats.map(s => ({ label: STAT_LABEL[s.kind] ?? s.kind, value: s.latest === null ? '–' : fmtN(s.latest) + (STAT_UNIT[s.kind] ?? ''),
+          detail: s.delta === null || s.delta === undefined ? null : `${fmtDelta(s.delta)} in this time` }))) : null,
+        slab('Photos', h('span', { class: 'muted' }, 'Private to the client and you'), photos)),
+      h('div', null, slab('Best lifts', null,
         p.records.length
-          ? card({ class: 'flush' }, p.records.map(r => h('div', { class: 'cl-pick static' },
-            h('div', { class: 'grow' }, h('div', { class: 'strong' }, r.exercise), h('div', { class: 'tiny faint' }, fmtShort(r.date))),
-            h('div', { class: 'cl-right' }, h('div', { class: 'strong' }, `${fmtN(r.kg)} kg`), r.gain ? h('div', { class: 'tiny faint' }, `${fmtDelta(r.gain)} kg`) : null))))
-          : emptyCard('dumbbell', 'No records yet', 'They appear once sets are logged.'))));
-    if (!ph.photos.length) { fill(photos, h('p', { class: 'small faint' }, 'No photos yet.')); return; }
+          ? h('div', { class: 'cl-rowlist' }, p.records.map(r => h('div', { class: 'pick cl-record' }, loadedBar(`${r.kg} kg`),
+            h('div', { class: 'grow' }, h('div', { class: 'strong' }, r.exercise), h('div', { class: 'small' }, [fmtShort(r.date), r.gain ? `${fmtDelta(r.gain)} kg` : null].filter(Boolean).join(', '))),
+            h('span', { class: 'cl-kg' }, `${fmtN(r.kg)} kg`))))
+          : h('p', { class: 'muted' }, 'They appear once sets are logged.')))));
+    if (!ph.photos.length) { fill(photos, h('p', { class: 'muted m0' }, 'No photos yet.')); return; }
     // Photos need the session header, so they load as blobs.
     fill(photos, ph.photos.slice().reverse().map(photo => {
       const img = h('img', { alt: `Progress photo, ${fmtShort(photo.date)}`, loading: 'lazy' });
       const btn = h('button', { class: 'cl-photo', type: 'button', onclick: () => { if (img.src) sheet(`Photo · ${fmtShort(photo.date)}`, b => { b.append(h('img', { src: img.src, alt: img.alt, class: 'cl-photo-big' })); }, { wide: true }); } },
-        img, h('span', { class: 'tiny' }, fmtShort(photo.date)));
+        img, h('span', null, fmtShort(photo.date)));
       apiBlob(photo.url).then(blob => {
         const u = URL.createObjectURL(blob);
         urls.push(u);
         if (ctx.view.fresh()) img.src = u; else URL.revokeObjectURL(u);
-      }, () => fill(btn, h('span', { class: 'tiny faint' }, 'Could not load')));
+      }, () => fill(btn, h('span', null, 'Could not load')));
       return btn;
     }));
   });

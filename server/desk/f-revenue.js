@@ -5,7 +5,10 @@
  * stacked by confidence (certain, likely, possible) from every feature's
  * forecast hook, and lifetime value by client.
  */
-import { api, avatar, busy, button, errorLine, fill, fmtDay, go, h, hasFeature, icon, link, prefs, registerCommand, registerNav, registerWidget, route, setCrumbs, sheet, toast } from './core.js';
+import {
+  api, avatar, busy, button, failed, fill, fmtDay, go, h, hasFeature, icon, link, pill, prefs, refresh,
+  registerCommand, registerNav, registerWidget, route, setCrumbs, sheet, toast,
+} from './core.js';
 import { countUp, dataTable, emptyHero, moneyInput, pageHead, progressBar, scoreRing, skeleton, tabs, tile } from './ui.js';
 import { barChart, donut, lineChart, sparkline } from './charts.js';
 import { enc, money } from './f-billing-common.js';
@@ -19,7 +22,7 @@ const pounds = v => `£${Math.round(v).toLocaleString('en-GB')}`;
 const roundMoney = p => money(Math.round((p ?? 0) / 100) * 100);
 const compact = p => (Math.abs(p) >= 100_000 ? `£${(p / 100_000).toLocaleString('en-GB', { maximumFractionDigits: 1 })}k` : roundMoney(p));
 const monthLabel = m => new Date(`${m}-15T12:00:00Z`).toLocaleDateString('en-GB', { month: 'short', timeZone: 'UTC' });
-const MIX = { recurring: ['Recurring', 1], packages: ['Packages', 2], campaigns: ['Campaigns', 3], other: ['Sessions and other', 6] };
+const MIX = { recurring: ['Recurring', 1], packages: ['Packs', 2], campaigns: ['Campaigns', 3], other: ['Sessions and other', 6] };
 
 registerWidget({
   id: 'revenue', title: 'Revenue', icon: 'trending_up', size: 's', order: 50,
@@ -41,7 +44,7 @@ route('/revenue/:tab?', async (el, params, view) => {
   const tab = TABS.some(t => t[0] === params.tab) ? params.tab : 'overview';
   if (tab !== 'overview') setCrumbs([{ label: 'Revenue', path: '/revenue' }, { label: TABS.find(t => t[0] === tab)[1] }]);
   const sub = h('p', { class: 'ui-head-sub' }, ' ');
-  const head = pageHead({ eyebrow: 'Business', title: 'Revenue', accent: tab === 'forecast' ? 'ahead' : tab === 'clients' ? 'by client' : 'at a glance',
+  const head = pageHead({ eyebrow: 'Business', title: 'Revenue',
     actions: [link('/billing', { class: 'btn' }, icon('receipt_long', 18), 'Billing')] });
   head.querySelector('.ui-head-text').append(sub);
   const body = h('div', { class: 'rv-body' }, skeleton('chart'));
@@ -50,7 +53,7 @@ route('/revenue/:tab?', async (el, params, view) => {
     if (tab === 'overview') await overview(body, sub, view);
     else if (tab === 'forecast') await forecast(body, sub, view);
     else await clientsTab(body, sub, view);
-  } catch (err) { if (view.fresh()) fill(body, errorLine(err)); }
+  } catch (err) { if (view.fresh()) fill(body, failed(err, refresh)); }
 }, { nav: 'revenue' });
 
 // MARK: - Overview
@@ -81,9 +84,9 @@ async function overview(body, sub, view) {
         setTarget),
       s.target ? h('div', { class: 'rv-ring' }, scoreRing(Math.min(100, pct), { size: 132, unit: '%', label: 'Monthly target', band: { word: `of ${roundMoney(s.target)}`, tone: pct >= 100 ? 'ok' : pct * m.daysInMonth >= 100 * Number(m.day.slice(8, 10)) ? 'ok' : 'attention' } })) : null),
     h('div', { class: 'rv-hero-split' },
-      h('div', null, h('div', { class: 'bl-k' }, 'Last month'), h('div', { class: 'bl-v t-num' }, roundMoney(m.lastMonthPence))),
-      h('div', null, h('div', { class: 'bl-k' }, 'Billed MRR'), h('div', { class: 'bl-v t-num' }, money(s.totals.billedMrrPence))),
-      h('div', null, h('div', { class: 'bl-k' }, 'Plan MRR'), h('div', { class: 'bl-v t-num' }, money(s.totals.planMrrPence)))),
+      h('div', null, h('div', { class: 'muted' }, 'Last month'), h('div', { class: 'rv-v' }, roundMoney(m.lastMonthPence))),
+      h('div', null, h('div', { class: 'muted' }, 'Billed MRR'), h('div', { class: 'rv-v' }, money(s.totals.billedMrrPence))),
+      h('div', null, h('div', { class: 'muted' }, 'Plan MRR'), h('div', { class: 'rv-v' }, money(s.totals.planMrrPence)))),
   ] });
 
   const stat = (id, eyebrow, glyph, pence, line) => { const n = h('div', { class: 'ui-tile-num' }); countUp(n, pence, { format: v => roundMoney(v) }); return tile({ id, eyebrow, icon: glyph, size: 's', body: [n, h('div', { class: 'small muted' }, line)] }); };
@@ -120,7 +123,7 @@ async function overview(body, sub, view) {
     chart, mix, aged];
   if (sources?.sources?.length) {
     tiles.push(tile({ id: 'sources', eyebrow: 'By source', title: 'Which channels pay', icon: 'storefront', size: 'full', body: barChart({ height: 180, ariaLabel: 'Revenue over 12 months by lead source', yFormat: pounds,
-      bars: sources.sources.map((x, i) => ({ label: x.source, value: (x.revenue12Pence ?? 0) / 100, tone: (i % 6) + 1 })) }) }));
+      bars: sources.sources.map((x, i) => ({ label: x.label ?? x.source, value: (x.revenue12Pence ?? 0) / 100, tone: (i % 6) + 1 })) }) }));
   }
   fill(body, h('div', { class: 'ui-bento rv-bento' }, tiles));
 }
@@ -131,7 +134,7 @@ function targetSheet(current) {
     const status = h('div', { role: 'status' });
     body.append(h('p', { class: 'small muted m0' }, 'The ring on Revenue and the Today tile measure each month against it.'), moneyInput({ value: current, label: 'Target per month', onChange: x => { v = x; } }), status);
     const save = button('Save target', () => busy(save, status, async () => { await api('PUT', '/api/revenue/target', { targetPence: v || null }); await prefs.set('revenue.target', v || null).catch(() => {}); toast('Target saved'); close(true); }), { kind: 'primary' });
-    return h('div', { class: 'row end' }, button('Cancel', () => close()), save);
+    return h('div', { class: 'row end' }, button('Cancel', () => close.leave()), save);
   });
 }
 
@@ -161,13 +164,13 @@ async function forecast(body, sub, view) {
       { label: 'Likely and certain', tone: 1, points: weeks.map(w => ({ x: w.day, y: (w.c + w.l) / 100 })) },
       { label: 'Certain', tone: 3, points: weeks.map(w => ({ x: w.day, y: w.c / 100 })) },
     ] });
-  const table = dataTable({ label: 'Forecast lines', rows: f.lines.map((l, i) => ({ ...l, id: `${i}` })), initialSort: { key: 'day', dir: 1 }, empty: 'Nothing forecast: add recurring schedules, sell packages or run campaigns.',
+  const table = dataTable({ label: 'Forecast lines', rows: f.lines.map((l, i) => ({ ...l, id: `${i}` })), initialSort: { key: 'day', dir: 1 }, empty: 'Nothing forecast: add recurring schedules, sell packs or run campaigns.',
     columns: [
-      { key: 'day', label: 'When', sort: true, render: r => fmtDay(r.day) },
-      { key: 'label', label: 'What', sort: true },
-      { key: 'confidence', label: 'Confidence', sort: r => Object.keys(CONF).indexOf(r.confidence), render: r => h('span', { class: `bl-status bl-tone-${CONF[r.confidence][3]}` }, icon(CONF[r.confidence][2], 14), CONF[r.confidence][0]) },
-      { key: 'source', label: 'From', render: r => h('span', { class: 'small muted' }, { 'billing.schedule': 'Schedule', 'billing.package': 'Package renewal' }[r.source] ?? r.source) },
-      { key: 'pence', label: 'Amount', align: 'right', sort: true, render: r => h('b', { class: 't-num' }, money(r.pence)) },
+      { key: 'day', phone: 'sub', label: 'When', sort: true, render: r => fmtDay(r.day) },
+      { key: 'label', phone: 'main', label: 'What', sort: true },
+      { key: 'confidence', phone: 'end2', label: 'Confidence', sort: r => Object.keys(CONF).indexOf(r.confidence), render: r => pill(CONF[r.confidence][0], CONF[r.confidence][3]) },
+      { key: 'source', label: 'From', render: r => h('span', { class: 'small muted' }, { 'billing.schedule': 'Schedule', 'billing.package': 'Pack renewal' }[r.source] ?? r.source) },
+      { key: 'pence', phone: 'end', label: 'Amount', align: 'right', sort: true, render: r => h('b', { class: 't-num' }, money(r.pence)) },
     ] });
   fill(body,
     h('div', { class: 'ui-bento rv-bento' },
@@ -192,11 +195,11 @@ async function clientsTab(body, sub, view) {
     tile({ id: 'table', eyebrow: 'Every client', icon: 'group', size: 'full', body: dataTable({ label: 'Client value', rows: clients.map(c => ({ ...c, id: c.client.id, name: c.client.name })), initialSort: { key: 'ltv', dir: -1 },
       onRow: r => go(`/clients/${enc(r.client.id)}/billing`),
       columns: [
-        { key: 'name', label: 'Client', sort: true, render: r => h('span', { class: 'bl-client' }, avatar(r.client.initials, 24), h('span', null, r.client.name)) },
-        { key: 'ltv', label: 'Lifetime', align: 'right', sort: r => r.ltvPence, render: r => h('b', { class: 't-num' }, money(r.ltvPence)) },
+        { key: 'name', phone: 'main', label: 'Client', sort: true, render: r => h('span', { class: 'bl-client' }, avatar(r.client.initials, 24), h('span', null, r.client.name)) },
+        { key: 'ltv', phone: 'end', label: 'Lifetime', align: 'right', sort: r => r.ltvPence, render: r => h('b', { class: 't-num' }, money(r.ltvPence)) },
         { key: 'paid12', label: 'Last 12 months', align: 'right', sort: r => r.paid12Pence, render: r => h('span', { class: 't-num' }, money(r.paid12Pence)) },
-        { key: 'balance', label: 'Balance', align: 'right', sort: r => r.balancePence, render: r => h('span', { class: `t-num ${r.balancePence > 0 ? 'tone-attention' : r.balancePence < 0 ? 'tone-ok' : 'muted'}` }, r.balancePence < 0 ? `${money(-r.balancePence)} credit` : money(r.balancePence)) },
+        { key: 'balance', phone: 'end2', label: 'Balance', align: 'right', sort: r => r.balancePence, render: r => h('span', { class: `t-num ${r.balancePence > 0 ? 'tone-attention' : r.balancePence < 0 ? 'tone-ok' : 'muted'}` }, r.balancePence < 0 ? `${money(-r.balancePence)} credit` : money(r.balancePence)) },
         { key: 'months', label: 'Months paid', align: 'right', sort: r => r.monthsActive, render: r => h('span', { class: 't-num' }, String(r.monthsActive)) },
-        { key: 'tenure', label: 'With you', align: 'right', sort: r => r.tenureDays, render: r => h('span', { class: 'muted' }, months(r.tenureDays)) },
+        { key: 'tenure', phone: 'sub', label: 'With you', align: 'right', sort: r => r.tenureDays, render: r => h('span', { class: 'muted' }, months(r.tenureDays)) },
       ] }).el })));
 }

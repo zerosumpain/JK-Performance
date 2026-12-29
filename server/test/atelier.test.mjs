@@ -387,7 +387,7 @@ describe('Today (item 7)', () => {
   test('From JK goes stale after the rhythm plus three days; Foundation reads JK\'s latest message', async () => {
     const t = await ok('GET', '/api/today', { token: foundation.token });
     assert.equal(t.coachLine.source, 'message');
-    assert.match(t.coachLine.text, /^Welcome to JK Performance/);
+    assert.match(t.coachLine.text, /^Welcome\. Tell me a bit/);
     db.prepare("UPDATE messages SET at=? WHERE client_id=? AND from_role='coach'").run(new Date(Date.now() - 11 * 86_400_000).toISOString(), foundation.id);
     assert.equal((await ok('GET', '/api/today', { token: foundation.token })).coachLine, null);
     await ok('PATCH', `/api/coach/clients/${foundation.id}/settings`, { token: coach.token, body: { coachLine: 'Easy week: walk, sleep, eat well.' } });

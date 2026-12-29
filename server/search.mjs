@@ -1,6 +1,7 @@
 import { requireCoach } from './access.mjs';
 import { advancedOn, advancedPath } from './advanced.mjs';
 import { fail, num } from './http.mjs';
+import { planName } from './plans.mjs';
 import { hooks } from './registry.mjs';
 
 /**
@@ -38,7 +39,7 @@ function builtins(db, coach, q, limit, types) {
   if (want('client')) {
     for (const c of db.prepare(`SELECT id, name, email, plan, created_at FROM users WHERE role='client' AND coach_id=? AND (name LIKE ? ESCAPE '\\' OR email LIKE ? ESCAPE '\\') LIMIT ?`)
       .all(coach.id, like, like, limit)) {
-      out.push({ type: 'client', id: c.id, title: c.name, detail: c.plan === 'none' ? 'No plan' : c.plan[0].toUpperCase() + c.plan.slice(1), path: `/clients/${c.id}`, icon: 'group', score: Math.max(matchScore(c.name, q), matchScore(c.email, q) * 0.9), at: c.created_at });
+      out.push({ type: 'client', id: c.id, title: c.name, detail: planName(db, coach.id, c.plan), path: `/clients/${c.id}`, icon: 'group', score: Math.max(matchScore(c.name, q), matchScore(c.email, q) * 0.9), at: c.created_at });
     }
   }
   if (want('message')) {

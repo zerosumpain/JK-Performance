@@ -1,6 +1,6 @@
-import { primaryCoachId } from './auth.mjs';
+import { siteCoachId } from './auth.mjs';
 import { day as dayParam, fail } from './http.mjs';
-import { isPerSession, planOf, plansFor } from './plans.mjs';
+import { allPlansFor, isPerSession, planOf, plansFor } from './plans.mjs';
 import { nowIso } from './store.mjs';
 import { addDays, londonDay, monthBounds, weekday } from './time.mjs';
 
@@ -92,8 +92,8 @@ export function daysForMonth(row, month) {
 /** The client's price per session: the one they joined on, else their coach's current one. */
 export function sessionPriceOf(db, user, row = scheduleRow(db, user.id)) {
   if (row?.session_pence) return row.session_pence;
-  const plan = plansFor(db, user.role === 'coach' ? user.id : user.coach_id ?? null).find(isPerSession);
-  return plan.sessionPence;
+  // allPlansFor: whoever is still paying by the session when the coach stops offering it keeps a price.
+  return allPlansFor(db, user.role === 'coach' ? user.id : user.coach_id ?? null).find(isPerSession).sessionPence;
 }
 
 /** Sessions a client's schedule gives in a month; the month they started counts from their start day. */
@@ -169,8 +169,8 @@ export const isMonth = v => typeof v === 'string' && MONTH.test(v);
  * (public): a signed-in client's coach's price, else the main coach's.
  */
 function sessionQuote(_req, ctx) {
-  const coachId = ctx.user ? (ctx.user.role === 'coach' ? ctx.user.id : ctx.user.coach_id) : primaryCoachId(ctx.db, ctx.config);
-  const plan = plansFor(ctx.db, coachId ?? null).find(isPerSession);
+  const coachId = ctx.user ? (ctx.user.role === 'coach' ? ctx.user.id : ctx.user.coach_id) : siteCoachId(ctx.db, ctx.config);
+  const plan = plansFor(ctx.db, coachId ?? null).find(isPerSession) ?? fail(404, 'Paying by the session isn\'t on offer at the moment');
   const schedule = parseSchedule(ctx.query.perWeek, ctx.query.days, plan.maxPerWeek);
   const start = ctx.query.start === undefined ? londonDay() : dayParam(ctx.query.start, 'start');
   // A subscribed client is quoted at the price they joined on.

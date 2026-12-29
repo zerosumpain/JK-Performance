@@ -60,10 +60,10 @@ block's stable id is `x<hash(source, UID, start)>`, because its row id changes o
 |---|---|---|---|
 | GET | `/api/calendar/find` | `?clientId=&kind=&minutes=&from=&to=(≤62 days)&prefer=any\|morning\|midday\|evening` | `{suggestions:[{start, end, kind, location, score, reasons:[string]}]}` (top 8; no `clientId` = hold mode) |
 | POST | `/api/bookings/series` | `{clientId, kind, start, minutes (15–240), weeks (2–26), purpose?, location?}` | `{seriesId, booked:[Booking], skipped:[{start, reason}]}`; emits `booking.created` per booking and `booking.series {seriesId, count}` |
-| POST | `/api/bookings/series/:seriesId/cancel` | `{from?: start}` (default now) | `{cancelled}` ("this and following"; a future session only) |
+| POST | `/api/bookings/series/:seriesId/cancel` | `{from?: start}` (default now) | `{cancelled}` ("this and following"; a future session only). A weekly group (`POST /api/classes` with `weeks`) is a series too: each person with a place hears once |
 | POST | `/api/bookings/:id/reschedule` | `{start, message?}` | `{booking}`. **Coach**: any own booking, to any free time (409 "That time is not free: …"). **Client**: own 1:1, at least `cancelNoticeHours` before the current start (else 400), to an open slot (400 not a slot, 409 taken). Emits `booking.rescheduled`; pushes the other side; the coach's `message` is sent as a message (`via: coachAction`) |
 | GET | `/api/waitlist` | – | `{items:[Wait]}` (the client's **current** coach sees the entry) |
-| POST | `/api/waitlist` | **client or coach**: `{clientId (coach only), kind?: inperson\|video\|any, fromDay, toDay (≤92 days), prefer?, note? ≤280}` | `{item}`; 409 past 5 open entries |
+| POST | `/api/waitlist` | **client or coach**: `{clientId (coach only), typeId? or kind?: inperson\|video\|any, fromDay, toDay (≤92 days), prefer?, note? ≤280}` | `{item}`; 409 past 5 open entries. A Wait has `kind`, `typeId`, `typeName` (null for any of the kind); one for a type matches that type, or a freed time it can be booked at |
 | POST | `/api/waitlist/:id/offer` | `{start, text?}` | `{item, messageId}`: one message (`via: coachAction`), status `offered`. **Never books for the client** |
 | DELETE | `/api/waitlist/:id` | **client or coach** | `{ok}` |
 
@@ -152,7 +152,7 @@ waitlist", dedupe per booking), `lead.deleted` (holds lose `lead_id`; a consult 
 ## Desk
 
 - Nav: `schedule` (refined: badge from conflicts, `badgeOn` booking and calendar events), `diary` (Schedule group).
-- Routes: `/schedule` (week and day grid, `?day=` jumps), `/schedule/waitlist`, `/schedule/class/:id/:day?`, `/diary/:day?`.
+- Routes: `/schedule` (week and day grid, `?day=` jumps), `/schedule/waitlist`, `/schedule/types` (session types), `/schedule/class/:id/:day?`, `/diary/:day?`.
 - Panels (deep links): `session:<bookingId>`, `notes:<bookingId>`, `finder:<clientId|any>`, `conflicts:open`.
 - Widgets: `diary` (m), `conflicts` (s). Client action: `book` (slot finder). Commands: Find a slot for…, Hold time, Show calendar clashes, Add time off.
   Quick-create: booking (refined to the booking panel), hold. Settings: `calendars`, `availability`. Client tab: `sessions` (replaces the built-in one,

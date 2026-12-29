@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { activityFeed } from '../features/command.mjs';
 
 const FEATURES = mkdtempSync(join(tmpdir(), 'jk-command-features-'));
 const real = pathToFileURL(new URL('../features/command.mjs', import.meta.url).pathname).href;
@@ -140,6 +141,9 @@ describe('F1: summary, activity and the brief', () => {
     assert.equal(m.summary, 'Message');
     assert.ok(!JSON.stringify(out).includes('private body'));
     assert.ok(out.items.some(i => i.type === 'client.joined' && i.client.name === 'Hana Hist'));
+    // Someone who joined in this very millisecond is in it too.
+    const at = w.db.prepare('SELECT created_at FROM users WHERE id=?').get(c.id).created_at;
+    assert.ok(activityFeed(w.db, { id: fresh.id }, { now: new Date(at) }).items.some(i => i.type === 'client.joined'));
     w.db.prepare('DELETE FROM users WHERE id IN (?,?)').run(c.id, fresh.id);
   });
 

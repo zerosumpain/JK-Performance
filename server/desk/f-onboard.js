@@ -5,7 +5,8 @@
  * ("3 onboarding · 1 stuck") and Settings › Onboarding (the template).
  */
 import {
-  api, busy, button, confirmBox, errorLine, field, fill, firstName, fmtShort, h, icon, link, londonParts, registerSettingsSection, registerWidget, ring, toast,
+  api, busy, button, confirmBox, failed, field, fill, firstName, fmtShort, h, icon, link, londonParts, refresh,
+  registerSettingsSection, registerWidget, ring, toast,
 } from './core.js';
 import { emptyHero, skeleton } from './ui.js';
 import { openMessage } from './f-crm.js';
@@ -19,7 +20,7 @@ const SOURCE = { auto: 'ticked itself', coach: 'ticked by you' };
  */
 export async function onboardingCard(box, client, { always = false, onChange = null } = {}) {
   let data;
-  try { data = await api('GET', `/api/coach/clients/${enc(client.id)}/onboarding`); } catch (err) { fill(box, errorLine(err)); return true; }
+  try { data = await api('GET', `/api/coach/clients/${enc(client.id)}/onboarding`); } catch (err) { fill(box, failed(err, () => onboardingCard(box, client, { always, onChange }))); return true; }
   const draw = () => {
     if (!data.started) {
       if (!always) { fill(box); return; }
@@ -61,19 +62,19 @@ registerWidget({ id: 'onboarding', title: 'Onboarding', size: 's', order: 44, as
       clients.length ? h('ul', { class: 'onb-w-list' }, clients.slice(0, 3).map(c => h('li', null, link(`/clients/${enc(c.client.id)}`, { class: 'onb-w-row' },
         h('span', { class: 'clamp1 grow' }, c.client.name), h('span', { class: `tiny t-num ${c.stalled ? 'tone-attention' : 'muted'}` }, `${c.done}/${c.total}`))))) : h('p', { class: 'small muted' }, 'Everyone is onboarded.'),
       link('/clients?stage=onboarding', { class: 'ui-tile-action' }, 'See them', icon('chevron_right', 16)));
-  } catch (err) { fill(body, errorLine(err)); }
+  } catch (err) { fill(body, failed(err, () => this.render(body, view))); }
 } });
 
 // MARK: - Settings › Onboarding (the template)
 
-const KIND_LABEL = { event: 'Ticks itself on an event', fact: 'Ticks itself when true', manual: 'You tick it' };
+const KIND_LABEL = { event: 'Ticks itself when it happens', fact: 'Ticks itself when it is true', manual: 'You tick it' };
 
 registerSettingsSection({ id: 'onboarding', label: 'Onboarding', icon: 'checklist', order: 45, async render(box) {
   box.append(skeleton('card'));
   let t, forms;
   try {
     [t, forms] = await Promise.all([api('GET', '/api/onboarding/template').then(r => r.template), api('GET', '/api/forms').then(r => r.forms).catch(() => [])]);
-  } catch (err) { fill(box, errorLine(err)); return; }
+  } catch (err) { fill(box, failed(err, refresh)); return; }
   let steps = t.steps.map(s => ({ ...s }));
   let stallDays = t.stallDays;
   const listBox = h('ol', { class: 'onb-edit' });
@@ -86,7 +87,7 @@ registerSettingsSection({ id: 'onboarding', label: 'Onboarding', icon: 'checklis
         h('button', { type: 'button', class: 'ui-icon-btn small', 'aria-label': `Move ${s.label} down`, disabled: i === steps.length - 1, onclick: () => { [steps[i + 1], steps[i]] = [steps[i], steps[i + 1]]; draw(); } }, icon('arrow_downward', 16))),
       h('div', { class: 'grow' },
         h('input', { type: 'text', class: 'onb-edit-label', maxlength: '80', value: s.label, 'aria-label': 'Step label', oninput: e => { s.label = e.target.value; } }),
-        h('div', { class: 'tiny muted' }, KIND_LABEL[s.kind], s.kind === 'event' ? ` · ${s.event}` : s.kind === 'fact' ? ` · ${s.fact}` : '', s.hidden ? ' · hidden here (that feature is off)' : ''),
+        h('div', { class: 'muted onb-edit-kind' }, KIND_LABEL[s.kind], s.hidden ? '. Hidden here, because that feature is off' : ''),
         s.kind === 'event' && s.event === 'form.submitted' ? h('select', { class: 'onb-edit-ref', 'aria-label': `Form for ${s.label}`, onchange: e => { s.ref = e.target.value || null; } },
           h('option', { value: '', selected: !s.ref }, 'Any form with a matching name'),
           forms.map(f => h('option', { value: f.id, selected: s.ref === f.id }, f.name))) : null),
@@ -98,19 +99,17 @@ registerSettingsSection({ id: 'onboarding', label: 'Onboarding', icon: 'checklis
     while (steps.some(s => s.key === `custom${n}`)) n++;
     steps.push({ key: `custom${n}`, label: 'New step', kind: 'manual' });
     draw();
-  }, { small: true });
-  const save = button('Save template', e => busy(e.currentTarget, status, async () => {
+  });
+  const save = button('Save steps', e => busy(e.currentTarget, status, async () => {
     const out = await api('PUT', '/api/onboarding/template', { steps: steps.map(({ hidden: _h, ...s }) => s), stallDays });
     steps = out.template.steps.map(s => ({ ...s }));
     draw();
     toast('Onboarding template saved.');
   }), { kind: 'primary' });
   fill(box,
-    h('h2', { class: 'crm-set-h' }, 'Onboarding'),
-    h('p', { class: 'muted' }, 'The path every new client walks. Steps tick themselves as things happen; you can tick or untick any by hand. A checklist starts when someone joins, or from their page.'),
+    h('p', null, 'The path every new client walks. Steps tick themselves as things happen; you can tick or untick any by hand. A checklist starts when someone joins, or from their page.'),
     listBox,
-    h('div', { class: 'row gap4 onb-edit-foot' }, addManual, h('span', { class: 'grow' }), field('Stalled after (days)', stall)),
-    status, h('div', { class: 'row end' }, save));
+    h('section', { class: 'slab onb-edit-foot' }, field('Days without a step before someone counts as stuck', stall), h('span', { class: 'grow' }), addManual, save), status);
   draw();
   if (!steps.length) listBox.replaceWith(emptyHero({ icon: 'checklist', title: 'No steps', line: 'Add a step to start.' }));
 } });

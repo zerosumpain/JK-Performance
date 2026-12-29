@@ -5,7 +5,11 @@
  * client's outcomes, next week's "Agreed in session", and the latest prep and
  * reflection, read-only. Everything from GET /api/coach/clients/:id/par.
  */
-import { api, busy, button, card, errorLine, field, fill, fmtShort, fmtTime, fmtWeekday, h, londonParts, loading, pill, ring, sheet, toast } from './core.js';
+import {
+  api, busy, button, card, failed, field, fill, fmtShort, fmtTime, fmtWeekday, h, londonParts, pill, ring, sheet,
+  toast,
+} from './core.js';
+import { skeleton } from './ui.js';
 
 const enc = encodeURIComponent;
 const STATUSES = [['notyet', 'Not yet'], ['settling', 'Settling in'], ['building', 'Building'], ['strong', 'Strong']];
@@ -16,12 +20,12 @@ const head = (title, ...actions) => h('div', { class: 'spread par-head' }, h('di
 
 /** Fills `box` with the section. `head` is the Overview's section heading builder. */
 export async function parSection(box, ctx, sectionHead) {
-  fill(box, sectionHead('Plan · Act · Review'), loading());
+  fill(box, sectionHead('Plan, act, review'), skeleton('lines', { rows: 5 }));
   let p;
   try {
     p = await api('GET', `/api/coach/clients/${enc(ctx.id)}/par`);
   } catch (err) {
-    if (ctx.view.fresh()) fill(box, sectionHead('Plan · Act · Review'), errorLine(err));
+    if (ctx.view.fresh()) fill(box, sectionHead('Plan, act, review'), failed(err, () => parSection(box, ctx, sectionHead)));
     return;
   }
   if (!ctx.view.fresh()) return;
@@ -31,7 +35,7 @@ export async function parSection(box, ctx, sectionHead) {
 function draw(box, ctx, sectionHead, p) {
   const redraw = next => { if (ctx.view.fresh()) draw(box, ctx, sectionHead, next); };
   const sessions = [p.planning ? `Planning ${p.planning.when}` : null, p.review ? `Review ${p.review.when}` : null].filter(Boolean).join(' · ');
-  fill(box, sectionHead('Plan · Act · Review', sessions ? h('span', { class: 'small muted' }, sessions) : null),
+  fill(box, sectionHead('Plan, act, review', sessions ? h('span', { class: 'muted' }, sessions) : null),
     card({ class: 'par' },
       aimBlock(ctx, p, redraw),
       prioritiesBlock(ctx, p, redraw),
@@ -46,9 +50,9 @@ function aimBlock(ctx, p, redraw) {
     title: p.goalId ? null : 'Set a goal first: the aim belongs to it' });
   const aim = p.aim || p.aimFallback;
   return h('div', { class: 'par-block' },
-    head('Plan · This season', edit),
+    head('This season', edit),
     aim ? h('div', { class: 't-quote par-aim' }, `“${aim}”`) : h('p', { class: 'muted m0' }, `No goal yet. ${ctx.first()} sees “Your direction is set together with JK at your first planning session.”`),
-    h('div', { class: 'tiny faint' }, [
+    h('div', { class: 'par-note' }, [
       p.aim ? null : aim ? 'From the goal title until you write the aim' : null,
       p.plannedOn ? `Planned together ${fmtShort(p.plannedOn)}` : 'No planning date set',
       p.season ? `${p.season.phaseWord}, ${Math.round(p.season.progress * 100)}% through` : null,
@@ -72,7 +76,7 @@ function aimSheet(ctx, p) {
       field('Planned together on', planned, 'The day of the planning session; the season line starts here.'),
       status);
     setTimeout(() => aim.focus(), 0);
-    return h('div', { class: 'row end' }, button('Cancel', () => close(null)), save);
+    return h('div', { class: 'row end' }, button('Cancel', () => close.leave()), save);
   });
 }
 
@@ -93,10 +97,10 @@ function prioritiesBlock(ctx, p, redraw) {
             if (next) redraw(next);
           },
         }, STATUSES.map(([v, l]) => h('option', { value: v, selected: v === x.status }, l)));
-        return h('div', { class: 'par-prio' }, ring(x.progress * 100, { size: 28, stroke: 2, label: `${x.statusWord}` }),
+        return h('div', { class: 'par-prio' }, ring(x.progress * 100, { size: 34, stroke: 5, label: `${x.statusWord}` }),
           h('div', { class: 'grow' }, h('div', { class: 'par-prio-title' }, x.title)), select);
       }))
-      : h('p', { class: 'small muted m0' }, 'No priorities yet. Up to three, set together at the planning session.'));
+      : h('p', { class: 'muted m0' }, 'No priorities yet. Up to three, set together at the planning session.'));
 }
 
 function prioritiesSheet(ctx, current, save) {
@@ -117,7 +121,7 @@ function prioritiesSheet(ctx, current, save) {
       h('p', { class: 'muted m0' }, `Up to three. ${ctx.first()} sees each as a ring on Plan; leave a title empty to drop it.`),
       rows.map((r, i) => h('div', { class: 'par-edit-row' }, field(`Priority ${i + 1}`, r.title), field('Status', r.status))),
       status);
-    return h('div', { class: 'row end' }, button('Cancel', () => close(null)), saveBtn);
+    return h('div', { class: 'row end' }, button('Cancel', () => close.leave()), saveBtn);
   });
 }
 
@@ -129,17 +133,17 @@ function commitmentsBlock(ctx, p, redraw) {
   const accepted = next.length && next.every(c => c.acceptedAt);
   return h('div', { class: 'par-block par-pair' },
     h('div', null,
-      head(`What ${ctx.first()} said they’d do · week of ${fmtShort(currentWeek)}`),
+      head(`Agreed, week of ${fmtShort(currentWeek)}`),
       current.length
         ? h('div', { class: 'par-list' }, current.map(c => h('div', { class: 'spread par-item' }, h('span', null, c.text),
-          c.outcome ? pill(...OUTCOME[c.outcome]) : h('span', { class: 'tiny faint' }, 'Not rated yet'))))
-        : h('p', { class: 'small muted m0' }, 'Nothing agreed for this week.')),
+          c.outcome ? pill(...OUTCOME[c.outcome]) : h('span', { class: 'par-note' }, 'Not rated yet'))))
+        : h('p', { class: 'muted m0' }, 'Nothing agreed for this week.')),
     h('div', null,
-      head(`Agreed in session · week of ${fmtShort(nextWeek)}`, edit),
+      head(`Agreed, week of ${fmtShort(nextWeek)}`, edit),
       next.length
-        ? h('div', { class: 'par-list' }, next.map((c, i) => h('div', { class: 'row par-item' }, h('span', { class: 'par-num' }, ['i', 'ii', 'iii'][i]), h('span', { class: 'grow' }, c.text))))
-        : h('p', { class: 'small muted m0' }, 'Nothing agreed yet. Up to three, after the accountability session.'),
-      next.length ? h('div', { class: 'tiny faint mt-s' }, accepted ? `${ctx.first()} is in` : `Waiting for ${ctx.first()}’s “I’m in”`) : null));
+        ? h('div', { class: 'par-list' }, next.map((c, i) => h('div', { class: 'row par-item' }, h('span', { class: 'par-num' }, String(i + 1)), h('span', { class: 'grow' }, c.text))))
+        : h('p', { class: 'muted m0' }, 'Nothing agreed yet. Up to three, after the accountability session.'),
+      next.length ? h('div', { class: 'par-note' }, accepted ? `${ctx.first()} is in` : `Waiting for ${ctx.first()}’s “I’m in”`) : null));
 }
 
 function commitmentsSheet(ctx, week, current) {
@@ -155,10 +159,10 @@ function commitmentsSheet(ctx, week, current) {
     }, { kind: 'primary' });
     fill(body,
       h('p', { class: 'muted m0' }, `For the week of ${fmtShort(week)}. ${ctx.first()} accepts them with “I’m in” and rates them at the next look back. A changed one asks again.`),
-      inputs.map((x, i) => field(['i', 'ii', 'iii'][i], x)),
+      inputs.map((x, i) => field(`Promise ${i + 1}`, x)),
       status);
     setTimeout(() => inputs[0].focus(), 0);
-    return h('div', { class: 'row end' }, button('Cancel', () => close(null)), save);
+    return h('div', { class: 'row end' }, button('Cancel', () => close.leave()), save);
   });
 }
 
@@ -172,10 +176,10 @@ function prepBlock(ctx, p) {
     head('Before planning'),
     x
       ? h('div', { class: 'par-read' },
-        h('div', { class: 'tiny faint' }, x.sharedAt ? `Shared ${sharedWhen(x.sharedAt)}` : `Draft, not shared yet · last edit ${sharedWhen(x.updatedAt)}`),
+        h('div', { class: 'par-note' }, x.sharedAt ? `Shared ${sharedWhen(x.sharedAt)}` : `Draft, not shared yet · last edit ${sharedWhen(x.updatedAt)}`),
         x.feelingWord ? h('div', null, h('span', { class: 'small muted' }, 'The month felt '), h('span', { class: 't-quote-s' }, x.feelingWord.toLowerCase())) : null,
         quote('What felt easier', x.easier), quote('What keeps getting in the way', x.inTheWay))
-      : h('p', { class: 'small muted m0' }, `${ctx.first()} hasn’t started preparing yet.`));
+      : h('p', { class: 'muted m0' }, `${ctx.first()} hasn’t started preparing yet.`));
 }
 
 function reflectionBlock(ctx, p) {
@@ -184,8 +188,8 @@ function reflectionBlock(ctx, p) {
     head('Look back'),
     x
       ? h('div', { class: 'par-read' },
-        h('div', { class: 'tiny faint' }, `Week of ${fmtShort(x.week)} · shared ${sharedWhen(x.sharedAt)}`),
+        h('div', { class: 'par-note' }, `Week of ${fmtShort(x.week)} · shared ${sharedWhen(x.sharedAt)}`),
         x.feelingWord ? h('div', null, h('span', { class: 'small muted' }, 'The week felt '), h('span', { class: 't-quote-s' }, x.feelingWord.toLowerCase())) : null,
         quote('One thing they noticed', x.noticed))
-      : h('p', { class: 'small muted m0' }, `No look back from ${ctx.first()} yet.`));
+      : h('p', { class: 'muted m0' }, `No look back from ${ctx.first()} yet.`));
 }

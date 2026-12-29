@@ -1,0 +1,48 @@
+/* Exercises as rows (lift.js): the load as plates, then sets, reps and load in big figures. */
+.lifts{container-type:inline-size;list-style:none;margin:0;padding:0}
+.lifts-none{padding:20px 0;color:var(--text-secondary)}
+.lift{display:grid;align-items:end;gap:10px 8px;padding:20px 0;border-top:1px solid var(--hairline);
+  grid-template-columns:repeat(6,minmax(0,1fr));grid-template-areas:"name name name name tools tools" "sets sets reps reps load load" "rpe rpe tempo tempo bar bar" "note note note note note note"}
+.lift:first-child{border-top:0}
+.lift-bar{--shaft:8px;grid-area:bar;align-self:stretch;min-width:0;gap:2px;overflow:hidden}
+.lift-bar .col{--w:9px;--h:22px;border-radius:2px}
+.lift-bar .pl{--w:13px;--h:60px;border-radius:2px;filter:brightness(1.55)}
+.lift-bar .p15{--h:52px}.lift-bar .p10{--w:12px;--h:44px}.lift-bar .p5{--w:10px;--h:34px}.lift-bar .p2_5{--w:8px;--h:26px}.lift-bar .p1_25{--w:6px;--h:20px}
+.lift-name{grid-area:name;align-self:center;min-width:0;font:var(--t-name);font-size:20px;letter-spacing:-.02em;word-spacing:.06em;overflow-wrap:anywhere}
+.lift-new{display:inline-block;margin-left:10px;padding:2px 8px;border-radius:2px;background:var(--accent-wash);font:700 var(--fs-xs)/1.4 var(--sans);letter-spacing:0;vertical-align:.1em}
+.lift-f{margin:0;min-width:0}
+.lift-f>span{display:block;margin:0 0 5px;font-size:var(--fs-s);font-weight:600;color:var(--text-secondary)}
+.lift-f input{padding:8px 12px}
+.lf-sets{grid-area:sets}.lf-reps{grid-area:reps}.lf-load{grid-area:load}.lf-rpe{grid-area:rpe}.lf-tempo{grid-area:tempo}.lf-note{grid-area:note}
+:is(.lf-sets,.lf-reps,.lf-load) input{min-height:60px;font-size:24px;font-weight:800;font-stretch:118%;letter-spacing:-.035em;word-spacing:.08em}
+:is(.lf-sets,.lf-reps,.lf-load) input::placeholder{font-size:17px}
+.lf-sets input{appearance:textfield;-moz-appearance:textfield}
+.lf-sets input::-webkit-inner-spin-button{display:none}
+.lf-note>span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.lift-tools{grid-area:tools;display:flex;justify-content:flex-end;gap:var(--gap)}
+.lift-tools .ui-icon-btn{background:none;color:var(--text-secondary)}
+.lift-tools .ui-icon-btn:hover{background:var(--control);color:var(--text)}
+.lift-tools .ui-icon-btn:disabled{opacity:.35;background:none;cursor:default}
+@container (min-width:640px){
+  .lift{grid-template-columns:76px 100px 150px 84px 96px minmax(0,1fr);grid-template-areas:"bar name name name name tools" "sets reps load rpe tempo note"}
+  .lift-bar{height:60px;align-self:center}
+}
+@container (min-width:980px){
+  .lift{grid-template-columns:104px minmax(170px,1fr) 78px 104px 156px 84px 96px auto;column-gap:8px;row-gap:8px;padding:18px 0;
+    grid-template-areas:"bar name sets reps load rpe tempo tools" "bar note sets reps load rpe tempo tools"}
+  .lift-bar{height:auto;align-self:stretch;margin-right:12px}
+  .lift-name{align-self:end}
+  .lf-note{padding-right:12px}
+  .lf-note input{min-height:44px}
+  .lift-tools{align-self:end;padding-bottom:8px}
+  .lift-f:is(.lf-rpe,.lf-tempo) input{min-height:60px;font-size:18px;font-weight:700}
+}
+@container (max-width:639px){.lift-tools .ui-icon-btn{width:46px;height:46px}.lift-f:is(.lf-rpe,.lf-tempo) input{min-height:52px}}
+
+/* The library sheet */
+.lift-cats{margin:var(--gap) 0 12px;overflow-x:auto;scrollbar-width:none}
+.lift-cats .ui-seg{max-width:none}
+.lift-kind{display:block;margin-top:1px}
+.lift-own{display:flex;align-items:center;gap:8px;padding-right:12px}
+.lift-own .pick{flex:1;min-width:0}
+.lift-library .add-row{margin-top:var(--gap)}

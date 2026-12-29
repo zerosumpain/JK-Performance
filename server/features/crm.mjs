@@ -3,7 +3,7 @@ import { dayStates, minimumStreak } from '../daily.mjs';
 import { emit } from '../events.mjs';
 import { attendedSessions, clientFacts, runAction } from '../facts.mjs';
 import { fail, num, oneOf, str } from '../http.mjs';
-import { planOf } from '../plans.mjs';
+import { nextPlanUp, planName, planOf } from '../plans.mjs';
 import { allActions, allFacts, hooks } from '../registry.mjs';
 import { newId, nowIso, tx } from '../store.mjs';
 import { addDays, daysBetween, londonDay, londonToUtc, mondayOf } from '../time.mjs';
@@ -520,11 +520,11 @@ function timelineOf(db, coach, client, { before, limit, kinds, now = new Date() 
   if (want('session')) {
     const nowIsoStr = now.toISOString();
     const upto = cut < nowIsoStr ? cut : nowIsoStr;
-    for (const b of db.prepare(`SELECT * FROM (SELECT id, title, kind, start, cancelled_at FROM bookings WHERE client_id=? AND start<?
-        UNION ALL SELECT b.id, b.title, b.kind, b.start, b.cancelled_at FROM class_attendees a JOIN bookings b ON b.id=a.booking_id WHERE a.user_id=? AND b.start<?)
+    for (const b of db.prepare(`SELECT * FROM (SELECT id, title, kind, type_name, start, cancelled_at FROM bookings WHERE client_id=? AND start<?
+        UNION ALL SELECT b.id, b.title, b.kind, b.type_name, b.start, b.cancelled_at FROM class_attendees a JOIN bookings b ON b.id=a.booking_id WHERE a.user_id=? AND b.start<?)
         ORDER BY start DESC LIMIT ?`).all(client.id, upto, client.id, upto, n)) {
       items.push({ at: b.start, kind: 'session', icon: b.cancelled_at ? 'event_busy' : 'event_available', tone: b.cancelled_at ? 'attention' : null,
-        title: b.cancelled_at ? `Cancelled: ${b.title}` : b.title, detail: b.kind === 'video' ? 'Video' : b.kind === 'group' ? 'Group class' : 'In person', path: `/clients/${cid}/sessions` });
+        title: b.cancelled_at ? `Cancelled: ${b.title}` : b.title, detail: b.type_name ?? (b.kind === 'video' ? 'Video' : b.kind === 'group' ? 'Group class' : 'In person'), path: `/clients/${cid}/sessions` });
     }
   }
   if (want('letter')) {
@@ -542,7 +542,7 @@ function timelineOf(db, coach, client, { before, limit, kinds, now = new Date() 
   }
   if (want('plan')) {
     for (const m of db.prepare('SELECT plan, at FROM membership_events WHERE user_id=? AND at<? ORDER BY at DESC LIMIT ?').all(client.id, cut, n)) {
-      items.push({ at: m.at, kind: 'plan', icon: 'workspace_premium', tone: null, title: m.plan === 'none' ? 'Left their plan' : `Plan: ${m.plan[0].toUpperCase()}${m.plan.slice(1)}`, detail: '', path: null });
+      items.push({ at: m.at, kind: 'plan', icon: 'workspace_premium', tone: null, title: m.plan === 'none' ? 'Left their plan' : `Plan: ${planName(db, coach.id, m.plan)}`, detail: '', path: null });
     }
   }
   if (want('stage')) {
@@ -720,18 +720,19 @@ function renewals(db, coach, days, today) {
       const f = facts.get(c.id) ?? {};
       const credits = f['billing.credits'], expires = f['billing.packageExpiresDays'];
       if ((credits !== null && credits !== undefined && credits <= 1) || (expires !== null && expires !== undefined && expires <= Math.min(21, days))) {
-        items.push({ client: ref(c), kind: 'package', label: credits <= 1 ? `${plural(credits ?? 0, 'credit')} left` : 'Package ending',
+        items.push({ client: ref(c), kind: 'package', label: credits <= 1 ? `${plural(credits ?? 0, 'credit')} left` : 'Pack ending',
           on: expires !== null && expires !== undefined ? addDays(today, expires) : null, detail: expires !== null && expires !== undefined ? `Expires in ${plural(expires, 'day')}` : '', path: `/clients/${encodeURIComponent(c.id)}` });
       }
     }
   }
-  // Upgrade candidates (the F7 starter segment): Foundation → Performance, Performance → Elite.
+  // Upgrade candidates (the F7 starter segment): the next plan up in the coach's own list, for anyone doing well on theirs.
   const facts = clientFacts(db, coach.id, live.map(c => c.id), { only: ['core.adherence28'], today, now: nowFor(today) });
   const scores = currentScores(db, coach.id, live, today);
+  const up = new Map([...new Set(live.map(c => c.plan))].map(id => [id, nextPlanUp(db, coach.id, id)?.name]));
   for (const c of live) {
     const adh = facts.get(c.id)?.['core.adherence28'];
     const health = scores.get(c.id)?.health;
-    const next = c.plan === 'foundation' ? 'Performance' : c.plan === 'performance' ? 'Elite' : null;
+    const next = up.get(c.plan);
     if (next && adh !== null && adh !== undefined && adh >= 80 && health >= 75) {
       items.push({ client: ref(c), kind: 'upgrade', label: `Ready for ${next}`, on: null, detail: `Adherence ${adh}% · health ${health}`, path: `/clients/${encodeURIComponent(c.id)}` });
     }

@@ -14,7 +14,7 @@ export function fakeStripe() {
   const id = p => `${p}_${++f.n}`;
   const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
   const notFound = () => reply(404, { error: { type: 'invalid_request_error', message: 'No such object' } });
-  f.price = (pid, { amount, interval, product = 'prod_x', metadata = {} }) => ({ id: pid, object: 'price', product, unit_amount: amount, currency: 'gbp', recurring: { interval }, metadata, active: true });
+  f.price = (pid, { amount, interval, count = 1, product = 'prod_x', metadata = {} }) => ({ id: pid, object: 'price', product, unit_amount: amount, currency: 'gbp', type: interval ? 'recurring' : 'one_time', recurring: interval ? { interval, interval_count: count } : null, metadata, active: true });
   /** What Stripe holds after a subscription Checkout completes. */
   f.subscribe = ({ customer, priceId, metadata, status = 'active', periodEnd = Math.floor(Date.now() / 1000) + 30 * DAY, quantity = 1, card = 'pm_card_visa' }) => {
     const sid = id('sub');
@@ -22,6 +22,15 @@ export function fakeStripe() {
       default_payment_method: card, items: { data: [{ id: id('si'), price: f.prices.get(priceId), quantity }] } };
     f.subs.set(sid, sub);
     return sub;
+  };
+  /** The end of the period a price's time covers from `start` (unix), as Stripe counts it: whole weeks, or calendar months. */
+  f.periodEnd = (price, start) => {
+    const { interval, interval_count: n } = price.recurring;
+    if (interval === 'week') return start + 7 * n * DAY;
+    const d = new Date(start * 1000), day = d.getUTCDate(), months = interval === 'year' ? 12 * n : n;
+    d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() + months);
+    d.setUTCDate(Math.min(day, new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate()));
+    return d.getTime() / 1000;
   };
   f.handle = (method, path, params) => {
     let m;
@@ -40,15 +49,31 @@ export function fakeStripe() {
       f.products.set(p.id, p);
       return reply(200, p);
     }
+    if ((m = /^\/products\/([^/]+)$/.exec(path)) && method === 'POST') {
+      const p = f.products.get(decodeURIComponent(m[1]));
+      return p ? reply(200, Object.assign(p, { name: params.name })) : notFound();
+    }
     if (method === 'POST' && path === '/prices') {
-      const p = { ...f.price(id('price'), { amount: Number(params.unit_amount), interval: params['recurring[interval]'], product: params.product,
+      const p = { ...f.price(id('price'), { amount: Number(params.unit_amount), interval: params['recurring[interval]'], count: Number(params['recurring[interval_count]'] ?? 1), product: params.product,
         metadata: { plan: params['metadata[plan]'], interval: params['metadata[interval]'], coachId: params['metadata[coachId]'] } }), lookup_key: params.lookup_key };
       f.prices.set(p.id, p);
       return reply(200, p);
     }
     if (method === 'POST' && path === '/checkout/sessions') {
-      const s = { id: id('cs'), object: 'checkout.session', url: `https://checkout.stripe.test/${f.n}`, mode: params.mode, customer: params.customer };
+      // Stripe refuses a recurring price in a payment, and a subscription without one.
+      const priced = Object.entries(params).filter(([k]) => /^line_items\[\d+\]\[price\]$/.test(k)).map(([, v]) => f.prices.get(v));
+      if (params.mode === 'payment' && priced.some(p => p?.recurring) || params.mode === 'subscription' && !priced.some(p => p?.recurring)) return reply(400, { error: { type: 'invalid_request_error', message: `The price does not fit mode ${params.mode}` } });
+      const s = { id: id('cs'), object: 'checkout.session', url: `https://checkout.stripe.test/${f.n}`, mode: params.mode, status: 'open', customer: params.customer };
       f.sessions.set(s.id, { ...s, params });
+      return reply(200, s);
+    }
+    if ((m = /^\/checkout\/sessions\/([^/]+)(\/expire)?$/.exec(path))) {
+      const s = f.sessions.get(decodeURIComponent(m[1]));
+      if (!s) return notFound();
+      if (!m[2]) return reply(200, s);
+      // Only a page nobody has paid on can be closed.
+      if (method !== 'POST' || s.status !== 'open') return reply(400, { error: { type: 'invalid_request_error', message: 'Only Checkout Sessions with a status in ["open"] can be expired.' } });
+      s.status = 'expired';
       return reply(200, s);
     }
     if (method === 'POST' && path === '/subscriptions') {

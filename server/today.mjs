@@ -5,6 +5,7 @@ import { fail } from './http.mjs';
 import { planOf } from './plans.mjs';
 import { resolvedMeetingUrl } from './bookings.mjs';
 import { deliverDue, letterLine } from './reports.mjs';
+import { bookingName } from './sessiontypes.mjs';
 import { featuresOf, rhythmOf } from './settings.mjs';
 import { addDays, daysBetween, londonClock, londonDay, londonToUtc, mondayOf, weekday } from './time.mjs';
 
@@ -116,7 +117,7 @@ function nextOf(db, client, f, today, now) {
         action: kindIfLater === 'booking' ? 'yourWeek' : kindIfLater === 'workout' ? 'viewSession' : 'startSession', item: { workoutId: i.id, date: i.date, start: i.start } };
     }
     if (i.type === 'video') {
-      return { kind: kindIfLater ?? 'videoCall', title: isNew && f.sessions ? 'Your welcome session' : titleLine('Video call with JK', dateWord, when(i)),
+      return { kind: kindIfLater ?? 'videoCall', title: isNew && f.sessions ? 'Your welcome session' : titleLine(`${bookingName(i.row)} with JK`, dateWord, when(i)),
         detail: null, buttonLabel: kindIfLater ? 'See your week' : meetingUrl ? 'Join' : 'Details', action: kindIfLater ? 'yourWeek' : meetingUrl ? 'join' : 'details',
         item: { bookingId: i.id, date: i.date, start: i.start, meetingUrl } };
     }

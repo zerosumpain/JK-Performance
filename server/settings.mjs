@@ -1,6 +1,7 @@
 import { clientFor, requireCoach } from './access.mjs';
+import { WELCOME_MESSAGE } from './catalogue.mjs';
 import { clock, fail, num, oneOf, str } from './http.mjs';
-import { planOf } from './plans.mjs';
+import { allPlansFor, planOf, plansFor } from './plans.mjs';
 import { hooks } from './registry.mjs';
 import { nowIso } from './store.mjs';
 
@@ -29,17 +30,14 @@ export const COACH_DEFAULTS = {
   // Clients may send voice notes (F19); coaches always can.
   voiceNotes: true,
   replyExpectation: { standard: 'JK replies most evenings', priority: 'Same-day replies' },
+  // The first message a new client gets; empty sends none.
+  welcomeMessage: WELCOME_MESSAGE,
   defaultMeetingUrl: null,
   avatarMediaId: null,
   signatureMediaId: null,
-  // Per plan: how often a letter goes out, and whether a voice or video note is expected.
-  letterRhythm: {
-    elite: { every: 'weekly', media: true },
-    performance: { every: 'weekly', media: false },
-    foundation: { every: 'none', media: false },
-    none: { every: 'none', media: false },
-  },
 };
+/** How often a letter goes out on a plan, and whether a voice or video note is expected, until the coach says: weekly where there is a weekly check-in, with a note where messages come first. */
+const standardRhythm = plan => ({ every: plan.features.includes('checkin') ? 'weekly' : 'none', media: plan.features.includes('checkin') && plan.features.includes('priority') });
 
 /** A coach's settings, defaults filled in. */
 export function coachSettings(db, coachId) {
@@ -49,7 +47,8 @@ export function coachSettings(db, coachId) {
   return {
     ...COACH_DEFAULTS, ...saved,
     replyExpectation: { ...COACH_DEFAULTS.replyExpectation, ...(saved.replyExpectation ?? {}) },
-    letterRhythm: Object.fromEntries(Object.entries(COACH_DEFAULTS.letterRhythm).map(([k, v]) => [k, { ...v, ...(saved.letterRhythm?.[k] ?? {}) }])),
+    // One for each of the coach's own plans, in their order.
+    letterRhythm: Object.fromEntries(plansFor(db, coachId).map(p => [p.id, { ...standardRhythm(p), ...(saved.letterRhythm?.[p.id] ?? {}) }])),
   };
 }
 
@@ -95,7 +94,7 @@ export function requireFeature(ctx, id) {
 export function rhythmOf(db, client) {
   const plan = planOf(db, client);
   if (!plan.features.includes('checkin')) return { every: 'none', days: null, media: false, overridden: false };
-  const base = coachSettings(db, client.coach_id).letterRhythm[plan.id] ?? { every: 'weekly', media: false };
+  const base = coachSettings(db, client.coach_id).letterRhythm[plan.id] ?? standardRhythm(plan);
   const every = client.letter_rhythm && RHYTHMS.includes(client.letter_rhythm) ? client.letter_rhythm : base.every;
   return { every, days: every === 'weekly' ? 7 : every === 'fortnightly' ? 14 : null, media: !!base.media, overridden: !!client.letter_rhythm };
 }
@@ -138,6 +137,7 @@ function patchSettings(_req, ctx) {
       priority: r.priority === undefined ? current.replyExpectation.priority : str(r.priority, 'replyExpectation.priority', { max: 60 }),
     };
   }
+  if (b.welcomeMessage !== undefined) next.welcomeMessage = str(b.welcomeMessage ?? '', 'welcomeMessage', { max: 1000, min: 0 }).trim();
   if (b.defaultMeetingUrl !== undefined) next.defaultMeetingUrl = meetingUrl(b.defaultMeetingUrl, 'defaultMeetingUrl');
   if (b.avatarMediaId !== undefined) next.avatarMediaId = mediaOfCoach(ctx, b.avatarMediaId, 'avatarMediaId');
   if (b.signatureMediaId !== undefined) next.signatureMediaId = mediaOfCoach(ctx, b.signatureMediaId, 'signatureMediaId');
@@ -145,7 +145,11 @@ function patchSettings(_req, ctx) {
     if (typeof b.letterRhythm !== 'object' || b.letterRhythm === null) fail(400, 'letterRhythm must be an object');
     next.letterRhythm = { ...current.letterRhythm };
     for (const [plan, v] of Object.entries(b.letterRhythm)) {
-      oneOf(plan, 'letterRhythm plan', Object.keys(COACH_DEFAULTS.letterRhythm));
+      if (!current.letterRhythm[plan]) {
+        // A page left open since the plan was deleted: nothing to keep for it.
+        if (allPlansFor(ctx.db, ctx.user.id).some(p => p.id === plan)) continue;
+        fail(400, 'letterRhythm names a plan you don\'t have');
+      }
       next.letterRhythm[plan] = {
         every: v?.every === undefined ? current.letterRhythm[plan].every : oneOf(v.every, `letterRhythm.${plan}.every`, RHYTHMS),
         media: v?.media === undefined ? current.letterRhythm[plan].media : !!v.media,

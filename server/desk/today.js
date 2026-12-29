@@ -1,19 +1,21 @@
 /*
  * Today: the Command Centre (desk v2, F1). /business redirects to /revenue.
  *
- * Today is a bento of tiles, every one from registerWidget: WP1's five
+ * Today is made of slabs, every one from registerWidget: WP1's five
  * (needs, today-sessions, inbox, letters, activity, in f-command-widgets.js)
- * and whatever other packages register. The header greets the coach and
- * says the day in one line from GET /api/command/summary; Brief me opens the
+ * and whatever other packages register. The simple desk lays its three out in
+ * two stacks; the advanced one is a grid. The header says the date and who
+ * needs you, from GET /api/command/summary; Brief me opens the
  * AI morning brief, Customise lets the coach drag, resize and hide tiles
  * (saved in coach prefs desk.today.layout). Tiles refresh themselves on live
  * events, so the screen never redraws as a whole.
  */
 import {
-  MONTHS_LONG, errorLine, fill, fmtMoney, go, h, icon, isSimple, link, parseDay, prefs, registered, route, state, toast, todayLondon,
+  failed, fill, fmtMoney, go, h, icon, isSimple, link, MONTHS_LONG, parseDay, prefs, registered, route, toast,
+  todayLondon,
 } from './core.js';
-import { coachFirst, greeting, onRefresh, openBrief, summary } from './f-command-core.js';
-import { bento, tile } from './ui.js';
+import { onRefresh, openBrief, summary } from './f-command-core.js';
+import { bento, pageHead, tile } from './ui.js';
 
 const LAYOUT_KEY = 'desk.today.layout';
 const DAYS_LONG = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -23,39 +25,30 @@ const DAYS_LONG = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Frid
 /** "Tuesday 24 November". */
 const longDate = day => { const d = parseDay(day); return `${DAYS_LONG[d.getUTCDay()]} ${d.getUTCDate()} ${MONTHS_LONG[d.getUTCMonth()]}`; };
 
-/** "4 people need you · 6 sessions · 7 in your inbox · £360 due", each number set off. */
-function dayLine(s) {
-  const part = (n, text, { tone = null, to = null } = {}) => {
-    const inner = [h('strong', { class: `t-num${tone ? ` tone-${tone}` : ''}` }, String(n)), ` ${text}`];
-    return to ? link(to, { class: 'cmd-line-part' }, inner) : h('span', { class: 'cmd-line-part' }, inner);
-  };
-  const parts = [
-    s.needs ? part(s.needs, s.needs === 1 ? 'person needs you' : 'people need you') : h('span', { class: 'cmd-line-part' }, 'Nobody is waiting on you'),
-    s.urgent ? h('span', { class: 'cmd-line-part cmd-line-urgent' }, icon('healing', 15), h('strong', { class: 't-num' }, String(s.urgent)), ' urgent') : null,
-    part(s.sessionsToday, s.sessionsToday === 1 ? 'session' : 'sessions', { to: '/schedule' }),
-    s.inbox ? part(s.inbox, isSimple() ? 'to do' : 'in your inbox', { to: '/inbox' }) : null,
-    s.duePence ? h('span', { class: 'cmd-line-part' }, h('strong', { class: 't-num' }, fmtMoney(s.duePence)), ' due') : null,
+/** The day in two lines beside the title: the date, then who needs you and what is waiting. */
+function dayLine(s, day) {
+  const n = x => h('b', null, String(x)), parts = [
+    s.needs ? [n(s.needs), s.needs === 1 ? ' person needs you' : ' people need you'] : 'Nobody is waiting on you',
+    s.urgent ? h('b', { class: 'tone-urgent' }, `${s.urgent} urgent`) : null,
+    isSimple() ? null : link('/schedule', null, n(s.sessionsToday), s.sessionsToday === 1 ? ' session' : ' sessions'),
+    isSimple() || !s.inbox ? null : link('/inbox', null, n(s.inbox), ' in your inbox'),
+    isSimple() || !s.duePence ? null : [h('b', null, fmtMoney(s.duePence)), ' due'],
   ].filter(Boolean);
-  return parts.flatMap((p, i) => (i ? [h('span', { class: 'cmd-line-sep', 'aria-hidden': 'true' }, '·'), p] : [p]));
+  return [longDate(day), h('br'), parts.flatMap((p, i) => (i ? [', ', p] : [p]))];
 }
 
 route('/today', async (el, _params, view) => {
   const day = todayLondon();
-  const line = h('p', { class: 'cmd-day-line' }, h('span', { class: 'ui-sk cmd-line-sk' }));
-  const briefBtn = h('button', { type: 'button', class: 'btn primary cmd-brief-btn', onclick: openBrief }, icon('auto_awesome', 18), 'Brief me');
+  const line = h('span', { class: 'cmd-day-line' }, longDate(day), h('br'), '\u00a0');
+  const briefBtn = h('button', { type: 'button', class: 'btn cmd-brief-btn', onclick: openBrief }, icon('auto_awesome', 18), 'Brief me');
   const customBtn = h('button', { type: 'button', class: 'btn cmd-custom-btn', 'aria-pressed': 'false' }, icon('tune', 18), 'Customise');
-  const head = h('header', { class: 'cmd-head' },
-    h('div', { class: 'cmd-head-text' },
-      h('div', { class: 'ui-eyebrow cmd-date' }, longDate(day)),
-      h('h1', { class: 'cmd-hello' }, `${greeting()}, `, h('em', null, coachFirst(state.me?.name))),
-      line),
-    isSimple() ? null : h('div', { class: 'cmd-head-actions' }, briefBtn, customBtn));
+  const head = pageHead({ title: 'Today', sub: line, actions: isSimple() ? [] : [briefBtn, customBtn] });
   const editBar = h('div', { class: 'cmd-editbar', hidden: true, role: 'region', 'aria-label': 'Customise Today' });
   const grid = await widgetGrid(view, { editable: !isSimple() });
   el.append(head, editBar, grid);
 
   const drawLine = async () => {
-    try { const s = await summary(); if (view.fresh()) fill(line, dayLine(s)); } catch { if (view.fresh()) fill(line, 'Here is your day.'); }
+    try { const s = await summary(); if (view.fresh()) fill(line, dayLine(s, day)); } catch { /* the date is enough */ }
   };
   drawLine();
   onRefresh(view, drawLine);
@@ -79,6 +72,7 @@ route('/today', async (el, _params, view) => {
     } }, icon('undo', 16), 'Reset'));
   customBtn.addEventListener('click', () => setEditing(!editing));
   view.onLeave(() => { if (editing) setEditing(false); });
+  await grid.ready; // so the opening screen lifts off a finished page
 });
 
 /**
@@ -92,13 +86,24 @@ export async function widgetGrid(view, { all = false, editable = false } = {}) {
   const widgets = registered.widgets();
   const box = h('section', { class: 'reg-widgets cmd-grid', 'aria-label': 'Today' });
   if (!widgets.length) return box;
+  const drawing = [];
   const make = w => {
     const t = tile({ id: w.id, title: w.title, eyebrow: w.eyebrow, icon: w.icon, size: w.size, tall: w.tall, hero: w.hero, action: w.action, loading: true });
     t.classList.add(`cmd-tile-${w.id}`);
-    Promise.resolve().then(() => { t.body.replaceChildren(); return w.render(t.body, view); })
-      .catch(err => { if (view.fresh()) t.body.replaceChildren(errorLine(err)); });
+    // A widget with its own `skeleton` keeps it up until its data lands; the others start from an empty tile.
+    if (w.skeleton) fill(t.body, w.skeleton());
+    const draw = () => Promise.resolve().then(() => { if (!w.skeleton) t.body.replaceChildren(); return w.render(t.body, view); })
+      .catch(err => { if (view.fresh()) fill(t.body, failed(err, draw)); });
+    drawing.push(draw());
     return t;
   };
+  if (isSimple() && !all) {
+    // The simple desk is two stacks: who needs you, and beside it the day and the money.
+    const [first, ...rest] = widgets;
+    fill(box, h('div', { class: 'cmd-cols' }, h('div', { class: 'stack' }, make(first)), h('div', { class: 'stack' }, rest.map(make))));
+    box.ready = Promise.all(drawing);
+    return box;
+  }
   const defaults = () => widgets.map(w => ({ id: w.id, size: w.size, hidden: !all && w.defaultOn === false }));
   let b = null;
   const build = layout => {
@@ -114,6 +119,7 @@ export async function widgetGrid(view, { all = false, editable = false } = {}) {
     ? [...saved, ...defaults().filter(d => !saved.some(s => s.id === d.id))]
     : defaults();
   build(layout);
+  box.ready = Promise.all(drawing);
   box.reset = () => b.apply(defaults());
   return box;
 }

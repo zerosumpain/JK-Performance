@@ -6,8 +6,9 @@
  * Today widget, the + New entry and palette commands.
  */
 import {
-  api, busy, button, confirmBox, fill, fmtDay, go, h, icon, link, live, registerBulkAction, registerClientAction, registerClientTab, registerCommand,
-  registerNav, registerQuickCreate, registerWidget, ring, route, setCrumbs, toast, todayLondon,
+  api, busy, button, confirmBox, failed, fill, fmtDay, go, h, icon, link, live, refresh, registerBulkAction,
+  registerClientAction, registerClientTab, registerCommand, registerNav, registerQuickCreate, registerWidget, ring,
+  route, setCrumbs, toast, todayLondon, wrong,
 } from './core.js';
 import { renderBoard, renderEnrol } from './f-campaigns-board.js';
 import { datesLine, enc, enrolPill, kindBadge, money, plural, statusPill, todayIndex, weeksWord } from './f-campaigns-common.js';
@@ -44,7 +45,7 @@ export function newCampaign() {
     }) }, icon('rocket_launch', 16), 'Create draft');
     name.addEventListener('keydown', e => { if (e.key === 'Enter') create.click(); });
     return h('div', { class: 'cg-slide-foot' }, h('span', { class: 'small faint grow' }, 'Drafts are private. Nothing is sent until you invite.'), button('Cancel', () => close()), create);
-  }, { wide: true });
+  }, { wide: true, guard: true });
 }
 
 function campaignCard(c) {
@@ -78,7 +79,7 @@ route('/campaigns', async (el, _p, view) => {
   const grid = h('div', { class: 'cg-gallery' }, [1, 2, 3].map(() => skeleton('card', { rows: 4 })));
   let filter = 'all';
   const bar = h('div', { class: 'cg-filterbar' });
-  el.append(pageHead({ eyebrow: 'Engage', title: 'Bespoke', accent: 'campaigns', sub: 'Time-bound programmes with phases, guides, kit and a live board.', actions: [newBtn] }),
+  el.append(pageHead({ eyebrow: 'Engage', title: 'Campaigns', sub: 'Time-bound programmes with phases, guides, kit and a live board.', actions: [newBtn] }),
     kpis, bar, grid);
   const [mainList, archived] = await Promise.all([api('GET', '/api/campaigns'), api('GET', '/api/campaigns?status=archived')]);
   if (!view.fresh()) return;
@@ -117,6 +118,7 @@ route('/campaigns/:id/:tab?', async (el, params, view) => {
     if (!state || !state.dirty) state = { doc: await api('GET', `/api/campaigns/${enc(id)}`), dirty: false };
   } catch (err) {
     if (!view.fresh()) return;
+    if (err.status !== 404) { fill(el, failed(err, refresh)); return; }
     fill(el, emptyHero({ icon: 'rocket_launch', title: 'Campaign not found', line: err.message, action: { label: 'All campaigns', path: '/campaigns' } }));
     return;
   }
@@ -165,15 +167,15 @@ route('/campaigns/:id/:tab?', async (el, params, view) => {
         h('div', { class: 'field' }, h('label', { for: 'cg-start-ask' }, 'Starts on'), date), status);
       requestAnimationFrame(() => date.focus());
       const ok = h('button', { type: 'button', class: 'btn primary', onclick: e => busy(e.currentTarget, status, async () => {
-        if (!date.value) throw new Error('Pick the first day');
+        if (!date.value) throw wrong('Pick the first day', date);
         state.doc.campaign = { ...state.doc.campaign, startsOn: date.value };
         ctx.markDirty();
         if (!(await save())) throw new Error('The start date was not saved');
         close();
         await ctx.setStatus('live');
       }) }, icon('play_arrow', 18), 'Save and go live');
-      return h('div', { class: 'cg-slide-foot' }, h('span', { class: 'grow' }), button('Cancel', () => close()), ok);
-    });
+      return h('div', { class: 'cg-slide-foot' }, h('span', { class: 'grow' }), button('Cancel', () => close.leave()), ok);
+    }, { guard: true });
   }
 
   /** The design document as the server wants it: no UI-only keys. */
@@ -240,7 +242,7 @@ route('/campaigns/:id/:tab?', async (el, params, view) => {
   async function drawTab() {
     body.replaceChildren();
     const render = { design: renderDesign, kit: renderKit, enrol: renderEnrol, board: renderBoard, settings: renderSettings }[tab];
-    try { await render(body, ctx); } catch (err) { console.warn(err); fill(body, h('p', { class: 'error' }, err.message)); }
+    try { await render(body, ctx); } catch (err) { fill(body, failed(err, drawTab)); }
   }
   fill(el, head, body, savebar);
   drawHead();
@@ -262,14 +264,15 @@ export function inviteToCampaign(clientIds, names = null) {
         r.skipped.length ? `${r.skipped.length} already in` : null].filter(Boolean).join(' · ') || 'Nothing to do.', { action: { label: 'Open board', run: () => go(`/campaigns/${enc(chosen.id)}/board`) } });
       close();
     }) }, icon('send', 16), 'Send invitation');
-    api('GET', '/api/campaigns?status=live').then(r => {
+    const load = () => api('GET', '/api/campaigns?status=live').then(r => {
       if (!r.campaigns.length) { fill(list, emptyHero({ icon: 'rocket_launch', title: 'No live campaigns', line: 'Make one live first.', action: { label: 'Campaigns', path: '/campaigns' } })); return; }
       const draw = () => fill(list, r.campaigns.map(c => h('button', { type: 'button', role: 'radio', 'aria-checked': String(chosen?.id === c.id), class: 'cg-pick' + (chosen?.id === c.id ? ' on' : ''),
         onclick: () => { chosen = c; send.disabled = false; draw(); } },
       h('span', { class: 'cg-pick-dot', 'aria-hidden': 'true' }), h('span', { class: 'grow' }, h('b', null, c.name), h('span', { class: 'small muted' }, `${datesLine(c)} · ${c.feePence ? `fee ${money(c.feePence)}` : 'no fee'} · spend ${money(c.expectedSpendPence)}`)),
       c.placesLeft !== null ? h('span', { class: 'small faint' }, `${c.placesLeft} left`) : null)));
       draw();
-    }).catch(err => fill(list, h('p', { class: 'error' }, err.message)));
+    }).catch(err => fill(list, failed(err, load)));
+    load();
     body.append(list, h('div', { class: 'field' }, h('label', null, 'How they join'),
       segmentedNav([['invite', 'Invite'], ['inPerson', 'Agreed in person']], mode, v => { mode = v; fill(send, icon(v === 'invite' ? 'send' : 'how_to_reg', 16), v === 'invite' ? 'Send invitation' : 'Enrol now'); }, { label: 'How they join' })),
     h('p', { class: 'small faint' }, 'The invitation states the dates, the fee, the required kit with prices and the optional kit total. Nothing is charged until they accept.'), status);

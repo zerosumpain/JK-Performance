@@ -8,7 +8,7 @@
  * - The Brief me slide-over (POST /api/command/brief).
  * - London wall-clock helpers for snoozing.
  */
-import { api, fill, firstName, h, icon, live, state } from './core.js';
+import { api, failed, fill, firstName, h, icon, live, state } from './core.js';
 import { skeleton, slideOver } from './ui.js';
 
 // MARK: - Cached loads
@@ -48,6 +48,30 @@ export function onRefresh(view, fn, { types = null, everyMs = 60_000, wait = 700
 
 export const needsYou = opts => load('/api/coach/needs-you', opts);
 export const summary = opts => load('/api/command/summary', opts);
+
+// MARK: - One client's need: where its action goes, and its reasons in plain words
+
+const clientPath = (id, tab) => `/clients/${encodeURIComponent(id)}${tab ? `/${tab}` : ''}`;
+const ACTION_PATH = {
+  writeLetter: c => clientPath(c.id, 'letter'),
+  reply: c => `/messages/${encodeURIComponent(c.id)}`,
+  nudge: c => `/messages/${encodeURIComponent(c.id)}`,
+  readAnswers: c => clientPath(c.id, 'forms'),
+  readThoughts: c => clientPath(c.id),
+};
+/** The route that does a need's first action, or null when it is not one the desk can open. */
+const actionPath = i => { const a = i.primaryAction; return a && ACTION_PATH[a.kind] ? ACTION_PATH[a.kind](i.client) : a?.kind === 'feature' ? a.path : null; };
+/**
+ * What to do first about someone: {label, path}. Pain reported in a check-in is answered on the check-in itself,
+ * which marks it reviewed; a message about it would leave them down as urgent.
+ */
+export const firstStep = i => {
+  const top = i.reasons?.[0];
+  if (top?.kind === 'pain' && top.checkinId && i.primaryAction?.kind === 'reply') return { label: 'Answer the check-in', path: `/inbox?open=${encodeURIComponent(`flag:checkin:${top.checkinId}`)}` };
+  return { label: i.primaryAction?.label || 'Open', path: actionPath(i) };
+};
+/** Reasons as plain sentences: "Checked in Friday, lower back sore. No training in 7 days." */
+export const sentence = r => { const t = r.text.replace(/ · /g, ', ').trim(); return /[.?!]$/.test(t) ? t : `${t}.`; };
 
 // MARK: - The letters-only switch (Letters tile → Needs-you tile)
 
@@ -114,7 +138,7 @@ export function openBrief() {
           h('span', { class: `cmd-ai-chip ${out.provider === 'stub' ? 'stub' : 'on'}` }, icon('auto_awesome', 14), out.provider === 'stub' ? 'AI · stub' : `AI · ${out.model || 'on'}`),
           h('span', null, `Drafted ${new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/London', hour: '2-digit', minute: '2-digit' }).format(new Date(out.at))}`));
       } catch (err) {
-        fill(list, h('p', { class: 'error', role: 'alert' }, err.message));
+        fill(list, failed(err, run));
       } finally { again.disabled = false; }
     };
     again.addEventListener('click', run);

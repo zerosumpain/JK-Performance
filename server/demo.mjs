@@ -9,7 +9,7 @@ import { coachSettings, saveCoachSettings } from './settings.mjs';
 import { insertMediaRow, mediaFilePath, storeMedia, writeMediaFile } from './media.mjs';
 import { FEATURES, ensureFeatureSchemas } from './registry.mjs';
 import { rng } from './rng.mjs';
-import { afterCommit, newId, nowIso, tx } from './store.mjs';
+import { afterCommit, coachPref, newId, nowIso, setCoachPref, tx } from './store.mjs';
 import { buildPerson, programWorkouts, sampleProfile } from './testclients.mjs';
 import { addDays, londonClock, londonDay, londonToUtc, mondayOf } from './time.mjs';
 
@@ -185,6 +185,8 @@ export function demoPortrait(db, config, file = process.env.DEMO_COACH_PORTRAIT_
   try {
     const coach = db.prepare("SELECT * FROM users WHERE apple_sub='demo-coach'").get();
     if (!coach) return false;
+    // The daily rebuild clears what the coach saved, so the demo's web page would lose the picture overnight.
+    if (!coachPref(db, coach.id, 'site.page', null)) setCoachPref(db, coach.id, 'site.page', { portrait: true });
     const s = coachSettings(db, coach.id);
     if (s.avatarMediaId && db.prepare('SELECT 1 FROM media WHERE id=?').get(s.avatarMediaId)) return false;
     const bytes = readFileSync(file);

@@ -5,7 +5,9 @@ import { flaggedAnswers, sendForm } from './forms.mjs';
 import { fail, num, oneOf, str } from './http.mjs';
 import { cappedSentToday, outreachOf, outreachSettings, sendMessage } from './messages.mjs';
 import { notifyCoach } from './notifications.mjs';
+import { planOptions } from './plans.mjs';
 import { allActions, allFacts, hooks } from './registry.mjs';
+import { typesFor } from './sessiontypes.mjs';
 import { coachPref, newId, nowIso, setCoachPref, tx } from './store.mjs';
 import { render } from './templating.mjs';
 import { addDays, daysBetween, londonDay, londonToUtc, weekday } from './time.mjs';
@@ -50,8 +52,8 @@ export function attendedSessions(db, coachId, clientIds, fromIso, toIso, now = n
 
 // MARK: - Facts
 
-/** The fact catalogue: `[{id, label, type, options?, feature, aiDerived}]`. */
-export const factCatalogue = () => allFacts().map(({ compute: _c, ...f }) => f);
+/** The fact catalogue: `[{id, label, type, options?, feature, aiDerived}]`, the plans being this coach's. */
+export const factCatalogue = (db, coachId) => allFacts().map(({ compute: _c, ...f }) => (f.id === 'core.plan' ? { ...f, options: planOptions(db, coachId) } : f));
 
 /** Days until the next yearly anniversary of joining (0 on the day; 29 Feb falls back to 28 Feb). */
 function anniversaryIn(createdAt, today) {
@@ -495,13 +497,13 @@ function previewSegment(_req, ctx) {
 
 function listFacts(_req, ctx) {
   requireCoach(ctx);
-  return { facts: factCatalogue().map(f => ({ id: f.id, label: f.label, type: f.type, ...(f.options ? { options: f.options } : {}), feature: f.feature, ...(f.aiDerived ? { aiDerived: true } : {}) })) };
+  return { facts: factCatalogue(ctx.db, ctx.user.id).map(f => ({ id: f.id, label: f.label, type: f.type, ...(f.options ? { options: f.options } : {}), feature: f.feature, ...(f.aiDerived ? { aiDerived: true } : {}) })) };
 }
 
 function clientFactsRoute(_req, ctx) {
   requireCoach(ctx);
   const client = clientFor(ctx, ctx.params.id);
-  const all = factCatalogue().map(f => f.id);
+  const all = allFacts().map(f => f.id);
   return { facts: clientFacts(ctx.db, ctx.user.id, [client.id], { only: all }).get(client.id) };
 }
 
@@ -517,6 +519,7 @@ function getPref(_req, ctx) {
 function putPref(_req, ctx) {
   requireCoach(ctx);
   if (!PREF_KEY.test(ctx.params.key)) fail(400, 'key must be letters, digits, dots and dashes');
+  if (ctx.params.key.startsWith('site.')) fail(400, 'The public page is saved with PUT /api/coach/site');
   if (!('value' in ctx.body)) fail(400, 'value is required');
   if (JSON.stringify(ctx.body.value ?? null).length > 16 * 1024) fail(413, 'value is limited to 16 KB');
   const exists = ctx.db.prepare('SELECT 1 FROM coach_prefs WHERE coach_id=? AND key=?').get(ctx.user.id, ctx.params.key);
@@ -562,6 +565,7 @@ export function foundationLookups(db, coachId) {
     programs: db.prepare('SELECT id, name FROM programs WHERE coach_id=? ORDER BY name').all(coachId),
     tags: db.prepare('SELECT id, name, color FROM tags WHERE coach_id=? ORDER BY name').all(coachId),
     segments: db.prepare('SELECT id, name FROM segments WHERE coach_id=? ORDER BY name').all(coachId),
+    sessionTypes: typesFor(db, coachId, { gone: true }).map(t => ({ id: t.id, name: t.name, gone: !typesFor(db, coachId).some(x => x.id === t.id) })),
   };
 }
 
@@ -583,11 +587,11 @@ const BUILTIN = {
   },
   'program.assign': (db, _config, ctx) => {
     const program = db.prepare('SELECT * FROM programs WHERE id=? AND coach_id=?').get(ctx.params.programId, ctx.coachId);
-    if (!program) return 'Skipped: no program';
+    if (!program) return 'Skipped: that programme has been deleted';
     const today = londonDay(ctx.now);
     const start = ctx.params.start === 'today' ? today : nextMonday(today);
     const n = layProgram(db, program, ctx.client.id, start, ctx.coachId, { publish: true });
-    return `Laid ${n} workouts from ${start}`;
+    return `Put ${n} workouts on their calendar from ${start}`;
   },
   'tag.add': (db, _config, ctx) => {
     if (!db.prepare('SELECT 1 FROM tags WHERE id=? AND coach_id=?').get(ctx.params.tagId, ctx.coachId)) return 'Skipped: no tag';

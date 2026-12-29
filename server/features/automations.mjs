@@ -6,6 +6,7 @@ import { clock as clockField, fail, num, oneOf, str } from '../http.mjs';
 import { outreachOf, outreachSettings } from '../messages.mjs';
 import { inWindow, notifyCoach, windowEnd } from '../notifications.mjs';
 import { allActions, allEvents, allFacts, featureNames } from '../registry.mjs';
+import { typesFor } from '../sessiontypes.mjs';
 import { addColumn, newId, nowIso, tx } from '../store.mjs';
 import { render, variableCatalogue } from '../templating.mjs';
 import { addDays, londonClock, londonDay, londonToUtc, weekday } from '../time.mjs';
@@ -258,10 +259,10 @@ const rowParts = r => ({ ...r, trigger: parse(r.trigger, { type: 'manual' }), co
 /** Labels for ids other packages provide, so recipes and sentences read well before those packages are merged in. */
 const KNOWN_LABELS = {
   'client.stageChanged': 'A client changed lifecycle stage', 'booking.upcoming': 'A session is coming up', 'booking.noShow': 'A client missed a session',
-  'payment.recorded': 'A payment came in', 'package.low': 'A package is running low', 'campaign.enrolled': 'A client joined a campaign',
+  'payment.recorded': 'A payment came in', 'package.low': 'A pack is running low', 'campaign.enrolled': 'A client joined a campaign',
   'campaign.completed': 'A client finished a campaign', 'onboarding.stalled': 'Onboarding stalled', 'voice.flagged': 'A voice note was flagged',
-  'crm.birthdayInDays': 'Days to birthday', 'crm.daysSinceEnded': 'Days since coaching ended', 'billing.packageExpiresDays': 'Days until a package expires',
-  'billing.credits': 'Package sessions left', 'task.create': 'Add a task for me', 'offer.issue': 'Send a personal offer code', 'pulse.send': 'Send a pulse survey',
+  'crm.birthdayInDays': 'Days to birthday', 'crm.daysSinceEnded': 'Days since coaching ended', 'billing.packageExpiresDays': 'Days until a pack expires',
+  'billing.credits': 'Pack sessions left', 'task.create': 'Add a task for me', 'offer.issue': 'Send a personal offer code', 'pulse.send': 'Send a pulse survey',
 };
 const eventLabel = type => allEvents().find(e => e.type === type)?.label ?? KNOWN_LABELS[type] ?? type;
 const actionOf = id => allActions().find(a => a.id === id) ?? null;
@@ -270,12 +271,16 @@ const OP_WORD = { eq: 'is', ne: 'is not', gt: '>', gte: '≥', lt: '<', lte: '�
 const lower = s => (s ? s[0].toLowerCase() + s.slice(1) : s);
 const clip = (s, n = 60) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 
-export function whereWords(where = {}) {
+const HOW_WORD = { inperson: 'in person', video: 'by video', group: 'in a group' };
+/** `types` are the coach's session types ([{id, name}]), for a rule about one of them. */
+export function whereWords(where = {}, types = []) {
   return Object.entries(where).map(([k, v]) => {
     if (v === true) return k === 'byRole' ? '' : k;
     if (v === false) return `not ${k}`;
     if (k === 'byRole') return `by the ${v}`;
     if (k === 'hoursBefore') return `${v} hours before`;
+    if (k === 'typeId') return types.find(t => t.id === v)?.name ?? 'a session type you have deleted';
+    if (k === 'kind' && HOW_WORD[v]) return HOW_WORD[v];
     // Payload values are ids ("atRisk", "noShow"): read them as words (the desk's copy in f-auto-common.js does the same).
     const said = typeof v === 'string' ? v.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase() : Array.isArray(v) ? v.join(' or ') : v;
     return `${k} ${said}`;
@@ -295,7 +300,7 @@ function rulesWords(rules) {
 export function triggerWords(db, coachId, t) {
   if (t.type === 'event') {
     if (!t.event) return 'When something happens (choose the event)';
-    const w = whereWords(t.where);
+    const w = whereWords(t.where, typesFor(db, coachId, { gone: true }));
     return `When ${lower(eventLabel(t.event))}${w ? ` (${w})` : ''}`;
   }
   if (t.type === 'schedule') {
@@ -610,7 +615,7 @@ function simulate(db, a, client, { now, event = null }) {
   let willRun = true, reason = null;
   if (a.trigger.type === 'event' && event) {
     if (event.type && event.type !== a.trigger.event) { willRun = false; reason = `the trigger is ${a.trigger.event}, not ${event.type}`; }
-    else if (!Object.entries(a.trigger.where ?? {}).every(([k, v]) => event.payload?.[k] === v)) { willRun = false; reason = `the event does not match (${whereWords(a.trigger.where)})`; }
+    else if (!Object.entries(a.trigger.where ?? {}).every(([k, v]) => event.payload?.[k] === v)) { willRun = false; reason = `the event does not match (${whereWords(a.trigger.where, typesFor(db, a.coach_id, { gone: true }))})`; }
   }
   if (willRun) { const b = startBlocker(db, a, client, now); if (b) { willRun = false; reason = b; } }
   const ai = aiInputs(db, a).length > 0 || !!event?.payload?.aiDerived;
@@ -727,6 +732,7 @@ function catalogue(db, coachId) {
   const lookups = {
     forms: f.forms.map(x => ({ value: x.id, label: x.name })), programs: f.programs.map(x => ({ value: x.id, label: x.name })),
     tags: f.tags.map(x => ({ value: x.id, label: x.name, color: x.color })), segments: f.segments.map(x => ({ value: x.id, label: x.name })),
+    sessionTypes: f.sessionTypes.map(x => ({ value: x.id, label: x.name, ...(x.gone ? { gone: true } : {}) })),
   };
   // An action whose id param is plain text but which lists its choices (pulse.send's surveyId) is served as a select.
   const picks = new Map();
@@ -742,7 +748,7 @@ function catalogue(db, coachId) {
   return {
     events: allEvents().filter(e => !e.type.startsWith('automation.')).map(e => ({ type: e.type, label: e.label, payload: e.payload, feature: e.feature, ...(e.aiDerived ? { aiDerived: true } : {}) })),
     actions: actionCatalogue().map(a => ({ id: a.id, label: a.label, params: paramsOut(a), clientFacing: a.clientFacing !== false, feature: a.feature, ...(a.critical ? { critical: true } : {}), aiSafe: AI_SAFE_ACTIONS.includes(a.id) })),
-    facts: factCatalogue(), variables: variableCatalogue(), lookups, features: featureNames(),
+    facts: factCatalogue(db, coachId), variables: variableCatalogue(), lookups, features: featureNames(),
   };
 }
 
@@ -769,7 +775,7 @@ export const RECIPES = [
     automation: { trigger: ev('booking.upcoming', { hoursBefore: 24 }), steps: [msg('See you {nextSession}, {first}. Bring water and an appetite for work.')], settings: { reentry: 'always', quietHours: true } } },
   { id: 'payment-thanks', name: 'Payment thank-you', icon: 'payments', description: 'A short thank-you when a payment comes in.',
     automation: { trigger: ev('payment.recorded'), steps: [msg('Thanks {first}, payment received. Appreciate you.')], settings: { reentry: 'always' } } },
-  { id: 'package-low', name: 'Package running low', icon: 'hourglass_empty', description: 'Two sessions left on a package: a heads-up and a renewal offer.',
+  { id: 'package-low', name: 'Pack running low', icon: 'hourglass_empty', description: 'Two sessions left on a pack: a heads-up and a renewal offer.',
     automation: { trigger: ev('package.low'), steps: [msg('Heads up {first}: you have {packageLeft} left on your package. Want me to line up the next block?'), { type: 'action', action: 'offer.issue', params: {} }], settings: { reentry: { cooldownDays: 30 } } } },
   { id: 'nps-30', name: 'NPS at day 30', icon: 'sentiment_satisfied', description: 'A month in, ask how likely they are to recommend you.',
     automation: { trigger: enters('core.daysSinceJoined', 'gte', 30), steps: [wait(0, 0, '10:00'), { type: 'action', action: 'pulse.send', params: {} }], settings: { reentry: 'never' } } },
@@ -779,7 +785,7 @@ export const RECIPES = [
     automation: { trigger: ev('commitment.reviewed', { outcome: 'missed' }), steps: [wait(0, 1), msg('No stress about this week, {first}. What got in the way? Let\'s make next week\'s commitment smaller.')], settings: { reentry: { cooldownDays: 7 } } } },
   { id: 'onboarding-stalled', name: 'Onboarding stalled 5 days', icon: 'checklist', description: 'Onboarding has stalled: a nudge for the next step, and a heads-up for you.',
     automation: { trigger: ev('onboarding.stalled'), steps: [msg('Hi {first}, just one more step to finish setting up. Shout if anything is unclear.'), note('{first}\'s onboarding has stalled')], settings: { reentry: { cooldownDays: 7 } } } },
-  { id: 'renewal-offer', name: 'Package renewal offer', icon: 'redeem', description: 'A package nearly expired or nearly used up: a renewal message and a task.',
+  { id: 'renewal-offer', name: 'Pack renewal offer', icon: 'redeem', description: 'A pack nearly expired or nearly used up: a renewal message and a task.',
     automation: { trigger: { type: 'enters', rules: { match: 'any', rules: [{ fact: 'billing.packageExpiresDays', op: 'lte', value: 14 }, { fact: 'billing.credits', op: 'lte', value: 1 }] } },
       steps: [wait(0, 0, '09:00'), msg('Hi {first}, you have {packageLeft} left. Want me to set up the next block so there is no gap?'), task('Renewal chat with {first}')], settings: { reentry: { cooldownDays: 30 } } } },
   { id: 'campaign-next', name: 'Campaign finished, next offer', icon: 'celebration', description: 'Three days after a campaign ends, celebrate and offer the next block.',

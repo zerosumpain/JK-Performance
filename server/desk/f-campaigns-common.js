@@ -2,7 +2,7 @@
  * F13 Campaigns (WP4): shared pieces for the campaign screens: kinds, status
  * pills, date lines and the phase colours. No side effects.
  */
-import { addDays, daysBetween, fmtDay, fmtMoney, fmtShort, h, icon, todayLondon } from './core.js';
+import { addDays, daysBetween, fmtDay, fmtMoney, fmtShort, h, icon, pill, todayLondon } from './core.js';
 
 export const enc = encodeURIComponent;
 export const COLORS = ['chart-1', 'chart-2', 'chart-3', 'chart-4', 'chart-5', 'chart-6'];
@@ -14,15 +14,15 @@ export const KIND = {
 };
 export const kindBadge = (kind, size = 16) => h('span', { class: `cg-kind k-${kind}`, title: KIND[kind]?.[0] ?? kind, 'aria-hidden': 'true' }, icon(KIND[kind]?.[1] ?? 'star', size));
 
-const STATUS = { draft: ['Draft', 'edit_note'], live: ['Live', 'play_circle'], ended: ['Ended', 'sports_score'], archived: ['Archived', 'archive'] };
-/** A campaign's status: word and glyph, never colour alone. */
-export const statusPill = s => h('span', { class: `cg-status s-${s}` }, icon(STATUS[s]?.[1] ?? 'edit_note', 14), STATUS[s]?.[0] ?? s);
+const STATUS = { draft: ['Draft', 'attention'], live: ['Live', 'ok'], ended: ['Ended', 'data'], archived: ['Archived', 'quiet'] };
+/** A campaign's status: a word, never colour alone. */
+export const statusPill = s => pill(STATUS[s]?.[0] ?? s, STATUS[s]?.[1] ?? 'quiet');
 
 const ENROL = {
-  invited: ['Invited', 'mail'], waitlisted: ['Waitlisted', 'hourglass_empty'], declined: ['Declined', 'block'], active: ['Active', 'play_circle'],
-  paused: ['Paused', 'pause_circle'], completed: ['Completed', 'celebration'], dropped: ['Left', 'logout'],
+  invited: ['Invited', 'data'], waitlisted: ['Waitlisted', 'data'], declined: ['Declined', 'quiet'], active: ['Active', 'ok'],
+  paused: ['Paused', 'attention'], completed: ['Completed', 'ok'], dropped: ['Left', 'quiet'],
 };
-export const enrolPill = s => h('span', { class: `cg-epill e-${s}` }, icon(ENROL[s]?.[1] ?? 'flag', 13), ENROL[s]?.[0] ?? s);
+export const enrolPill = s => pill(ENROL[s]?.[0] ?? s, ENROL[s]?.[1] ?? 'quiet');
 
 export const money = p => fmtMoney(p ?? 0);
 export const weeksWord = days => (days % 7 === 0 ? `${days / 7} week${days === 7 ? '' : 's'}` : `${days} days`);
