@@ -14,6 +14,7 @@ import { storeMedia } from './media.mjs';
 import { resetSecond } from './second.mjs';
 import { coachSettings, saveCoachSettings } from './settings.mjs';
 import { openStore } from './store.mjs';
+import { allPlansFor, planName, plansFor } from './plans.mjs';
 import { addTestClients, addTestExtras, removeTestClients } from './testclients.mjs';
 
 const db = openStore(join(process.env.DATA_DIR ?? './data', 'jk.sqlite'));
@@ -37,6 +38,11 @@ if (cmd === 'users') {
 } else if (cmd === 'assign') {
   const client = byEmail(a), coach = byEmail(b);
   if (coach.role !== 'coach') { console.error(`${b} is not a coach`); process.exit(1); }
+  // Plans belong to one coach: moved onto a list without theirs, a client would be left with nothing.
+  if (client.plan !== 'none' && !allPlansFor(db, coach.id).some(p => p.id === client.plan)) {
+    console.error(`${client.name} is on ${planName(db, client.coach_id, client.plan)}, which ${coach.name} doesn't have, so they would be left on ${plansFor(db, coach.id).find(p => p.id === 'none').name}. Nothing was changed. In the studio, put them on a plan ${coach.name} has too (or on none), then run this again.`);
+    process.exit(1);
+  }
   db.prepare('UPDATE users SET coach_id=? WHERE id=?').run(coach.id, client.id);
   console.log(`${client.name} now belongs to ${coach.name}.`);
 } else if (cmd === 'reset-2fa') {

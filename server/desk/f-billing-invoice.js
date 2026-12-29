@@ -6,7 +6,10 @@
  * Record payment, Remind, Credit note, Void, Duplicate and Print. Printing
  * switches the page to the light theme for the paper, then back.
  */
-import { addDays, api, busy, button, confirmBox, errorLine, field, fill, firstName, fmtDay, fmtRelative, go, h, hashQuery, icon, link, route, setCrumbs, sheet, todayLondon, toast } from './core.js';
+import {
+  addDays, api, busy, button, confirmBox, failed, field, fill, firstName, fmtDay, fmtRelative, go, h, hashQuery,
+  icon, link, refresh, route, setCrumbs, sheet, toast, todayLondon,
+} from './core.js';
 import { dateField, menu, pageHead, skeleton, timeline } from './ui.js';
 import { clientChip, copyText, creditNoteSheet, enc, lineEditor, methodLabel, money, previewTotals, recordPaymentSheet, statusPill, totalsPanel } from './f-billing-common.js';
 
@@ -29,9 +32,9 @@ const EVENT_ICON = { created: 'edit_note', issued: 'receipt_long', sent: 'send',
 const EVENT_TONE = { paid: 'ok', payment: 'ok', reminder: 'attention', void: 'urgent' };
 
 route('/billing/invoices/:id', async (el, { id }, view) => {
-  el.append(skeleton('card', { rows: 8 }));
+  el.append(h('div', { class: 'bl-wait pad' }, skeleton('card', { rows: 8 })));
   let d;
-  try { d = await api('GET', `/api/billing/invoices/${enc(id)}`); } catch (err) { if (view.fresh()) fill(el, errorLine(err), link('/billing/invoices', { class: 'btn' }, 'Back to invoices')); return; }
+  try { d = await api('GET', `/api/billing/invoices/${enc(id)}`); } catch (err) { if (view.fresh()) fill(el, failed(err, refresh), link('/billing/invoices', { class: 'btn' }, 'Back to invoices')); return; }
   if (!view.fresh()) return;
   draw(el, d, view);
   if (hashQuery().get('chase') === '1' && d.invoice.status === 'issued') remindSheet(d.invoice, () => reload(el, id, view));
@@ -97,7 +100,7 @@ function draw(el, d, view) {
     const reason = await sheet(`Void ${i.number}?`, (body, close) => {
       const r = h('textarea', { rows: '2', maxlength: '300', placeholder: 'Raised in error' });
       body.append(h('p', { class: 'muted small m0' }, 'The number stays used and the invoice stays in the ledger, marked void.'), field('Reason', r));
-      return h('div', { class: 'row end' }, button('Cancel', () => close()), button('Void invoice', () => close(r.value.trim() || 'Voided'), { kind: 'danger-fill' }));
+      return h('div', { class: 'row end' }, button('Cancel', () => close.leave()), button('Void invoice', () => close(r.value.trim() || 'Voided'), { kind: 'danger-fill' }));
     });
     if (!reason) return;
     await api('POST', `/api/billing/invoices/${enc(i.id)}/void`, { reason });
@@ -110,18 +113,18 @@ function draw(el, d, view) {
   const lines = draft ? lineEditor({ lines: state.lines, onChange: ls => { state.lines = ls; markDirty(); } }) : lineEditor({ lines: state.lines, editable: false });
   const codeStatus = h('span', { class: 'small', role: 'status' }, i.discount ? h('span', { class: 'tone-ok row gap4' }, icon('sell', 14), `${i.discount.name}: ${money(i.discountPence)} off`) : null);
   const codeIn = h('input', { class: 'bl-code', value: state.code, placeholder: 'Code', maxlength: '40', 'aria-label': 'Discount code', oninput: e => { state.code = e.target.value.trim().toUpperCase(); state.discountChanged = true; markDirty(); fill(codeStatus, h('span', { class: 'muted' }, 'Applied when you save')); } });
-  const paper = h('article', { class: 'bl-paper', 'aria-label': `Invoice ${i.number ?? 'draft'}` },
+  const paper = h('article', { class: `bl-paper${draft ? ' draft' : ''}`, 'aria-label': `Invoice ${i.number ?? 'draft'}` },
     h('header', { class: 'bl-paper-head' },
       h('div', null,
         h('div', { class: 'bl-paper-biz' }, s.businessName || 'Your business name'),
-        h('div', { class: 'bl-paper-addr' }, s.address || 'Add your address in Billing › Settings'),
+        h('div', { class: 'bl-paper-addr' }, s.address || 'Add your address in Settings › Billing'),
         s.vatNumber ? h('div', { class: 'bl-paper-addr' }, `VAT ${s.vatNumber}`) : null),
       h('div', { class: 'bl-paper-id' },
-        h('div', { class: 'bl-paper-kicker' }, i.status === 'void' ? 'Invoice · void' : 'Invoice'),
+        h('div', { class: 'bl-paper-kicker' }, i.status === 'void' ? 'Invoice, void' : 'Invoice'),
         h('div', { class: 'bl-paper-num t-num' }, i.number ?? 'Draft'),
         h('dl', { class: 'bl-paper-dates' },
-          h('dt', null, 'Issued'), h('dd', null, i.issueOn ? fmtDay(i.issueOn) : '—'),
-          h('dt', null, 'Due'), h('dd', null, draft ? dateField({ value: state.dueOn, label: 'Due on', onChange: v => { state.dueOn = v; markDirty(); } }) : i.dueOn ? fmtDay(i.dueOn) : '—')))),
+          h('dt', null, 'Issued'), h('dd', null, i.issueOn ? fmtDay(i.issueOn) : '–'),
+          h('dt', null, 'Due'), h('dd', null, draft ? dateField({ value: state.dueOn, label: 'Due on', onChange: v => { state.dueOn = v; markDirty(); } }) : i.dueOn ? fmtDay(i.dueOn) : '–')))),
     h('div', { class: 'bl-paper-to' }, h('div', { class: 'bl-paper-kicker' }, 'Bill to'), h('div', { class: 'bl-paper-client' }, i.client.name)),
     lines,
     h('div', { class: 'bl-paper-foot' },
@@ -129,7 +132,7 @@ function draw(el, d, view) {
         draft ? h('div', { class: 'bl-paper-code no-print' }, h('div', { class: 'bl-paper-kicker' }, 'Discount'), h('div', { class: 'row' }, codeIn,
           state.code ? h('button', { type: 'button', class: 'btn small text', onclick: () => { codeIn.value = ''; state.code = ''; state.discountChanged = true; markDirty(); fill(codeStatus); } }, 'Remove') : null), codeStatus) : null,
         h('div', { class: 'bl-paper-pay' }, h('div', { class: 'bl-paper-kicker' }, 'How to pay'),
-          h('div', null, s.paymentDetails ? `Bank transfer to ${s.paymentDetails}` : 'Bank details go here (Billing › Settings).'),
+          h('div', null, s.paymentDetails ? `Bank transfer to ${s.paymentDetails}` : 'Add your bank details in Settings › Billing.'),
           d.payByCard ? h('div', { class: 'small' }, 'Or by card, from the link in the invoice message.') : null,
           i.number ? h('div', { class: 'small' }, `Reference: ${i.number}`) : null),
         draft ? field('Note', h('textarea', { rows: '2', maxlength: '1000', placeholder: 'A line for the client', oninput: e => { state.note = e.target.value; markDirty(); } }, state.note))
@@ -141,34 +144,39 @@ function draw(el, d, view) {
 
   // MARK: the side
   const side = h('aside', { class: 'bl-side' },
-    h('section', { class: 'bl-side-card bl-side-sum' },
-      h('div', { class: 'spread' }, statusPill(i.displayStatus, { detail: i.daysOverdue ? `${i.daysOverdue} days` : null }), clientChip(i.client)),
-      h('div', { class: 'bl-side-big t-num' }, money(draft ? previewTotals(state.lines, i.discountPence, s.vatRateBp).total : i.status === 'issued' ? i.outstandingPence : i.totalPence)),
-      h('div', { class: 'small muted' }, draft ? 'Draft total' : i.status === 'issued' ? (i.paidPence ? `left to pay of ${money(i.totalPence)}` : `due ${fmtDay(i.dueOn)}`) : i.status === 'paid' ? `paid ${i.paidAt ? fmtRelative(i.paidAt) : ''}` : 'void'),
-      i.source !== 'manual' ? h('div', { class: 'small faint' }, { recurring: 'Raised by a recurring schedule', package: 'Raised for a package', campaign: 'Raised by a campaign enrolment', policy: 'Raised by the cancellation policy: confirm or delete', stripe: 'Card subscription, paid through Stripe' }[i.source] ?? '') : null),
+    h('section', { class: 'slab bl-side-sum' },
+      statusPill(i.displayStatus, { detail: i.daysOverdue ? `${i.daysOverdue} day${i.daysOverdue === 1 ? '' : 's'}` : null }),
+      h('div', { class: `num bl-side-big${i.displayStatus === 'overdue' ? ' tone-urgent' : ''}` }, money(draft ? previewTotals(state.lines, i.discountPence, s.vatRateBp).total : i.status === 'issued' ? i.outstandingPence : i.totalPence)),
+      h('p', { class: 'muted m0' }, draft ? 'Draft total' : i.status === 'issued' ? (i.paidPence ? `Left to pay of ${money(i.totalPence)}` : `Due ${fmtDay(i.dueOn)}`) : i.status === 'paid' ? `Paid ${i.paidAt ? fmtRelative(i.paidAt) : ''}` : 'Void'),
+      i.source !== 'manual' ? h('p', { class: 'muted' }, { recurring: 'Raised by a repeat invoice', package: 'Raised for a pack', campaign: 'Raised by a campaign enrolment', policy: 'Raised by the cancellation policy: confirm or delete', stripe: 'Card subscription, paid through Stripe' }[i.source] ?? '') : null,
+      clientChip(i.client, { size: 44 })),
     i.status === 'issued' ? remindersCard(i, again) : null,
-    d.payments.length ? h('section', { class: 'bl-side-card' }, h('h3', null, 'Payments'), h('ul', { class: 'bl-mini' }, d.payments.map(p => h('li', null,
-      h('div', { class: 'grow' }, h('div', null, fmtDay(p.receivedOn)), h('div', { class: 'small muted' }, `${methodLabel(p.method)}${p.reference ? ` · ${p.reference}` : ''}`)),
-      h('b', { class: `t-num ${p.voidedAt ? 'faint' : 'tone-ok'}` }, p.voidedAt ? h('s', null, money(p.amountPence)) : money(p.amountPence)))))) : null,
-    h('section', { class: 'bl-side-card' }, h('h3', null, 'History'), timeline(d.events.slice().reverse().map(e => ({ at: e.at, title: e.title, detail: e.detail, icon: EVENT_ICON[e.kind] ?? 'flag', tone: EVENT_TONE[e.kind] }))))); 
+    d.payments.length ? h('section', { class: 'slab' }, h('h3', null, 'Payments'), h('ul', { class: 'bl-mini' }, d.payments.map(p => h('li', null,
+      h('div', { class: 'grow' }, h('div', { class: 'strong' }, fmtDay(p.receivedOn)), h('div', { class: 'muted bl-ref' }, `${methodLabel(p.method)}${p.reference ? `, ${p.reference}` : ''}`)),
+      h('b', { class: `ui-amt${p.voidedAt ? ' zero' : ''}` }, p.voidedAt ? h('s', null, money(p.amountPence)) : money(p.amountPence)))))) : null,
+    h('section', { class: 'slab' }, h('h3', null, 'History'), timeline(d.events.slice().reverse().map(e => ({ at: e.at, title: e.title, detail: e.kind === 'reminder' && e.detail ? said(e.detail) : e.detail, icon: EVENT_ICON[e.kind] ?? 'flag', tone: EVENT_TONE[e.kind] })))));
 
   fill(el,
-    pageHead({ eyebrow: draft ? 'Draft invoice' : 'Invoice', title: i.number ?? 'New invoice', accent: draft ? null : null, sub: `${i.client.name} · ${draft ? 'not issued yet' : `issued ${fmtDay(i.issueOn)}`}`, actions: [...primary, moreBtn] }),
+    pageHead({ eyebrow: draft ? 'Draft invoice' : 'Invoice', title: i.number ?? 'New invoice', sub: draft ? `For ${i.client.name}. Not sent yet, so it can still be changed.` : `For ${i.client.name}, sent ${fmtDay(i.issueOn)}.`, actions: [...primary, moreBtn] }),
     h('div', { class: 'bl-inv' }, paper, side));
 }
 
+/** What came of a reminder, in our words: the log keeps the engine's ("coach notified + task", "firm sent"). */
+const said = outcome => (/^coach/.test(outcome) ? `You were told${/task/.test(outcome) ? ', and it went on your tasks' : ''}` : / sent$/.test(outcome) ? 'Sent' : / held until /.test(outcome) ? 'Waiting until messages can go out' : /^skipped/.test(outcome) ? 'Not sent' : outcome);
+
 function remindersCard(i, again) {
-  const box = h('section', { class: 'bl-side-card' }, h('h3', null, 'Reminders'), skeleton('lines', { rows: 2 }));
-  api('GET', `/api/billing/invoices/${enc(i.id)}/reminders`).then(r => {
+  const box = h('section', { class: 'slab' }, h('h3', null, 'Reminders'), skeleton('lines', { rows: 2 }));
+  const load = () => api('GET', `/api/billing/invoices/${enc(i.id)}/reminders`).then(r => {
     const toggle = h('button', { type: 'button', class: 'btn small', onclick: async () => { await api('POST', `/api/billing/invoices/${enc(i.id)}/reminders`, { paused: !r.paused }); toast(r.paused ? 'Reminders back on' : 'Reminders paused'); again(); } },
       icon(r.paused ? 'play_arrow' : 'pause', 16), r.paused ? 'Resume reminders' : 'Pause reminders');
     const word = { gentle: 'Gentle reminder', firm: 'Firm reminder', coach: 'Your personal word' };
     fill(box, h('h3', null, 'Reminders'),
-      r.paused ? h('p', { class: 'small tone-attention row gap4' }, icon('pause_circle', 16), 'Paused for this invoice.')
-        : r.next ? h('p', { class: 'small row gap4' }, icon('schedule', 16), `${word[r.next.template] ?? 'Next step'} on ${fmtDay(r.next.on)}`) : h('p', { class: 'small muted' }, 'Every step has happened.'),
-      r.log.length ? h('ol', { class: 'bl-steps' }, r.log.filter(l => l.kind !== 'paused').map(l => h('li', null, h('span', { class: 'bl-step-k' }, l.kind === 'manual' ? 'You' : word[l.kind] ?? l.kind), h('span', { class: 'small muted grow' }, l.outcome), h('span', { class: 'small faint' }, fmtDay(l.at.slice(0, 10)))))) : null,
+      r.paused ? h('p', { class: 'tone-attention strong' }, 'Paused for this invoice.')
+        : r.next ? h('p', null, `${word[r.next.template] ?? 'Next step'} goes on ${fmtDay(r.next.on)}.`) : h('p', { class: 'muted' }, 'Every step has happened.'),
+      r.log.length ? h('ol', { class: 'bl-steps' }, r.log.filter(l => l.kind !== 'paused').map(l => h('li', null, h('span', { class: 'bl-step-k' }, l.kind === 'manual' ? 'You' : word[l.kind] ?? l.kind), h('time', { class: 'muted', datetime: l.at }, fmtDay(l.at.slice(0, 10))), h('span', { class: 'muted bl-step-out' }, said(l.outcome))))) : null,
       h('div', { class: 'row' }, toggle));
-  }).catch(err => fill(box, errorLine(err)));
+  }).catch(err => fill(box, failed(err, load)));
+  load();
   return box;
 }
 
@@ -181,6 +189,6 @@ function remindSheet(i, done) {
     const area = h('textarea', { rows: '5', maxlength: '4000', 'aria-label': 'Reminder' }, text);
     body.append(h('p', { class: 'small muted m0' }, `Goes into ${first}’s thread now, from you.`), area, status);
     const send = button('Send reminder', () => busy(send, status, async () => { await api('POST', `/api/billing/invoices/${enc(i.id)}/remind`, { text: area.value.trim() }); toast('Reminder sent'); close(true); done?.(); }), { kind: 'primary' });
-    return h('div', { class: 'row end' }, button('Cancel', () => close()), send);
+    return h('div', { class: 'row end' }, button('Cancel', () => close.leave()), send);
   });
 }

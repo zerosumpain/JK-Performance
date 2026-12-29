@@ -10,6 +10,7 @@ import { donut } from './charts.js';
 import { blockEditor } from './f-guidebook.js';
 import { COLORS, KIND, dayDate, kindBadge, money, plural, todayIndex, weeksWord } from './f-campaigns-common.js';
 import { menu, moneyInput, popover, segmentedNav, slideOver } from './ui.js';
+import { sessionTypes } from './f-types.js';
 
 let seq = 0;
 const tempKey = () => `k${Date.now().toString(36)}${++seq}`;
@@ -228,15 +229,17 @@ function editActivity(ctx, a) {
     }, icon(glyph, 18), label)));
     const drawLink = () => {
       if (draft.kind === 'workout') {
-        const sel = h('select', { onchange: e => { draft.linkRef = e.target.value || null; } }, h('option', { value: '' }, 'No program'));
+        const sel = h('select', { onchange: e => { draft.linkRef = e.target.value || null; } }, h('option', { value: '' }, 'No programme'));
         ctx.programs().then(ps => { for (const p of ps) sel.append(h('option', { value: p.id, selected: p.id === draft.linkRef }, p.name)); });
-        fill(linkBox, field('Program', sel, 'Offered to lay on the client\'s calendar when they join (as drafts you check).'));
+        fill(linkBox, field('Programme', sel, 'Offered to lay on the client\'s calendar when they join (as drafts you check).'));
       } else if (draft.kind === 'purchase') {
         const sel = h('select', { onchange: e => { draft.linkRef = e.target.value || null; } }, h('option', { value: '' }, 'Not a kit item'),
           doc.kit.map(k => h('option', { value: k.id ?? k.key, selected: (k.id ?? k.key) === draft.linkRef }, `${k.name} · ${money(k.estPence)}`)));
         fill(linkBox, field('Buys this kit item', sel, 'A purchase of a kit item counts once in the expected spend.'));
       } else if (draft.kind === 'session') {
-        fill(linkBox, field('Where', h('select', { onchange: e => { draft.linkRef = e.target.value || null; } }, [['', 'Any'], ['inperson', 'In person'], ['video', 'Video call']].map(([v, l]) => h('option', { value: v, selected: (draft.linkRef ?? '') === v }, l)))));
+        const sel = h('select', { onchange: e => { draft.linkRef = e.target.value || null; } }, h('option', { value: '' }, 'Any'));
+        sessionTypes().then(ts => { for (const t of ts) if (t.active || t.id === draft.linkRef) sel.append(h('option', { value: t.id, selected: t.id === draft.linkRef }, t.name)); }).catch(() => {});
+        fill(linkBox, field('Which session', sel));
       } else fill(linkBox);
     };
     const mode = () => (draft.guideId ? 'linked' : draft.blocks ? 'inline' : 'none');
@@ -277,7 +280,7 @@ function editActivity(ctx, a) {
     return h('div', { class: 'cg-slide-foot' },
       isNew ? null : h('button', { type: 'button', class: 'btn text danger', onclick: () => { doc.activities = doc.activities.filter(x => x !== a); ctx.markDirty(); close(); ctx.redraw(); } }, icon('delete', 16), 'Delete'),
       h('span', { class: 'grow' }), status,
-      h('button', { type: 'button', class: 'btn', onclick: () => close() }, 'Cancel'),
+      h('button', { type: 'button', class: 'btn', onclick: () => close.leave() }, 'Cancel'),
       h('button', { type: 'button', class: 'btn primary', onclick: () => {
         if (!draft.title.trim()) { status.textContent = 'Give it a title.'; title.focus(); return; }
         if (draft.guideId === '') draft.guideId = null;
@@ -286,7 +289,7 @@ function editActivity(ctx, a) {
         doc.activities.sort((x, y) => x.day - y.day);
         ctx.markDirty(); close(); ctx.redraw();
       } }, isNew ? 'Add activity' : 'Done'));
-  }, { wide: true });
+  }, { wide: true, guard: true });
 }
 
 export function renderDesign(box, ctx) {

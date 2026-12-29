@@ -28,12 +28,20 @@ export function setToken(value) {
 }
 
 export class ApiError extends Error {
-  constructor(status, message) { super(message); this.status = status; }
+  /** `code` names a refusal a screen can do something about ("not_covered"). */
+  constructor(status, message, code = null) { super(message); this.status = status; this.code = code; }
 }
 
 /** Called when the server says the session has gone (main.js shows sign-in). */
 let onSignedOut = () => {};
 export const setSignedOutHandler = fn => { onSignedOut = fn; };
+
+/** A failure in plain words. What the server says about the request itself (a wrong price, a time that is taken) is kept as it is. */
+const plainFault = (method, status, said) => {
+  if (said && said !== 'Internal error') return said;
+  const what = method === 'GET' ? 'That did not load.' : 'That did not go through.';
+  return status === 0 ? `${what} Check your signal and try again.` : `${what} Try again in a moment.`;
+};
 
 export async function api(method, path, body) {
   const headers = {};
@@ -43,7 +51,7 @@ export async function api(method, path, body) {
   try {
     res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   } catch {
-    throw new ApiError(0, 'Could not reach the server. Check your connection.');
+    throw new ApiError(0, plainFault(method, 0));
   }
   let data = null;
   try { data = await res.json(); } catch { data = null; }
@@ -52,14 +60,14 @@ export async function api(method, path, body) {
     onSignedOut('Your session ended. Sign in again.');
     throw new ApiError(401, 'Signed out');
   }
-  if (!res.ok) throw new ApiError(res.status, (data && data.error) || `Request failed (${res.status})`);
+  if (!res.ok) throw new ApiError(res.status, plainFault(method, res.status, data?.error), data?.code);
   return data;
 }
 
 /** A binary GET (photos, exports) as a Blob, with the session header. */
 export async function apiBlob(path) {
   const res = await fetch(path, { headers: token ? { authorization: `Bearer ${token}` } : {} });
-  if (!res.ok) throw new ApiError(res.status, `Request failed (${res.status})`);
+  if (!res.ok) throw new ApiError(res.status, plainFault('GET', res.status));
   return res.blob();
 }
 
@@ -69,11 +77,11 @@ export async function apiUpload(path, file, type) {
   try {
     res = await fetch(path, { method: 'POST', headers: { 'content-type': type, ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: file });
   } catch {
-    throw new ApiError(0, 'Could not reach the server. Check your connection.');
+    throw new ApiError(0, plainFault('POST', 0));
   }
   let data = null;
   try { data = await res.json(); } catch { data = null; }
-  if (!res.ok) throw new ApiError(res.status, (data && data.error) || `Upload failed (${res.status})`);
+  if (!res.ok) throw new ApiError(res.status, plainFault('POST', res.status, data?.error));
   return data;
 }
 
@@ -121,10 +129,24 @@ export function fill(el, ...children) {
   return el;
 }
 
-export const errorLine = e => h('p', { class: 'error', role: 'alert' }, e instanceof Error ? e.message : String(e));
+/** el.append() that skips null, as h() does; the browser's own writes the word "null" on the page. */
+export const addTo = (el, ...children) => { el.append(...h('div', null, ...children).childNodes); };
+
+/** Our own words about what went wrong; a fault in the page itself is for the console, not the trainer. */
+const wordsOf = e => {
+  if (!(e instanceof Error)) return String(e);
+  if (e instanceof ApiError || e.constructor === Error) return e.message;
+  console.error(e);
+  return 'Something went wrong on this page. Try again.';
+};
+export const errorLine = e => h('p', { class: 'error', role: 'alert' }, wordsOf(e));
+/** A grey bar the width of what is coming. Never fill a gap with a guess: "None booked" is a fact, and has to be true. */
+export const bone = width => h('span', { class: 'ui-sk bone', style: { width } });
+/** What stands where content should be when it could not be loaded: one plain sentence, and the button that tries again. */
+export const failed = (err, again, label = 'Try again') => h('div', { class: 'failed' }, errorLine(err), again ? button(label, () => again()) : null);
 export const loading = () => h('p', { class: 'muted' }, 'Loading…');
 
-// MARK: - Icons (Material Symbols Rounded, weight 300; symbols.js)
+// MARK: - Icons (Material Symbols Rounded; symbols.js)
 
 /**
  * The IconKey catalogue (docs/design/atelier-spec.md, "Iconography"), plus the
@@ -187,25 +209,13 @@ export function icon(name, size = 20, { filled = false, label = null } = {}) {
   return svg;
 }
 
-/** The JK monogram (docs/design/brand/jk-monogram.svg), in the accent. */
+/* The JK. mark as outlines (the same drawing as the public page and the app icon), so it never waits for a font. */
+export const MARK_J = 'M272.9 738.5Q155.8 738.5 90.6 677.3Q25.4 616 25.4 501.7V448.5H189V503.2Q189 546.1 210.7 569.1Q232.4 592 270.5 592Q308.6 592 330.1 569.1Q351.6 546.1 351.6 503.2V0H527.3V506.1Q527.3 617.9 460.4 678.2Q393.6 738.5 272.9 738.5Z';
+export const MARK_K = 'M580.1 727.3V0H755.9V324.5Q780.8 293.2 806.2 261.7Q831.6 230.2 857 199L1019.6 0H1226.1L962.9 313.2L1236.4 727.3H1035.2L848.2 431.9L755.9 542.2V727.3Z';
+/** The JK. mark, `size` wide. Its chrome is the #chrome gradient in the page (server/desk.mjs), its colour app.css .mark. */
 export function monogram(size = 32, { label = 'JK' } = {}) {
-  // The silver "JK." mark (docs/design/brand/jk-mark-silver-1024.png): heavy sans
-  // letters in currentColor and a chrome dot (.mono-dot, coloured by app.css).
-  const svg = document.createElementNS(SVG, 'svg');
-  svg.setAttribute('viewBox', '0 0 100 100');
-  svg.setAttribute('width', size); svg.setAttribute('height', size);
-  svg.setAttribute('fill', 'currentColor');
-  svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', label);
-  svg.classList.add('monogram');
-  const text = document.createElementNS(SVG, 'text');
-  for (const [k, v] of Object.entries({ x: '43', y: '72', 'text-anchor': 'middle', 'font-size': '66', 'font-weight': '800', 'letter-spacing': '-2',
-    'font-family': '"Inter Display","Inter",-apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif' })) text.setAttribute(k, v);
-  text.textContent = 'JK';
-  const dot = document.createElementNS(SVG, 'circle');
-  dot.setAttribute('cx', '89'); dot.setAttribute('cy', '65'); dot.setAttribute('r', '7.5');
-  dot.classList.add('mono-dot');
-  svg.append(text, dot);
-  return svg;
+  return svgEl('svg', { viewBox: '25.4 0 1393.2 738.5', width: size, height: Math.round(size * 0.53), class: 'mark', role: 'img', 'aria-label': label },
+    svgEl('path', { d: MARK_J }), svgEl('path', { d: MARK_K }), svgEl('circle', { class: 'stop', cx: 1326.7, cy: 644.6, r: 92 }));
 }
 
 export const svgEl = (tag, attrs, ...kids) => {
@@ -277,9 +287,9 @@ export function fmtCountdown(iso) {
   const hrs = Math.floor(mins / 60), rest = mins % 60;
   return rest ? `in ${hrs} h ${rest} min` : `in ${hrs} h`;
 }
-export const fmtMinutes = m => (m === null || m === undefined ? '—' : `${Math.floor(m / 60)}:${String(Math.round(m % 60)).padStart(2, '0')}`);
-export const fmtNum = v => (v === null || v === undefined ? '—' : Number(v).toLocaleString('en-GB'));
-export const fmtMoney = pence => (pence === null || pence === undefined ? '—' : `£${(pence / 100).toLocaleString('en-GB', { minimumFractionDigits: pence % 100 ? 2 : 0, maximumFractionDigits: 2 })}`);
+export const fmtMinutes = m => (m === null || m === undefined ? '–' : `${Math.floor(m / 60)}:${String(Math.round(m % 60)).padStart(2, '0')}`);
+export const fmtNum = v => (v === null || v === undefined ? '–' : Number(v).toLocaleString('en-GB'));
+export const fmtMoney = pence => (pence === null || pence === undefined ? '–' : `£${(pence / 100).toLocaleString('en-GB', { minimumFractionDigits: pence % 100 ? 2 : 0, maximumFractionDigits: 2 })}`);
 export const firstName = name => String(name || '').split(' ')[0];
 export const initials = name => String(name || '').split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join('');
 
@@ -297,15 +307,20 @@ export function clearDraft(key) {
 
 // MARK: - Components (the iPhone app's Theme.swift, for the web)
 
-/** A page's small line above its title. The simple desk has no menu groups, so it doesn't name them. */
-const GROUP_WORDS = ['Command', 'Clients', 'Engage', 'Schedule', 'Business', 'Build', 'Templates & automation'];
-export const eyebrowWord = word => (isSimple() && GROUP_WORDS.includes(word) ? null : word);
-/** A screen's title block: eyebrow over a large title, with buttons on the right. */
-export const screenHeader = (over, title, ...actions) => h('header', { class: 'screen-head' },
-  h('div', null, eyebrowWord(over) ? h('div', { class: 'eyebrow m0' }, over) : null, h('h1', null, title)),
-  actions.length ? h('div', { class: 'row' }, actions) : null);
+/** The menu already says which group a page is in, so a page's line above its title is only for words that add something (a week, a name). */
+const GROUP_WORDS = ['Command', 'Clients', 'Engage', 'Schedule', 'Business', 'Build', 'Templates & automation', 'Settings'];
+export const eyebrowWord = word => (GROUP_WORDS.includes(word) ? null : word);
+/** A page's title in poster lettering, sized so it stays on one line (app.css reads --len). */
+export const titleEl = (title, accent = null) => {
+  const text = [title, accent].map(x => (x instanceof Node ? x.textContent : x)).filter(Boolean).join(' ');
+  return h('h1', { class: 'ui-display', style: { '--len': Math.max(6, Math.min(34, text.length)) } }, title, accent ? [' ', h('em', null, accent)] : null);
+};
+/** A screen's title block: the title, with buttons on the right. */
+export const screenHeader = (over, title, ...actions) => h('header', { class: 'ui-head screen-head' },
+  h('div', { class: 'ui-head-text' }, eyebrowWord(over) ? h('div', { class: 'ui-over' }, over) : null, titleEl(title)),
+  actions.length ? h('div', { class: 'ui-head-actions' }, actions) : null);
 
-/** Small caps section label, with optional text on the right. */
+/** A section's heading, with optional text on the right. */
 export const eyebrow = (text, trailing) => h('div', { class: 'eyebrow spread' }, h('span', null, text), trailing ? h('span', { class: 'eyebrow-trailing' }, trailing) : null);
 
 export const card = (attrs, ...children) => h('div', { ...(attrs || {}), class: 'card' + (attrs?.class ? ` ${attrs.class}` : '') }, ...children);
@@ -315,9 +330,9 @@ export const chip = (text, { on = false, tint = null } = {}) => h('span', { clas
 
 export const dot = (color, size = 8) => h('span', { class: 'dot', style: { background: color, width: `${size}px`, height: `${size}px` } });
 
-/** Initials in a circle on raised (40% of the diameter); `photo` is an /api/media URL; `coach` adds the accent ring. */
+/** Initials cast in a round plate; `photo` is an /api/media URL. */
 export const avatar = (nameOrInitials, size = 32, { photo = null, coach = false } = {}) => h('span', {
-  class: 'avatar' + (coach ? ' coach' : ''), style: { width: `${size}px`, height: `${size}px`, fontSize: `${Math.round(size * 0.4)}px` },
+  class: 'avatar' + (coach ? ' coach' : ''), style: { width: `${size}px`, height: `${size}px`, fontSize: `${Math.max(12, Math.round(size * 0.35))}px` },
 }, photo ? mediaImage(photo, '') : (nameOrInitials && nameOrInitials.length <= 3 && nameOrInitials === nameOrInitials.toUpperCase() ? nameOrInitials : initials(nameOrInitials)));
 
 /** An anchor to a route (keeps middle-click / new tab working). */
@@ -346,24 +361,27 @@ export function summaryCard({ icon: name, title, count = null, value = null, det
   return h('button', { ...attrs, onclick }, body);
 }
 
-/**
- * An empty state: the brand rule and one serif italic line, with an optional
- * sans line under it. (The icon argument is kept for old callers; glyphs are
- * not boxed or repeated on empty states.)
- */
-export const emptyCard = (_name, title, detail) => card({ class: 'empty' },
-  h('span', { class: 'brand-rule', 'aria-hidden': 'true' }),
-  h('div', { class: 't-quote-s' }, title),
-  detail ? h('div', { class: 'small muted' }, detail) : null);
+/** A bar with nothing on it: every empty page and list is drawn with this. */
+export const bareBar = () => h('div', { class: 'bar', 'aria-hidden': 'true' }, h('i', { class: 'col' }));
 
-/** The page-level empty state: rule, then quote italic 19 ("All caught up"). */
-export const emptyState = (line, detail) => h('div', { class: 'empty-state' },
-  h('span', { class: 'brand-rule', 'aria-hidden': 'true' }),
-  h('div', { class: 't-quote' }, line),
-  detail ? h('div', { class: 'small muted' }, detail) : null);
+/** An empty state inside a page: the bare bar and one plain line, with an optional second. (The icon argument is kept for old callers.) */
+export const emptyCard = (_name, title, detail) => card({ class: 'empty' }, h('div', { class: 'empty-state small' }, bareBar(),
+  h('div', { class: 'empty-title' }, title),
+  detail ? h('div', { class: 'empty-line' }, detail) : null));
+
+/** The page-level empty state ("All caught up"). */
+export const emptyState = (line, detail) => h('div', { class: 'empty-state' }, bareBar(),
+  h('div', { class: 'empty-title' }, line),
+  detail ? h('div', { class: 'empty-line' }, detail) : null);
+
+/** A plan drawn as plates on a bar (free is the bare bar), always beside its name. The more it holds, the more plates (the server counts them). */
+export function planPlates(id, name = planName(id)) {
+  const n = state.plans?.plans.find(p => p.id === id)?.plates ?? 0;
+  return h('span', { class: 'wt' }, h('s', { 'aria-hidden': 'true' }, Array.from({ length: n }, () => h('i'))), name);
+}
 
 /** StatusPill: a word plus a dot. tone: urgent | attention | ok | data. */
-export const pill = (word, tone = 'data') => h('span', { class: 'pill' }, h('span', { class: `dot bg-${tone}`, 'aria-hidden': 'true' }), word);
+export const pill = (word, tone = 'data') => h('span', { class: `pill p-${tone}` }, h('span', { class: `dot bg-${tone}`, 'aria-hidden': 'true' }), word);
 
 /**
  * WeekDots: seven days, each done (accent), notDone (ring), rest (a short
@@ -422,6 +440,17 @@ export function mediaImage(url, alt, attrs = {}) {
   return img;
 }
 
+const LONGEST = 1800; // px: plenty for a full-width photo, and quick to load
+/** A photo made ready for the web: turned the right way up, no larger than it needs to be, and without where it was taken. */
+export async function webPhoto(file) {
+  const picture = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => { throw new Error('That photo can’t be opened. Try a JPEG or PNG.'); });
+  const scale = Math.min(1, LONGEST / Math.max(picture.width, picture.height));
+  const canvas = h('canvas', { width: Math.round(picture.width * scale), height: Math.round(picture.height * scale) });
+  canvas.getContext('2d').drawImage(picture, 0, 0, canvas.width, canvas.height);
+  picture.close();
+  return new Promise((ok, no) => canvas.toBlob(b => (b ? ok(b) : no(new Error('That photo can’t be used. Try another.'))), 'image/jpeg', 0.84));
+}
+
 /** Segmented control: [[value, label], …]. Calls onchange(value). */
 export function segmented(options, value, onchange) {
   return h('div', { class: 'segmented', role: 'tablist' }, options.map(([v, label]) => h('button', {
@@ -448,27 +477,91 @@ export const field = (label, control, hint) => {
 export const button = (text, onclick, { kind = '', small = false, disabled = false, title } = {}) =>
   h('button', { class: `btn${kind ? ` ${kind}` : ''}${small ? ' small' : ''}`, onclick, disabled, title, type: 'button' }, text);
 
-/** Run an async action from a button: disables it, shows errors in `status`. */
+/**
+ * Say what went wrong where it can be seen: in a sheet or a slide-over that is the bar beside Save, however far down the
+ * form has been read. `el` is the field at fault: it is marked, brought into view and given the cursor until it is changed.
+ */
+export function fault(status, err, el = err?.field ?? null) {
+  const bar = status.closest('dialog.sheet,.ui-slide')?.querySelector(':scope>.sheet-foot,:scope>.ui-slide-foot:not([hidden])');
+  if (bar && !bar.contains(status)) { status.classList.add('foot-say'); bar.prepend(status); }
+  const line = errorLine(err);
+  fill(status, line);
+  const at = el?.matches?.('input,select,textarea') ? el : el?.querySelector?.('input,select,textarea');
+  if (!at) return;
+  line.id = `err${++fieldSeq}`;
+  const before = at.getAttribute('aria-describedby');
+  at.setAttribute('aria-invalid', 'true');
+  at.setAttribute('aria-describedby', [before, line.id].filter(Boolean).join(' '));
+  const right = () => {
+    at.removeAttribute('aria-invalid');
+    if (before) at.setAttribute('aria-describedby', before); else at.removeAttribute('aria-describedby');
+    if (line.isConnected) fill(status);
+    for (const type of ['input', 'change']) at.removeEventListener(type, right);
+  };
+  for (const type of ['input', 'change']) at.addEventListener(type, right);
+  at.focus({ preventScroll: true });
+  at.scrollIntoView({ block: 'center' });
+}
+/** An error that knows its field: `throw wrong('Give it a title.', titleInput)` inside busy(). */
+export const wrong = (message, field) => Object.assign(new Error(message), { field });
+
+/** Run an async action from a button: the button shows it is working and can't be pressed twice; errors go in `status`, by fault(). */
 export async function busy(btn, status, fn) {
-  if (btn) btn.disabled = true;
+  if (btn) { btn.disabled = true; btn.setAttribute('aria-busy', 'true'); }
   if (status) fill(status);
   try {
     return await fn();
   } catch (err) {
-    if (status) fill(status, errorLine(err));
+    if (status) fault(status, err);
     else toast(err.message || String(err), { error: true });
     return undefined;
   } finally {
-    if (btn) btn.disabled = false;
+    if (btn) { btn.disabled = false; btn.removeAttribute('aria-busy'); }
   }
 }
 
 // MARK: - Sheets, confirmations, toasts
 
 /**
+ * Has anything in `box` been typed, ticked or chosen since it was drawn? A field put back as it was no longer counts;
+ * one that was changed and then redrawn away does. Search boxes only look, so they never count.
+ */
+export function watchFields(box) {
+  const was = new WeakMap(), changed = new Set();
+  const now = el => (['checkbox', 'radio'].includes(el.type) ? el.checked : el.type === 'file' ? el.files.length : el.value);
+  const fieldOf = e => (e.target.matches?.('input:not([type=search]),select,textarea') ? e.target : null);
+  const remember = e => { const el = fieldOf(e); if (el && !was.has(el)) was.set(el, now(el)); };
+  for (const type of ['focusin', 'pointerdown', 'beforeinput']) box.addEventListener(type, remember, true);
+  for (const type of ['input', 'change']) box.addEventListener(type, e => {
+    const el = fieldOf(e);
+    if (!el) return;
+    // Pressed through its label: a tick was the other way round a moment ago.
+    if (!was.has(el)) was.set(el, typeof now(el) === 'boolean' ? !now(el) : type === 'input' ? '' : now(el));
+    changed.add(el);
+  }, true);
+  return () => [...changed].some(el => !el.isConnected || now(el) !== was.get(el));
+}
+/** Close, but ask first if there is something to lose. Asks once, however often it is pressed. */
+export const leaver = (changed, close) => {
+  let asking = false;
+  return async () => {
+    if (asking) return;
+    if (changed()) {
+      asking = true;
+      const yes = await confirmBox('Discard your changes?', { ok: 'Discard', cancel: 'Keep editing', danger: true });
+      asking = false;
+      if (!yes) return;
+    }
+    close();
+  };
+};
+
+/**
  * A modal sheet (the iPhone app's .sheet). build(body, close) fills it and may
  * return a footer element. Resolves with whatever close(value) is called with
- * (undefined when dismissed).
+ * (undefined when dismissed). Leaving it (outside, Escape, the X, or a Cancel
+ * button given `close.leave`) asks first when something in it has changed. A
+ * sheet whose work is more than its fields sets `close.changed = () => bool`.
  */
 export function sheet(title, build, { wide = false } = {}) {
   return new Promise(resolve => {
@@ -481,11 +574,25 @@ export function sheet(title, build, { wide = false } = {}) {
       dialog.remove();
       resolve(value);
     };
+    const touched = watchFields(dialog);
+    const changed = () => (close.changed ? close.changed() : touched());
+    close.leave = leaver(() => !done && changed(), close);
     const body = h('div', { class: 'sheet-body' });
-    const head = h('div', { class: 'sheet-head' }, h('h2', null, title), h('button', { class: 'icon-btn', 'aria-label': 'Close', onclick: () => close() }, icon('close', 18)));
+    const head = h('div', { class: 'sheet-head' }, h('h2', null, title), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Close', onclick: () => close.leave() }, icon('close', 18)));
     dialog.append(head, body);
-    dialog.addEventListener('cancel', e => { e.preventDefault(); close(); });
-    dialog.addEventListener('click', e => { if (e.target === dialog) close(); });
+    dialog.addEventListener('cancel', e => { if (e.target !== dialog) return; e.preventDefault(); close.leave(); });
+    // A second Escape in a row can shut a dialog without asking us; if there is work in it, put it back and ask.
+    dialog.addEventListener('close', () => {
+      if (done || dialog.open) return;
+      if (!changed()) { close(); return; }
+      dialog.showModal();
+      close.leave();
+    });
+    // Outside means pressed and let go outside: dragging over some text and off the edge is not a wish to leave.
+    let down = false, up = false;
+    dialog.addEventListener('mousedown', e => { down = e.target === dialog; up = false; });
+    dialog.addEventListener('mouseup', e => { up = e.target === dialog; });
+    dialog.addEventListener('click', e => { if (down && up && e.target === dialog) close.leave(); down = up = false; });
     document.body.append(dialog);
     const footer = build(body, close);
     if (footer instanceof Node) dialog.append(h('div', { class: 'sheet-foot' }, footer));
@@ -494,10 +601,10 @@ export function sheet(title, build, { wide = false } = {}) {
 }
 
 /** A yes/no question. Resolves true when confirmed. */
-export function confirmBox(message, { ok = 'OK', danger = false, detail = null } = {}) {
+export function confirmBox(message, { ok = 'OK', cancel = 'Cancel', danger = false, detail = null } = {}) {
   return sheet(message, (body, close) => {
     if (detail) body.append(h('p', { class: 'muted m0' }, detail));
-    return h('div', { class: 'row end' }, button('Cancel', () => close(false)), button(ok, () => close(true), { kind: danger ? 'danger-fill' : 'primary' }));
+    return h('div', { class: 'row end' }, button(cancel, () => close(false)), button(ok, () => close(true), { kind: danger ? 'danger-fill' : 'primary' }));
   }).then(v => v === true);
 }
 
@@ -550,14 +657,58 @@ let seq = 0;
 let outlet = () => null;
 let onNav = () => {};
 /** main.js hands over the element screens draw into, and a callback for the sidebar's selection. */
+// Resolves when the first screen has drawn itself.
 export function startRouter(getOutlet, navChanged) {
   outlet = getOutlet;
   onNav = navChanged;
   window.removeEventListener('hashchange', hashChanged);
   window.addEventListener('hashchange', hashChanged);
-  render();
+  return render();
 }
 let renderedPath = null;
+/** A row of tabs too long for the screen starts at the one you are on. */
+const showChosen = el => {
+  for (const row of el.querySelectorAll('.ui-tabs,.set-nav,.tabs')) {
+    const on = row.scrollWidth > row.clientWidth ? row.querySelector('.sel') : null;
+    if (on) row.scrollLeft += on.getBoundingClientRect().left - row.getBoundingClientRect().left - 48;
+  }
+};
+/**
+ * Changing page: the page you are on stays until the next one is ready, then they change once. No blank, no
+ * grey boxes on the way, unless the answer takes longer than HOLD. The menu marks where you are going at once.
+ */
+const HOLD = 600;
+let holding = false;
+const pause = ms => new Promise(r => setTimeout(r, ms));
+/** Until the newest page has drawn itself and nothing on it is still loading. */
+async function ready(first) {
+  const end = Date.now() + HOLD;
+  let mine = 0, done = false;
+  const watch = p => { mine = seq; done = false; const now = seq; Promise.resolve(p).then(() => { if (now === mine) done = true; }); };
+  watch(first);
+  while (Date.now() < end) {
+    await pause(12);
+    if (mine !== seq) watch(lastDrawn);
+    if (done && !outlet()?.querySelector('.ui-skeleton,.ui-sk')) return;
+  }
+}
+function render() {
+  const el = outlet();
+  if (!el) return;
+  const path = currentPath(), moved = renderedPath !== null && renderedPath !== path;
+  // A redraw of the same page, or a page that sends you on to another, goes straight in.
+  if (!moved || holding || document.hidden || !document.startViewTransition) return draw();
+  const to = routes.find(r => r.regex.test(path));
+  if (to) onNav(to.nav);
+  holding = true;
+  let drawn;
+  const change = document.startViewTransition(async () => {
+    try { drawn = draw(); await ready(drawn); } finally { holding = false; }
+  });
+  // A newer click may cut the change short; that is not an error.
+  change.ready.catch(() => {}); change.finished.catch(() => {});
+  return change.updateCallbackDone.then(() => drawn);
+}
 let renderedQuery = null;
 // The query the screen was drawn for, without the keys the shell owns (`panel`).
 const screenQuery = () => { const q = hashQuery(); q.delete('panel'); q.sort(); return q.toString(); };
@@ -602,7 +753,8 @@ export function go(path, { replace = false } = {}) {
 /** Redraw the current screen (after a save, say). */
 export const refresh = () => render();
 
-function render() {
+let lastDrawn = null;
+function draw() {
   const el = outlet();
   if (!el) return;
   if (current) for (const fn of current.leave) { try { fn(); } catch { /* ignore */ } }
@@ -621,11 +773,14 @@ function render() {
     el.replaceChildren();
     window.scrollTo(0, 0);
     for (const fn of queryListeners) { try { fn(); } catch (err) { console.warn(err); } }
-    Promise.resolve(r.render(el, params, view)).catch(err => { if (view.fresh()) fill(el, errorLine(err)); });
-    return;
+    const drawn = Promise.resolve(r.render(el, params, view)).catch(err => { if (view.fresh()) fill(el, failed(err, refresh)); });
+    lastDrawn = drawn;
+    drawn.then(() => { if (view.fresh()) showChosen(el); });
+    return drawn;
   }
   onNav(null);
   fill(el, screenHeader(null, 'Not found'), h('p', { class: 'muted' }, 'That page doesn’t exist. '), link('/today', null, 'Go to Today'));
+  return Promise.resolve();
 }
 
 // MARK: - Shared state
@@ -638,12 +793,11 @@ export async function clients(force = false) {
 }
 /** The coach's plans (names, prices) and the feature catalogue, loaded once. */
 export async function plans(force = false) {
-  if (!state.plans || force) state.plans = await api('GET', '/api/plans');
+  if (!state.plans || force) state.plans = await api('GET', '/api/plans?v=2');
   return state.plans;
 }
-/** A plan's name as the coach has it, once plans() has loaded; else from the id. */
-export const planName = id => state.plans?.plans.find(p => p.id === (id || 'none'))?.name
-  ?? (!id || id === 'none' ? 'Free' : id[0].toUpperCase() + id.slice(1));
+/** A plan's name as the coach has it, once plans() has loaded; a plan deleted since is "A past plan". */
+export const planName = id => state.plans?.plans.find(p => p.id === (id || 'none'))?.name ?? (!id || id === 'none' ? 'Free' : 'A past plan');
 export const clientById = id => state.clients?.find(c => c.id === id) || null;
 
 /** The sidebar's unread badge; screens call this after reading a thread. */
@@ -807,7 +961,7 @@ const SIMPLE = {
     { id: 'messages', mobile: 3, badge: true, badgeId: 'inbox', owns: ['inbox'] },
     { id: 'schedule', label: 'Calendar', mobile: 4 }, { id: 'programs', label: 'Workouts', icon: 'fitness_center' },
     { id: 'billing', label: 'Money', icon: 'payments', owns: ['business', 'plans'],
-      tabs: [{ label: 'Invoices', path: '/billing/invoices' }, { label: 'Payments', path: '/billing/payments' }, { label: 'Repeat invoices', path: '/billing/schedules' }, { label: 'Plans & prices', path: '/business/plans' }] }, { id: 'news' },
+      tabs: [{ label: 'Invoices', path: '/billing/invoices' }, { label: 'Payments', path: '/billing/payments' }, { label: 'Repeat invoices', path: '/billing/schedules' }, { label: 'Plans & prices', path: '/business/plans' }] }, { id: 'news' }, { id: 'website' },
   ],
   widget: ['needs', 'today-sessions', 'overdue'],
   quickCreate: ['booking', 'news', 'invoice', 'program'],

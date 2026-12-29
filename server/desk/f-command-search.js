@@ -54,7 +54,7 @@ setClientScorer(clientScore);
 // MARK: - Result rows (Results group)
 
 const TYPE_LABEL = {
-  client: 'Client', message: 'Message', program: 'Program', form: 'Form', checkin: 'Check-in', invoice: 'Invoice', lead: 'Lead',
+  client: 'Client', message: 'Message', program: 'Programme', form: 'Form', checkin: 'Check-in', invoice: 'Invoice', lead: 'Lead',
   campaign: 'Campaign', task: 'Task', note: 'Note', diary: 'Diary', transcript: 'Transcript', guide: 'Guide', template: 'Template',
   automation: 'Automation', broadcast: 'Broadcast', segment: 'Segment', testimonial: 'Testimonial',
 };

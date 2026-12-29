@@ -1,7 +1,6 @@
 import { initials, requestNow, requireCoach } from '../access.mjs';
 import { num } from '../http.mjs';
-import { monthlyPricesAt, sessionPenceAt } from '../plans.mjs';
-import { sessionMonthPence } from '../sessionplan.mjs';
+import { recurringOn } from '../planterms.mjs';
 import { hooks } from '../registry.mjs';
 import { coachPref, setCoachPref } from '../store.mjs';
 import { addDays, daysBetween, londonDay, londonToUtc, monthBounds } from '../time.mjs';
@@ -45,19 +44,14 @@ function paymentsBetween(db, coachId, from, to) {
     WHERE p.voided_at IS NULL AND p.received_on>=? AND p.received_on<?`).all(coachId, from, to);
 }
 
-/** Plan MRR at the end of a day, from the membership history at the prices of the time (as the old Business screen). */
+/** Plan MRR at the end of a day, from the membership history: what each client agreed to pay, else the price of the day (as the old Business screen). */
 function planMrrOn(db, coachId, dayString) {
   const end = londonToUtc(addDays(dayString, 1)).toISOString();
   const rows = db.prepare(`SELECT e.user_id, e.plan FROM membership_events e JOIN users u ON u.id=e.user_id
     WHERE u.coach_id=? AND u.role='client' AND u.is_demo=(SELECT is_demo FROM users WHERE id=?) AND e.at<? ORDER BY e.at, e.id`).all(coachId, coachId, end);
   const current = new Map();
   for (const r of rows) current.set(r.user_id, r.plan);
-  const prices = monthlyPricesAt(db, coachId, end);
-  const perSession = sessionPenceAt(db, coachId, end);
-  let pence = 0;
-  // Per session: what the client's schedule costs that month (sessions × their price).
-  for (const [userId, plan] of current) pence += plan === 'session' ? sessionMonthPence(db, userId, dayString, perSession) : prices.get(plan) ?? 0;
-  return pence;
+  return recurringOn(db, coachId, dayString, current);
 }
 
 /** Billed MRR at the end of a day: schedules that existed then and had not ended, as money per month. */

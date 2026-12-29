@@ -1,7 +1,9 @@
 import { clientFor, coachIdOf, requireCoach, requireMember } from './access.mjs';
-import { clock, day, fail, instant, num, oneOf, str } from './http.mjs';
-import { isPerSession, planOf } from './plans.mjs';
+import { clock, day, fail, failWith, instant, num, oneOf, str } from './http.mjs';
+import { isAdhoc, isPerSession, planOf } from './plans.mjs';
+import { allowancePeriod } from './planterms.mjs';
 import { sessionCredits } from './sessionplan.mjs';
+import { bookingName, covers, nameToKeep, sessionTitle, typeIdOf, typeOfKind, typeRefs, typesFor, wantedType } from './sessiontypes.mjs';
 import { hooks } from './registry.mjs';
 import { coachSettings, meetingUrl } from './settings.mjs';
 import { emit } from './events.mjs';
@@ -75,28 +77,58 @@ export function cancellationPolicy(db, coachId) {
 
 // MARK: - Credits
 
+/** Did a pack pay for this person's place on this booking (billing's credit_moves), rather than their plan? `b` and `u` are SQL for the two ids. */
+const packPaid = (b, u) => `COALESCE((SELECT SUM(m.delta) FROM credit_moves m WHERE m.booking_id=${b} AND m.client_id=${u}), 0)<0`;
+export const paidByPack = (db, bookingId, userId) => hasTable(db, 'credit_moves') && !!db.prepare(`SELECT ${packPaid('?1', '?2')} n`).get(bookingId, userId).n;
+
 /**
- * Session credits for the calendar month containing `date`: the plan's
- * allowance less every credit-using 1:1 booked in that month that wasn't
- * cancelled early enough to be refunded (a refunded booking is deleted).
+ * How many of their plan's sessions a client has used between two days (`to` null: no end): the 1:1s booked and the places in
+ * groups the plan covers, less any a pack paid for. `except` leaves one booking out.
+ */
+export function planSessions(db, userId, from, to, except = null) {
+  const notPack = hasTable(db, 'credit_moves') ? `AND NOT ${packPaid('b.id', '?1')}` : '', inside = `b.start>=?2 AND (?3 IS NULL OR b.start<?3) AND b.id IS NOT ?4`;
+  return db.prepare(`SELECT (SELECT COUNT(*) FROM bookings b WHERE b.client_id=?1 AND b.uses_credit=1 AND ${inside} ${notPack})
+    + (SELECT COUNT(*) FROM class_credits c JOIN bookings b ON b.id=c.booking_id WHERE c.user_id=?1 AND ${inside}) n`)
+    .get(userId, londonToUtc(from).toISOString(), to && londonToUtc(to).toISOString(), except).n;
+}
+
+/**
+ * Session credits for the period containing `date`: the plan's allowance for
+ * the week, the month or the whole plan (never the billing period: a plan paid
+ * every three months can still give sessions by the month), less every
+ * session of the plan's booked in it that wasn't cancelled early enough to be
+ * refunded (a refunded booking is deleted). `creditsResetOn` is null when they
+ * are for the whole of a plan with no end.
  */
 export function credits(db, user, date = londonDay()) {
-  const plan = planOf(db, user);
-  const { first, next } = monthBounds(date);
-  const used = db.prepare('SELECT COUNT(*) n FROM bookings WHERE client_id=? AND uses_credit=1 AND start>=? AND start<?')
-    .get(user.id, londonToUtc(first).toISOString(), londonToUtc(next).toISOString()).n;
+  const plan = planOf(db, user), perSession = isPerSession(plan);
+  const { from, to, over } = perSession ? (({ first, next }) => ({ from: first, to: next, over: false }))(monthBounds(date)) : allowancePeriod(db, user, plan, date);
+  const used = planSessions(db, user.id, from, to);
   // Per session: the month's sessions under the client's schedule are its credits (docs/design/stripe.md).
-  const total = isPerSession(plan) ? sessionCredits(db, user, date) : plan.credits;
-  return { creditsTotal: total, creditsLeft: Math.max(0, total - used), creditsResetOn: next };
+  const total = over ? 0 : perSession ? sessionCredits(db, user, date) : plan.credits;
+  return { creditsTotal: total, creditsLeft: Math.max(0, total - used), creditsResetOn: to, creditsPer: perSession ? 'month' : plan.creditsPer };
+}
+/**
+ * Does the client's plan cover this session at all: it gives sessions (or is paid by them), and this type is one of them? A group
+ * counts only where the plan names it: sessions "of any kind" are 1:1s, and groups are free to join.
+ */
+export function inAllowance(db, client, booking) {
+  const p = planOf(db, client);
+  if (booking.kind === 'group') return !isPerSession(p) && p.credits > 0 && !!p.creditTypes?.includes(typeIdOf(booking));
+  return isPerSession(p) || (p.credits > 0 && covers({ typeIds: p.creditTypes }, booking));
 }
 
 // MARK: - Availability
 
-const DEFAULT_RULES = [1, 2, 3, 4, 5].map(weekday => ({ weekday, start: '07:00', end: '19:00', kind: 'inperson', slotMinutes: 60, location: 'Studio 2' }));
+const DEFAULT_RULES = [1, 2, 3, 4, 5].map(weekday => ({ weekday, start: '07:00', end: '19:00', kind: 'inperson', slotMinutes: 60, location: '' }));
 
+/** The coach's bookable times. Each is for one session type; a rule from before types is for the standard one of its kind. */
 export function rulesOf(db, coachId) {
   const row = db.prepare('SELECT body FROM availability WHERE coach_id=?').get(coachId);
-  return row ? JSON.parse(row.body).rules : DEFAULT_RULES;
+  if (row) return JSON.parse(row.body).rules.map(r => ({ ...r, typeId: r.typeId ?? r.kind }));
+  // Hours nobody has saved yet follow what the coach says an in-person session is.
+  const type = typesFor(db, coachId).find(t => t.id === 'inperson');
+  return DEFAULT_RULES.map(r => ({ ...r, typeId: 'inperson', slotMinutes: type.minutes, location: type.place }));
 }
 
 function getAvailability(_req, ctx) {
@@ -104,17 +136,25 @@ function getAvailability(_req, ctx) {
   return { rules: rulesOf(ctx.db, ctx.user.id) };
 }
 
+/** Every type there can be, every day of the week. */
+const MAX_RULES = 140;
 function putAvailability(_req, ctx) {
   requireCoach(ctx);
   const rules = ctx.body.rules;
-  if (!Array.isArray(rules) || rules.length > 50) fail(400, 'rules must be a list of up to 50');
+  if (!Array.isArray(rules)) fail(400, 'rules must be a list');
+  if (rules.length > MAX_RULES) fail(400, `That is more hours than fit: ${MAX_RULES} lines at most`);
+  const types = typesFor(ctx.db, ctx.user.id);
   const clean = rules.map((r, i) => {
+    // By type, which brings its kind, length and place; or by kind, as before.
+    const type = r.typeId === undefined ? types.find(t => t.id === r.kind) : types.find(t => t.id === r.typeId && t.kind !== 'group');
+    if (r.typeId !== undefined && !type) fail(400, `rules[${i}].typeId isn't one of your session types`);
     const out = {
       weekday: num(r.weekday, `rules[${i}].weekday`, { min: 1, max: 7, int: true }),
       start: clock(r.start, `rules[${i}].start`), end: clock(r.end, `rules[${i}].end`),
-      kind: oneOf(r.kind, `rules[${i}].kind`, ['inperson', 'video']),
-      slotMinutes: num(r.slotMinutes ?? 60, `rules[${i}].slotMinutes`, { min: 15, max: 240, int: true }),
-      location: str(r.location ?? '', `rules[${i}].location`, { max: 80, min: 0 }),
+      kind: r.typeId === undefined ? oneOf(r.kind, `rules[${i}].kind`, ['inperson', 'video']) : type.kind,
+      typeId: r.typeId ?? r.kind,
+      slotMinutes: num(r.slotMinutes ?? type?.minutes ?? 60, `rules[${i}].slotMinutes`, { min: 15, max: 240, int: true }),
+      location: str(r.location ?? type?.place ?? '', `rules[${i}].location`, { max: 80, min: 0 }),
     };
     if (out.end <= out.start) fail(400, `rules[${i}] ends before it starts`);
     return out;
@@ -126,8 +166,9 @@ function putAvailability(_req, ctx) {
 // MARK: - The busy picture
 
 const MIN = 60_000;
-const KIND_WORD = { inperson: '1:1', video: 'Video', group: 'Class' };
 const ms = iso => Date.parse(iso);
+/** After a client's name in a clash and a standing session: "1:1", "Video", or the type's own name. */
+const shortName = b => (!b.type_name && b.kind === 'video' ? 'Video' : bookingName(b));
 
 /**
  * Everything that occupies the coach between two instants, as
@@ -139,11 +180,11 @@ export function busyIntervals(db, coachId, fromIso, toIso, { ignoreBookingId = n
   const before = prefs.bufferBefore * MIN, after = prefs.bufferAfter * MIN;
   const lo = new Date(ms(fromIso) - 24 * 3_600_000).toISOString(), hi = new Date(ms(toIso) + 24 * 3_600_000).toISOString();
   const out = [];
-  const rows = db.prepare(`SELECT b.id, b.kind, b.start, b.end, b.title, u.name client_name FROM bookings b LEFT JOIN users u ON u.id=b.client_id
+  const rows = db.prepare(`SELECT b.id, b.kind, b.type_name, b.start, b.end, b.title, u.name client_name FROM bookings b LEFT JOIN users u ON u.id=b.client_id
     WHERE b.coach_id=? AND b.cancelled_at IS NULL AND b.end>? AND b.start<? AND b.id IS NOT ?`).all(coachId, lo, hi, ignoreBookingId);
   for (const b of rows) {
     out.push({ type: 'booking', id: b.id, start: b.start, end: b.end, from: ms(b.start) - before, to: ms(b.end) + after, kind: b.kind,
-      title: b.kind === 'group' ? b.title : `${b.client_name ?? 'Client'} ${KIND_WORD[b.kind] ?? '1:1'}`, clientName: b.client_name ?? null });
+      title: b.kind === 'group' ? b.title : `${b.client_name ?? 'Client'} ${shortName(b)}`, clientName: b.client_name ?? null });
   }
   if (hasTable(db, 'calendar_holds')) {
     for (const h of db.prepare('SELECT id, kind, title, start, end FROM calendar_holds WHERE coach_id=? AND end>? AND start<?').all(coachId, lo, hi)) {
@@ -207,10 +248,14 @@ export function clashOf(intervals, prefs, startMs, endMs, kind, { perDay = null 
 /**
  * Every slot the rules make in [from, to] (London days), with `open` false
  * (and a `reason`) where something is in the way, it has passed, or (with
- * `notice`, for clients) it is inside the coach's minimum notice.
+ * `notice`, for clients) it is inside the coach's minimum notice. `want` is a
+ * session type's id, or a kind for its standard type (older apps ask that
+ * way), or null for everything that can be booked.
  */
-export function slotsFor(db, coachId, from, to, kind, { now = new Date(), notice = false, ignoreBookingId = null } = {}) {
-  const rules = rulesOf(db, coachId).filter(r => !kind || r.kind === kind);
+export function slotsFor(db, coachId, from, to, want, { now = new Date(), notice = false, ignoreBookingId = null } = {}) {
+  const types = new Map(typesFor(db, coachId).filter(t => t.active).map(t => [t.id, t]));
+  const typeId = !want ? null : types.has(want) ? want : typeOfKind([...types.values()], want)?.id ?? want;
+  const rules = rulesOf(db, coachId).filter(r => types.has(r.typeId) && (!typeId || r.typeId === typeId));
   const prefs = calendarPrefs(db, coachId);
   const intervals = busyIntervals(db, coachId, londonToUtc(from).toISOString(), londonToUtc(addDays(to, 1)).toISOString(), { ignoreBookingId, prefs });
   const perDay = sessionsPerDay(intervals);
@@ -227,7 +272,7 @@ export function slotsFor(db, coachId, from, to, kind, { now = new Date(), notice
         if (start.getTime() <= now.getTime()) reason = 'passed';
         else if (start.getTime() < earliest) reason = 'too soon';
         else reason = clashOf(intervals, prefs, start.getTime(), end.getTime(), r.kind, { perDay })?.reason ?? null;
-        out.push({ start: start.toISOString(), end: end.toISOString(), kind: r.kind, location: r.location, open: !reason, ...(reason ? { reason } : {}) });
+        out.push({ start: start.toISOString(), end: end.toISOString(), kind: r.kind, typeId: r.typeId, typeName: types.get(r.typeId).name, location: r.location, open: !reason, ...(reason ? { reason } : {}) });
       }
     }
   }
@@ -254,8 +299,8 @@ function listSlots(_req, ctx) {
   const coachId = coachIdOf(ctx.user);
   if (!coachId) return { slots: [] };
   const { from, to } = rangeOf(ctx.query);
-  const kind = ctx.query.kind ? oneOf(ctx.query.kind, 'kind', ['inperson', 'video']) : null;
-  return { slots: slotsFor(ctx.db, coachId, from, to, kind, { notice: ctx.user.role === 'client' }) };
+  const want = ctx.query.typeId ? wantedType(ctx.db, coachId, ctx.query, ['inperson', 'video']).id : ctx.query.kind ? oneOf(ctx.query.kind, 'kind', ['inperson', 'video']) : null;
+  return { slots: slotsFor(ctx.db, coachId, from, to, want, { notice: ctx.user.role === 'client' }) };
 }
 
 // MARK: - Bookings
@@ -266,10 +311,11 @@ function bookingOut(db, b, viewer) {
   const mine = viewer.role === 'coach' || b.client_id === viewer.id || attendees.some(a => a.id === viewer.id);
   const noticeHours = calendarPrefs(db, b.coach_id).cancelNoticeHours;
   return {
-    id: b.id, kind: b.kind, start: b.start, end: b.end, location: b.location, title: b.title, purpose: b.purpose ?? null,
+    id: b.id, kind: b.kind, typeId: typeIdOf(b), typeName: bookingName(b), start: b.start, end: b.end, location: b.location, title: b.title, called: sessionTitle(b), purpose: b.purpose ?? null,
     client: client ? { id: client.id, name: client.name } : null,
     attendees: viewer.role === 'coach' ? attendees.map(a => ({ id: a.id, name: a.name })) : attendees.filter(a => a.id === viewer.id).map(a => ({ id: a.id, name: a.name })),
-    attendeeCount: attendees.length, capacity: b.capacity, usesCredit: !!b.uses_credit,
+    attendeeCount: attendees.length, capacity: b.capacity,
+    usesCredit: b.kind === 'group' ? !!db.prepare('SELECT 1 FROM class_credits WHERE booking_id=? AND user_id=?').get(b.id, viewer.id) : !!b.uses_credit,
     joined: b.kind === 'group' ? attendees.some(a => a.id === viewer.id) : mine,
     cancellable: mine && Date.parse(b.start) > Date.now(),
     refundable: Date.parse(b.start) - Date.now() >= noticeHours * 3_600_000,
@@ -321,22 +367,45 @@ function listBookings(_req, ctx) {
   return { bookings: rows.map(b => bookingOut(ctx.db, b, ctx.user)) };
 }
 
-/** Insert one 1:1 (coach or client booking, a series occurrence, a converted hold) and emit booking.created. Inside the caller's tx. */
-export function insertBooking(db, { coachId, client, kind, start, end, location, purpose = null, usesCredit, seriesId = null, byRole }) {
+/**
+ * Insert one 1:1 (coach or client booking, a series occurrence, a converted hold) and emit booking.created. Inside the caller's
+ * tx. `type` is the session type (sessiontypes.mjs); without one it is the standard one of its kind.
+ */
+export function insertBooking(db, { coachId, client, type = null, kind = type?.kind, start, end, location, purpose = null, usesCredit, seriesId = null, byRole }) {
   const id = newId('b');
   const coach = db.prepare('SELECT name FROM users WHERE id=?').get(coachId);
-  db.prepare('INSERT INTO bookings (id, coach_id, client_id, kind, start, end, location, title, uses_credit, created_at, purpose) VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(
-    id, coachId, client.id, kind, start, end, location ?? (kind === 'video' ? 'Video call' : ''),
-    `${kind === 'video' ? 'Video call' : '1:1'} with ${coach.name}`, usesCredit ? 1 : 0, nowIso(), purpose);
+  const b = { kind, type_id: type?.id ?? kind, type_name: type ? nameToKeep(type) : null };
+  db.prepare('INSERT INTO bookings (id, coach_id, client_id, kind, type_id, type_name, start, end, location, title, uses_credit, created_at, purpose) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)').run(
+    id, coachId, client.id, kind, b.type_id, b.type_name, start, end, location ?? (kind === 'video' ? 'Video call' : ''),
+    `${bookingName(b)} with ${coach.name}`, usesCredit ? 1 : 0, nowIso(), purpose);
   // bookings.series_id comes with the calsync feature's schema; only a series sets it.
   if (seriesId) db.prepare('UPDATE bookings SET series_id=? WHERE id=?').run(seriesId, id);
-  emit(db, 'booking.created', { coachId, clientId: client.id, summary: `Booked ${shortWhen(start)}`, ...bookingPayload({ id, kind, start, purpose }, byRole) });
+  emit(db, 'booking.created', { coachId, clientId: client.id, summary: `Booked ${shortWhen(start)}`, ...bookingPayload({ id, ...b, start, purpose }, byRole) });
   return id;
 }
 
-/** Sessions left in packs the client bought that cover this kind of booking (the billing feature takes one off when it hears of it). */
-const packSessions = (db, client, kind) => hooks('packSessions').reduce((n, [, fn]) => n + fn(db, client.id, kind), 0);
-const usesCreditFor = (ctx, client) => { const p = planOf(ctx.db, client); return p.credits > 0 || isPerSession(p) || ctx.config.gateServices === false; };
+/** Sessions left in packs the client bought that cover this booking (the billing feature takes one off when it hears of it). */
+const packSessions = (db, client, booking) => hooks('packSessions').reduce((n, [, fn]) => n + fn(db, client.id, booking), 0);
+/** With the gate off every 1:1 is counted (testing), except of a type the plan's allowance leaves out. */
+const usesCreditFor = (ctx, client, booking) => inAllowance(ctx.db, client, booking) || (ctx.config.gateServices === false && !(planOf(ctx.db, client).credits > 0));
+const firstName = u => String(u.name).split(' ')[0];
+
+/**
+ * Why neither the client's plan nor a pack pays for this session on that day, as {client, coach} (each of them hears it their own
+ * way), or null when one does. Nothing is counted for someone who pays as they go: JK settles each one with them.
+ */
+function notCovered(db, client, type, day) {
+  const plan = planOf(db, client), as = { kind: type.kind, type_id: type.id };
+  if (isAdhoc(plan)) return null;
+  const c = credits(db, client, day), covered = inAllowance(db, client, as);
+  if ((covered && c.creditsLeft >= 1) || packSessions(db, client, as) >= 1) return null;
+  const who = firstName(client);
+  if (covered) return { client: c.creditsPer === 'plan' ? 'No sessions left. See Plans and prices to add more' : `No session credits left ${c.creditsPer === 'week' ? 'that week' : 'this month'}`,
+    coach: `${who} has no sessions left ${{ week: 'that week', month: 'that month' }[c.creditsPer] ?? 'on their plan'}` };
+  if (!plan.credits) return { client: 'No sessions left. See Plans and prices to add more', coach: `${who} has no plan or pack with sessions in it` };
+  const names = typeRefs(db, client.coach_id, plan.creditTypes).map(t => t.name).join(' or ');
+  return { client: `Your plan covers ${names}. To book ${type.name}, ask JK first`, coach: `${type.name} isn't in ${who}'s plan, which covers ${names}` };
+}
 
 function createBooking(_req, ctx) {
   requireMember(ctx);
@@ -344,21 +413,23 @@ function createBooking(_req, ctx) {
   const coachId = client.coach_id;
   if (!coachId) fail(409, 'You do not have a coach yet');
   const start = instant(ctx.body.start, 'start');
-  const kind = oneOf(ctx.body.kind, 'kind', ['inperson', 'video']);
+  const type = wantedType(ctx.db, coachId, ctx.body, ['inperson', 'video']), kind = type.kind, as = { kind, type_id: type.id, type_name: nameToKeep(type) };
   const purpose = ctx.body.purpose === undefined ? null : purposeOf(ctx.body.purpose);
   const startDay = londonDay(new Date(start));
   // The same check the slot list used: a slot taken (or blocked) since is a 409.
-  const slot = slotsFor(ctx.db, coachId, startDay, startDay, kind, { notice: ctx.user.role === 'client' }).find(s => s.start === start);
+  const slot = slotsFor(ctx.db, coachId, startDay, startDay, type.id, { notice: ctx.user.role === 'client' }).find(s => s.start === start);
   if (!slot) fail(400, 'That time is not one of the coach\'s slots');
   if (!slot.open) fail(409, slot.reason === 'passed' ? 'That time has passed' : 'That time has just gone');
-  // The coach booking on a client's behalf still uses the client's credit, so the allowance means one thing.
-  const usesCredit = usesCreditFor(ctx, client);
   const out = tx(ctx.db, () => {
-    if (ctx.config.gateServices && credits(ctx.db, client, startDay).creditsLeft < 1 && packSessions(ctx.db, client, kind) < 1) fail(409, client.plan === 'none' ? 'No sessions left. See Plans and prices to add more' : 'No session credits left this month');
-    const id = insertBooking(ctx.db, { coachId, client, kind, start: slot.start, end: slot.end, location: kind === 'video' ? 'Video call' : slot.location, purpose, usesCredit, byRole: ctx.user.role });
+    const why = ctx.config.gateServices ? notCovered(ctx.db, client, type, startDay) : null, coach = ctx.user.role === 'coach';
+    // The coach can book it all the same (`anyway`) and charge for it separately; the studio asks first.
+    if (why && !(coach && ctx.body.anyway === true)) failWith(409, coach ? why.coach : why.client, { code: 'not_covered' });
+    // The coach booking on a client's behalf still uses the client's credit, so the allowance means one thing.
+    const usesCredit = !why && usesCreditFor(ctx, client, as);
+    const id = insertBooking(ctx.db, { coachId, client, type, start: slot.start, end: slot.end, location: kind === 'video' ? 'Video call' : slot.location, purpose, usesCredit, byRole: ctx.user.role });
     return bookingOut(ctx.db, ctx.db.prepare('SELECT * FROM bookings WHERE id=?').get(id), ctx.user);
   });
-  const what = `${kind === 'video' ? 'Video call' : '1:1'} · ${when(slot.start)}`;
+  const what = `${bookingName(as)} · ${when(slot.start)}`;
   if (ctx.user.role === 'coach') notify(ctx.db, ctx.config, client.id, { title: `${ctx.user.name} booked you in`, body: `${what} · ${policyLine(cancellationPolicy(ctx.db, coachId))}`, kind: 'booking', id: out.id });
   else notify(ctx.db, ctx.config, coachId, { title: `${client.name} booked a session`, body: what, kind: 'booking', id: out.id, clientId: client.id });
   return out;
@@ -402,7 +473,7 @@ function cancelBooking(_req, ctx) {
 export const shortWhen = iso => `${new Date(iso).toLocaleDateString('en-GB', { timeZone: 'Europe/London', weekday: 'short', day: 'numeric', month: 'short' }).replace(',', '')} ${new Date(iso).toLocaleTimeString('en-GB', { timeZone: 'Europe/London', hour: '2-digit', minute: '2-digit' })}`;
 
 /** The booking.created / booking.cancelled payload (docs/design/desk-v2.md 3.2). */
-const bookingPayload = (b, byRole, { late = false, refunded = false } = {}) => ({ bookingId: b.id, kind: b.kind, start: b.start, purpose: b.purpose ?? null, byRole, late, refunded });
+const bookingPayload = (b, byRole, { late = false, refunded = false } = {}) => ({ bookingId: b.id, kind: b.kind, typeId: typeIdOf(b), start: b.start, purpose: b.purpose ?? null, byRole, late, refunded });
 
 /** "Sat 28 Nov, 09:00" in London time, for a notification. */
 const when = iso => new Date(iso).toLocaleString('en-GB', { timeZone: 'Europe/London', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
@@ -420,17 +491,17 @@ function createSeries(_req, ctx) {
   requireCoach(ctx);
   if (!hasSeries(ctx.db)) fail(404, 'Not found');
   const client = clientFor(ctx, ctx.body.clientId);
-  const kind = oneOf(ctx.body.kind, 'kind', ['inperson', 'video']);
+  const type = wantedType(ctx.db, ctx.user.id, ctx.body, ['inperson', 'video']), kind = type.kind, as = { kind, type_id: type.id, type_name: nameToKeep(type) };
   const first = instant(ctx.body.start, 'start');
-  const minutes = num(ctx.body.minutes ?? 60, 'minutes', { min: 15, max: 240, int: true });
+  const minutes = num(ctx.body.minutes ?? type.minutes, 'minutes', { min: 15, max: 240, int: true });
   const weeks = num(ctx.body.weeks, 'weeks', { min: 2, max: MAX_SERIES_WEEKS, int: true });
   const purpose = ctx.body.purpose === undefined ? null : purposeOf(ctx.body.purpose);
   const now = new Date();
   if (Date.parse(first) <= now.getTime()) fail(400, 'That time has passed');
   const firstDay = londonDay(new Date(first)), at = londonClock(new Date(first));
-  const location = kind === 'video' ? 'Video call' : (str(ctx.body.location ?? '', 'location', { max: 80, min: 0 }) || rulesOf(ctx.db, ctx.user.id).find(r => r.kind === 'inperson')?.location || 'Studio 2');
+  const location = kind === 'video' ? 'Video call' : (str(ctx.body.location ?? '', 'location', { max: 80, min: 0 }) || type.place || rulesOf(ctx.db, ctx.user.id).find(r => r.kind === 'inperson')?.location || '');
   const prefs = calendarPrefs(ctx.db, ctx.user.id);
-  const usesCredit = usesCreditFor(ctx, client);
+  const usesCredit = usesCreditFor(ctx, client, as);
   const seriesId = newId('b');
   const out = tx(ctx.db, () => {
     const lastStart = londonToUtc(addDays(firstDay, 7 * (weeks - 1)), at);
@@ -440,12 +511,12 @@ function createSeries(_req, ctx) {
       const s = londonToUtc(addDays(firstDay, 7 * w), at), e = new Date(s.getTime() + minutes * MIN);
       const clash = clashOf(intervals, prefs, s.getTime(), e.getTime(), kind);
       if (clash) { skipped.push({ start: s.toISOString(), reason: clash.reason }); continue; }
-      if (ctx.config.gateServices && usesCredit && credits(ctx.db, client, londonDay(s)).creditsLeft < 1) { skipped.push({ start: s.toISOString(), reason: 'no credits left that month' }); continue; }
-      const id = insertBooking(ctx.db, { coachId: ctx.user.id, client, kind, start: s.toISOString(), end: e.toISOString(), location, purpose, usesCredit, seriesId, byRole: 'coach' });
-      intervals.push({ type: 'booking', id, start: s.toISOString(), end: e.toISOString(), from: s.getTime() - prefs.bufferBefore * MIN, to: e.getTime() + prefs.bufferAfter * MIN, kind, title: `${client.name} ${KIND_WORD[kind]}` });
+      if (ctx.config.gateServices && usesCredit && credits(ctx.db, client, londonDay(s)).creditsLeft < 1) { skipped.push({ start: s.toISOString(), reason: `no sessions left ${{ week: 'that week', month: 'that month' }[planOf(ctx.db, client).creditsPer] ?? 'on their plan'}` }); continue; }
+      const id = insertBooking(ctx.db, { coachId: ctx.user.id, client, type, start: s.toISOString(), end: e.toISOString(), location, purpose, usesCredit, seriesId, byRole: 'coach' });
+      intervals.push({ type: 'booking', id, start: s.toISOString(), end: e.toISOString(), from: s.getTime() - prefs.bufferBefore * MIN, to: e.getTime() + prefs.bufferAfter * MIN, kind, title: `${client.name} ${shortName(as)}` });
       booked.push(id);
     }
-    if (booked.length) emit(ctx.db, 'booking.series', { coachId: ctx.user.id, clientId: client.id, summary: `Standing ${KIND_WORD[kind]} · ${booked.length} weeks`, seriesId, count: booked.length });
+    if (booked.length) emit(ctx.db, 'booking.series', { coachId: ctx.user.id, clientId: client.id, summary: `Standing ${shortName(as)} · ${booked.length} weeks`, seriesId, count: booked.length });
     return { booked, skipped };
   });
   if (out.booked.length) notify(ctx.db, ctx.config, client.id, { title: `${ctx.user.name} booked you in`, body: `${out.booked.length} weekly sessions from ${when(first)}`, kind: 'booking' });
@@ -465,12 +536,15 @@ function cancelSeries(_req, ctx) {
   const from = ctx.body.from === undefined || ctx.body.from === null ? nowIso() : instant(ctx.body.from, 'from');
   const now = Date.now();
   const gone = rows.filter(b => b.start >= from && Date.parse(b.start) > now);
+  // A weekly group: everyone who had a place on any of them hears once.
+  const going = new Map(gone.filter(b => b.kind === 'group').flatMap(b => ctx.db.prepare('SELECT user_id id FROM class_attendees WHERE booking_id=?').all(b.id).map(a => [a.id, b.title])));
   tx(ctx.db, () => {
     for (const b of gone) {
       ctx.db.prepare('DELETE FROM bookings WHERE id=?').run(b.id);
       emit(ctx.db, 'booking.cancelled', { coachId: b.coach_id, clientId: b.client_id, summary: `Cancelled ${shortWhen(b.start)}`, ...bookingPayload(b, 'coach', { refunded: true }) });
     }
   });
+  for (const [id, title] of going) notify(ctx.db, ctx.config, id, { title: `${title ?? 'Your class'} is cancelled`, body: `Every week from ${when(gone[0].start)}.`, kind: 'booking' });
   if (gone.length && gone[0].client_id) notify(ctx.db, ctx.config, gone[0].client_id, { title: `${ctx.user.name} cancelled`, body: `${gone.length} weekly session${gone.length === 1 ? '' : 's'} from ${when(gone[0].start)}`, kind: 'booking', clientId: gone[0].client_id });
   return { cancelled: gone.length };
 }
@@ -480,7 +554,8 @@ function cancelSeries(_req, ctx) {
 /**
  * POST /api/bookings/:id/reschedule {start, message?}. The coach may move any
  * of their bookings to any free time; a client may move their own 1:1 to an
- * open slot, with at least the coach's cancellation notice. A clash is a 409.
+ * open slot, with at least the coach's cancellation notice, and into another
+ * week or month only when there is a session left there. A clash is a 409.
  */
 function reschedule(_req, ctx) {
   requireMember(ctx);
@@ -501,9 +576,15 @@ function reschedule(_req, ctx) {
     const policy = cancellationPolicy(ctx.db, b.coach_id);
     if (isLate(policy, b, now)) fail(400, `Sessions can be moved up to ${policy.noticeHours} hours before. Message your coach instead.`);
     const d = londonDay(new Date(start));
-    const slot = slotsFor(ctx.db, b.coach_id, d, d, b.kind, { now, notice: true, ignoreBookingId: b.id }).find(s => s.start === start);
+    const slot = slotsFor(ctx.db, b.coach_id, d, d, typeIdOf(b), { now, notice: true, ignoreBookingId: b.id }).find(s => s.start === start);
     if (!slot) fail(400, 'That time is not one of the coach\'s slots');
     if (!slot.open) fail(409, 'That time has just gone');
+    // One of the plan's sessions, moved to a different week or month: it needs one left there (or a pack), as booking it would.
+    if (ctx.config.gateServices && b.uses_credit && !paidByPack(ctx.db, b.id, ctx.user.id)) {
+      const was = credits(ctx.db, ctx.user, londonDay(new Date(b.start))), to = credits(ctx.db, ctx.user, d), same = was.creditsResetOn === to.creditsResetOn && (to.creditsTotal > 0 || !was.creditsTotal);
+      const why = same ? null : notCovered(ctx.db, ctx.user, typesFor(ctx.db, b.coach_id, { gone: true }).find(t => t.id === typeIdOf(b)), d);
+      if (why) failWith(409, why.client, { code: 'not_covered' });
+    }
   }
   const message = ctx.body.message === undefined || ctx.body.message === null || ctx.body.message === '' ? null : str(ctx.body.message, 'message', { max: 2000 });
   tx(ctx.db, () => {
@@ -523,23 +604,40 @@ function reschedule(_req, ctx) {
 // MARK: - Group classes
 
 /** One group class in the coach's calendar; `free` ones are open to every client, with no membership and no session used. In the caller's tx. */
-export function insertClass(db, { coachId, title, start, end, location, capacity, free = false }) {
+export function insertClass(db, { coachId, title, start, end, location, capacity, free = false, type = null, seriesId = null }) {
   const id = newId('b');
-  db.prepare("INSERT INTO bookings (id, coach_id, kind, start, end, location, title, capacity, free, created_at) VALUES (?,?,'group',?,?,?,?,?,?,?)")
-    .run(id, coachId, start, end, location, title, capacity, free ? 1 : 0, nowIso());
-  emit(db, 'booking.created', { coachId, clientId: null, summary: `${title} · ${shortWhen(start)}`, ...bookingPayload({ id, kind: 'group', start }, 'coach') });
+  db.prepare("INSERT INTO bookings (id, coach_id, kind, type_id, type_name, start, end, location, title, capacity, free, created_at) VALUES (?,?,'group',?,?,?,?,?,?,?,?,?)")
+    .run(id, coachId, type?.id ?? 'group', type ? nameToKeep(type) : null, start, end, location, title, capacity, free ? 1 : 0, nowIso());
+  if (seriesId) db.prepare('UPDATE bookings SET series_id=? WHERE id=?').run(seriesId, id);
+  emit(db, 'booking.created', { coachId, clientId: null, summary: `${title} · ${shortWhen(start)}`, ...bookingPayload({ id, kind: 'group', type_id: type?.id, start }, 'coach') });
   return id;
 }
 
+/**
+ * POST /api/classes: a group session people join. One that clashes is a 409 that says with what, unless `anyway`. With `weeks` it is
+ * every week at the same time: the weeks that clash are left out, and the answer is the first one with `{seriesId, booked, skipped}`.
+ */
 function createClass(_req, ctx) {
   requireCoach(ctx);
   const b = ctx.body;
-  const start = instant(b.start, 'start'), end = instant(b.end, 'end');
+  // Without a type it is the standard group class, whether or not that one is offered; the type fills in what is left out.
+  const type = b.typeId ? wantedType(ctx.db, ctx.user.id, b, ['group']) : null;
+  const start = instant(b.start, 'start'), end = b.end === undefined && type ? new Date(ms(start) + type.minutes * MIN).toISOString() : instant(b.end, 'end');
   if (end <= start) fail(400, 'end is before start');
-  const c = { coachId: ctx.user.id, start, end, title: str(b.title, 'title', { max: 80 }), location: str(b.location ?? '', 'location', { max: 80, min: 0 }),
+  const c = { coachId: ctx.user.id, start, end, type, title: str(b.title ?? type?.name, 'title', { max: 80 }), location: str(b.location ?? type?.place ?? '', 'location', { max: 80, min: 0 }),
     capacity: num(b.capacity, 'capacity', { min: 1, max: 100, int: true }) };
-  const id = tx(ctx.db, () => insertClass(ctx.db, c));
-  return bookingOut(ctx.db, ctx.db.prepare('SELECT * FROM bookings WHERE id=?').get(id), ctx.user);
+  const weeks = b.weeks === undefined ? 1 : num(b.weeks, 'weeks', { min: 2, max: MAX_SERIES_WEEKS, int: true }), length = ms(end) - ms(start);
+  const firstDay = londonDay(new Date(start)), at = londonClock(new Date(start)), prefs = calendarPrefs(ctx.db, ctx.user.id);
+  const starts = Array.from({ length: weeks }, (_, w) => (w ? londonToUtc(addDays(firstDay, 7 * w), at).getTime() : ms(start)));
+  const busy = busyIntervals(ctx.db, ctx.user.id, start, new Date(starts.at(-1) + length).toISOString(), { prefs });
+  const clashes = starts.map(s => clashOf(busy, prefs, s, s + length, 'group')?.reason ?? null);
+  const go = starts.filter((_, i) => !clashes[i] || (weeks === 1 && b.anyway === true));
+  const why = clashes[0]?.replace(/^clash with/, 'it clashes with').replace(/^too close/, 'it is too close').replace(/^time off$/, 'you are off then').replace(/^already/, 'you already have').replace(/^no travel gap/, 'there is no travel gap');
+  if (!go.length) fail(409, weeks === 1 ? `That time won't do: ${why}` : `None of those weeks is free. The first: ${why}`);
+  const seriesId = weeks > 1 && hasSeries(ctx.db) ? newId('b') : null, iso = t => new Date(t).toISOString();
+  const ids = tx(ctx.db, () => go.map(s => insertClass(ctx.db, { ...c, start: iso(s), end: iso(s + length), seriesId })));
+  const booked = ids.map(id => bookingOut(ctx.db, ctx.db.prepare('SELECT * FROM bookings WHERE id=?').get(id), ctx.user));
+  return weeks === 1 ? booked[0] : { ...booked[0], seriesId, booked, skipped: starts.flatMap((s, i) => (clashes[i] ? [{ start: iso(s), reason: clashes[i] }] : [])) };
 }
 
 function classFor(ctx) {
@@ -553,22 +651,32 @@ function joinClass(_req, ctx) {
   const b = classFor(ctx);
   if (!b.free) requireMember(ctx);
   if (Date.parse(b.start) <= Date.now()) fail(409, 'That class has already started');
-  tx(ctx.db, () => {
+  const { db, user } = ctx;
+  tx(db, () => {
     const n = ctx.db.prepare('SELECT COUNT(*) n FROM class_attendees WHERE booking_id=?').get(b.id).n;
     const already = ctx.db.prepare('SELECT 1 FROM class_attendees WHERE booking_id=? AND user_id=?').get(b.id, ctx.user.id);
     if (!already && n >= b.capacity) fail(409, 'That class is full');
-    ctx.db.prepare('INSERT OR IGNORE INTO class_attendees (booking_id, user_id) VALUES (?,?)').run(b.id, ctx.user.id);
+    // A kind of group their plan gives so many of: this place is one of them, or a pack's, or (with the rule on) it is a no.
+    if (!already && !b.free && inAllowance(db, user, b) && !db.prepare('SELECT 1 FROM class_credits WHERE booking_id=? AND user_id=?').get(b.id, user.id)) {
+      const d = londonDay(new Date(b.start)), why = ctx.config.gateServices ? notCovered(db, user, typesFor(db, b.coach_id, { gone: true }).find(t => t.id === typeIdOf(b)), d) : null;
+      if (why && !paidByPack(db, b.id, user.id)) failWith(409, why.client, { code: 'not_covered' });
+      if (credits(db, user, d).creditsLeft >= 1) db.prepare('INSERT INTO class_credits (booking_id, user_id) VALUES (?,?)').run(b.id, user.id);
+    }
+    db.prepare('INSERT OR IGNORE INTO class_attendees (booking_id, user_id) VALUES (?,?)').run(b.id, ctx.user.id);
     if (!already) emit(ctx.db, 'booking.created', { coachId: b.coach_id, clientId: ctx.user.id, summary: `Joined ${b.title} · ${shortWhen(b.start)}`, ...bookingPayload(b, 'client') });
   });
   return bookingOut(ctx.db, b, ctx.user);
 }
 
+/** Give up a place. In time (the coach's notice, as for a 1:1) the session it used comes back; later it stays used. */
 function leaveClass(_req, ctx) {
   const b = classFor(ctx);
   if (!b.free) requireMember(ctx);
+  const policy = cancellationPolicy(ctx.db, b.coach_id), late = !b.free && isLate(policy, b, new Date()), refunded = !late || !policy.forfeitCredit;
   tx(ctx.db, () => {
     const left = ctx.db.prepare('DELETE FROM class_attendees WHERE booking_id=? AND user_id=?').run(b.id, ctx.user.id).changes;
-    if (left) emit(ctx.db, 'booking.cancelled', { coachId: b.coach_id, clientId: ctx.user.id, summary: `Left ${b.title} · ${shortWhen(b.start)}`, ...bookingPayload(b, ctx.user.role, { refunded: true }) });
+    if (left && refunded) ctx.db.prepare('DELETE FROM class_credits WHERE booking_id=? AND user_id=?').run(b.id, ctx.user.id);
+    if (left) emit(ctx.db, 'booking.cancelled', { coachId: b.coach_id, clientId: ctx.user.id, summary: `Left ${b.title} · ${shortWhen(b.start)}`, ...bookingPayload(b, ctx.user.role, { late, refunded }) });
   });
   return bookingOut(ctx.db, b, ctx.user);
 }

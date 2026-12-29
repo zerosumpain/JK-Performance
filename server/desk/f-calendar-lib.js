@@ -31,6 +31,8 @@ export const longDay = s => { const d = parseDay(s); return `${DAYS_LONG[d.getUT
 export const whenOf = iso => { const p = londonParts(iso); return `${shortDay(p.day)} · ${p.time}`; };
 export const spanOf = (a, b) => `${londonParts(a).time}–${londonParts(b).time}`;
 export const KIND_WORD = { inperson: '1:1', video: 'Video', group: 'Class' };
+/** What a session or a slot is, in a word or two: the coach's own name for it, or the short word for the first three kinds. */
+export const typeWord = b => (!b.typeName || ['1:1', 'In person', 'Video call', 'Group class'].includes(b.typeName) ? KIND_WORD[b.kind] ?? b.kind : b.typeName);
 export const HOLD_WORD = { consult: 'Consult', trial: 'Trial', admin: 'Admin' };
 export const ATTENDANCE = [['attended', 'Attended', 'check_circle', 'ok'], ['late', 'Late', 'timer', 'attention'], ['noShow', 'No-show', 'event_busy', 'urgent'], ['lateCancel', 'Late cancel', 'block', 'attention']];
 export const attendanceOf = id => ATTENDANCE.find(a => a[0] === id) ?? null;

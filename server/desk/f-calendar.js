@@ -8,13 +8,15 @@
  * only previews. All text is set with textContent through h().
  */
 import {
-  addDays, api, busy, button, clientById, clients, confirmBox, errorLine, field, fill, firstName, fmtRelative, go, h, icon,
-  londonParts, mondayOf, prefs as deskPrefs, q, registerClientAction, registerCommand, registerNav, registerPanel, registerQuickCreate,
-  registerSettingsSection, registerWidget, sheet, state as deskState, switchRow, toast, todayLondon,
+  addDays, addTo, api, busy, button, clientById, clients, confirmBox, failed, field, fill, firstName, fmtRelative,
+  go, h, icon, londonParts, mondayOf, pill, prefs as deskPrefs, q, registerClientAction, registerCommand,
+  registerNav, registerPanel, registerQuickCreate, registerSettingsSection, registerWidget, sheet,
+  state as deskState, switchRow, toast, todayLondon, wrong,
 } from './core.js';
 import { composer } from './composer.js';
-import { emptyHero, menu, moneyInput, segmentedNav, skeleton, slideOver } from './ui.js';
-import { HOLD_WORD, KIND_WORD, londonIso, longDay, shortDay, spanOf, whenOf } from './f-calendar-lib.js';
+import { dayStrip, emptyHero, menu, moneyInput, segmentedNav, skeleton, slideOver } from './ui.js';
+import { HOLD_WORD, londonIso, longDay, minutesOf, shortDay, spanOf, typeWord, whenOf } from './f-calendar-lib.js';
+import { bookable, daysWords, lengthPick, sessionTypes, typePick } from './f-types.js';
 
 const COLORS = ['chart-1', 'chart-2', 'chart-3', 'chart-4', 'chart-5', 'chart-6'];
 const COLOR_NAME = { 'chart-1': 'Silver', 'chart-2': 'Slate', 'chart-3': 'Sage', 'chart-4': 'Lilac', 'chart-5': 'Amber', 'chart-6': 'Stone' };
@@ -26,6 +28,14 @@ const PROVIDERS = [
 ];
 const enc = encodeURIComponent;
 const changed = () => window.dispatchEvent(new CustomEvent('jk:calendar-changed'));
+/** Book one session. Outside what the client's plan covers, the coach is asked first and can book it all the same. Null when they'd rather not. */
+async function bookOne(send) {
+  try { return await api('POST', '/api/bookings', send); } catch (err) {
+    if (err.code !== 'not_covered') throw err;
+    if (!(await confirmBox('Book it anyway?', { ok: 'Book it', detail: `${err.message}. It won’t come off anything they have paid for, so charge for it separately.` }))) return null;
+    return api('POST', '/api/bookings', { ...send, anyway: true });
+  }
+}
 
 // MARK: - Nav, commands, quick-create, client action
 
@@ -41,7 +51,7 @@ registerClientAction({ id: 'book', label: 'Book', icon: 'event_available', order
 // MARK: - Small pieces
 
 const toneOf = sev => (sev === 'high' ? 'urgent' : 'attention');
-export const severityPill = sev => h('span', { class: `cal-sev tone-${toneOf(sev)}` }, icon(sev === 'high' ? 'error' : 'warning', 14), sev === 'high' ? 'Clash' : 'Check');
+export const severityPill = sev => pill(sev === 'high' ? 'Clash' : 'Check', toneOf(sev));
 const colorSwatch = (token, attrs = {}) => h('span', { class: 'cal-swatch', style: { '--src': `var(--${token})` }, 'aria-hidden': 'true', ...attrs });
 const num = (value, attrs = {}) => h('input', { type: 'number', inputmode: 'numeric', value: value === null || value === undefined ? '' : String(value), ...attrs });
 
@@ -64,52 +74,56 @@ function clientSelect(list, value, onchange, { label = 'Client' } = {}) {
 export function openFinder({ client = null, hold = null, from = null, to = null, onDone = null } = {}) {
   const today = todayLondon();
   const st = {
-    clientId: client?.id ?? null, kind: 'inperson', minutes: hold ? 30 : null, prefer: 'any',
+    clientId: client?.id ?? null, typeId: null, minutes: hold ? 30 : null, prefer: 'any',
     from: from && from > today ? from : today, to: to ?? addDays(from && from > today ? from : today, 13), hold,
   };
-  slideOver(hold ? 'Find time to hold' : 'Find a slot', (body, close) => {
+  slideOver(hold ? 'Find time to hold' : 'Find a time', (body, close) => {
     const form = h('div', { class: 'cal-finder-form' });
     const results = h('div', { class: 'cal-finder-results', 'aria-live': 'polite' });
     body.append(form, results);
     let seq = 0;
     const run = async () => {
       const mine = ++seq;
-      if (!hold && !st.clientId) { fill(results, emptyHero({ icon: 'travel_explore', title: 'Who is it for?', line: 'Pick a client and the finder ranks the best times for you both.' })); return; }
+      if (!hold && !st.clientId) { fill(results, emptyHero({ title: 'Who is it for?', line: 'Pick a client and the best times for you both come first.' })); return; }
       fill(results, skeleton('card', { rows: 2 }), skeleton('card', { rows: 2 }));
       try {
-        const out = await api('GET', `/api/calendar/find?${q({ clientId: hold ? null : st.clientId, kind: hold ? null : st.kind, minutes: st.minutes, from: st.from, to: st.to, prefer: st.prefer })}`);
+        const out = await api('GET', `/api/calendar/find?${q({ clientId: hold ? null : st.clientId, typeId: hold ? null : st.typeId, minutes: st.minutes, from: st.from, to: st.to, prefer: st.prefer })}`);
         if (mine !== seq) return;
         drawResults(out.suggestions, out.warning);
-      } catch (err) { if (mine === seq) fill(results, errorLine(err)); }
+      } catch (err) { if (mine === seq) fill(results, failed(err, run)); }
     };
     const who = () => clientById(st.clientId) || (client && client.id === st.clientId ? client : null);
     function drawResults(list, warning = null) {
-      const warn = warning ? h('div', { class: 'cal-finder-warn' }, icon('pause_circle', 16), warning) : null;
-      if (!list.length) { fill(results, warn, emptyHero({ icon: 'event_busy', title: 'Nothing free.', line: 'Try a longer range, another kind of session, or any time of day.' })); return; }
+      const warn = warning ? h('div', { class: 'cal-finder-warn' }, icon('pause_circle', 20), warning) : null;
+      if (!list.length) {
+        fill(results, warn, emptyHero({ title: 'Nothing free', line: 'Try a longer range, another session, or any time of day.' }),
+          hold ? null : h('div', { class: 'row cal-none' }, h('span', { class: 'muted grow' }, 'A session can only go in the hours you gave it.'), button('Your hours', () => openAvailability({ onSaved: run }))));
+        return;
+      }
       const best = Math.max(...list.map(s => s.score)), worst = Math.min(...list.map(s => s.score));
-      fill(results, warn, h('div', { class: 'cal-eyebrow' }, `Top ${list.length} times`), list.map((s, i) => {
+      fill(results, warn, h('h2', { class: 'cal-h2' }, `Best ${list.length} times`), list.map((s, i) => {
         const p = londonParts(s.start);
         const pct = best === worst ? 100 : Math.round(30 + 70 * (s.score - worst) / (best - worst));
         const status = h('div');
         const act = async (btn, fn) => busy(btn, status, fn);
         const actions = hold
-          ? [button(h('span', { class: 'row gap4' }, icon('front_hand', 16), 'Hold'), e => act(e.currentTarget, async () => {
+          ? [button('Hold it', e => act(e.currentTarget, async () => {
             await api('POST', '/api/calendar/holds', { kind: hold.kind || 'consult', title: hold.title || undefined, leadId: hold.leadId || undefined, start: s.start, end: s.end });
             toast(`Held ${whenOf(s.start)}`); changed(); close(); onDone?.(s);
-          }), { kind: i === 0 ? 'primary' : '', small: true })]
+          }), { kind: i === 0 ? 'primary' : '' })]
           : [button('Book', e => act(e.currentTarget, async () => {
-            await api('POST', '/api/bookings', { clientId: st.clientId, kind: s.kind, start: s.start });
+            if (!(await bookOne({ clientId: st.clientId, kind: s.kind, typeId: s.typeId, start: s.start }))) return;
             toast(`Booked ${firstName(who()?.name)} · ${whenOf(s.start)}`); changed(); close(); onDone?.(s);
-          }), { kind: i === 0 ? 'primary' : '', small: true }),
+          }), { kind: i === 0 ? 'primary' : '' }),
           // Propose opens a composer the coach reads and sends (the normal send guards run); nothing goes until they press Send.
-          button('Propose', () => proposeSlot(who() ?? { id: st.clientId, name: '' }, s), { small: true })];
+          button('Ask them', () => proposeSlot(who() ?? { id: st.clientId, name: '' }, s))];
         return h('article', { class: 'cal-sugg' + (i === 0 ? ' best' : '') },
           h('div', { class: 'cal-sugg-when' },
             h('div', { class: 'cal-sugg-day' }, shortDay(p.day)),
-            h('div', { class: 'cal-sugg-time t-num' }, p.time),
-            h('div', { class: 'tiny faint' }, `${spanOf(s.start, s.end)} · ${KIND_WORD[s.kind] ?? s.kind}`)),
+            h('div', { class: 'cal-sugg-time' }, p.time),
+            h('div', null, `to ${londonParts(s.end).time}, ${typeWord(s)}`)),
           h('div', { class: 'cal-sugg-body' },
-            i === 0 ? h('span', { class: 'cal-best' }, icon('star', 14), 'Best fit') : null,
+            i === 0 ? h('span', { class: 'cal-best' }, 'Best fit') : null,
             h('ul', { class: 'cal-reasons' }, s.reasons.map(r => h('li', null, r))),
             h('div', { class: 'cal-fit', role: 'img', 'aria-label': `Fit ${pct} of 100` }, h('span', { style: { '--pct': `${pct}%` } })),
             status),
@@ -117,17 +131,18 @@ export function openFinder({ client = null, hold = null, from = null, to = null,
       }));
     }
     async function drawForm() {
-      const list = hold ? [] : await clientList();
+      const [list, all] = hold ? [[], []] : await Promise.all([clientList(), sessionTypes().catch(() => [])]);
+      const types = bookable(all);
+      st.typeId ??= types[0]?.id ?? null;
       const prefer = segmentedNav([['any', 'Any'], ['morning', 'Morning'], ['midday', 'Midday'], ['evening', 'Evening']], st.prefer, v => { st.prefer = v; run(); }, { label: 'Time of day' });
-      const kind = segmentedNav([['inperson', '1:1 in person'], ['video', 'Video']], st.kind, v => { st.kind = v; run(); }, { label: 'Kind' });
       const fromIn = h('input', { type: 'date', value: st.from, min: today, onchange: e => { st.from = e.target.value || today; if (st.to < st.from) { st.to = addDays(st.from, 13); toIn.value = st.to; } run(); } });
       const toIn = h('input', { type: 'date', value: st.to, min: st.from, onchange: e => { st.to = e.target.value || addDays(st.from, 13); run(); } });
       const length = h('select', { onchange: e => { st.minutes = Number(e.target.value) || null; run(); } },
         [[15, '15 min'], [30, '30 min'], [45, '45 min'], [60, '1 hour'], [90, '1½ hours']].map(([v, l]) => h('option', { value: String(v), selected: v === st.minutes }, l)));
       fill(form,
-        hold ? h('p', { class: 'small muted m0' }, `Holding time for ${hold.title || HOLD_WORD[hold.kind] || 'a consult'}. Holds block client slots and show on your calendar.`)
+        hold ? h('p', { class: 'muted m0' }, `Holding time for ${hold.title || HOLD_WORD[hold.kind] || 'a consult'}. Holds block client slots and show on your calendar.`)
           : field('Client', clientSelect(list, st.clientId, v => { st.clientId = v; run(); })),
-        hold ? field('Length', length) : field('Kind', kind),
+        hold ? field('Length', length) : types.length > 1 ? field('Session', typePick(types, st.typeId, v => { st.typeId = v; run(); })) : null,
         h('div', { class: 'grid2' }, field('From', fromIn), field('To', toIn)),
         field('Time of day', prefer));
     }
@@ -138,7 +153,7 @@ export function openFinder({ client = null, hold = null, from = null, to = null,
 /** A proposal for one suggested time, in a composer: read, edit, Send. The slot isn't held. */
 function proposeSlot(client, s) {
   const name = firstName(client.name) || 'there';
-  const text = `Hi ${name}, how does ${whenOf(s.start).replace(' · ', ' at ')} look for our next ${KIND_WORD[s.kind] === 'Video' ? 'video call' : 'session'}? If it suits, book it in the app soon: the slot isn't held for you.`;
+  const text = `Hi ${name}, would ${whenOf(s.start).replace(' · ', ' at ')} suit you for ${typeWord(s) === '1:1' ? 'our next session' : typeWord(s) === 'Video' ? 'our next video call' : s.typeName}? If so, book it in the app soon: the slot isn't held for you.`;
   slideOver(`Propose a time to ${name}`, (body, close) => {
     const c = composer({
       clientId: client.id, initial: text, label: `Message to ${client.name || name}`, placeholder: `Write to ${name}`,
@@ -148,9 +163,9 @@ function proposeSlot(client, s) {
         close();
       },
     });
-    body.append(h('p', { class: 'small muted' }, `${shortDay(londonParts(s.start).day)} ${londonParts(s.start).time} · ${KIND_WORD[s.kind] ?? s.kind}. Nothing is sent until you press Send.`), c.el);
+    body.append(h('p', { class: 'muted' }, `${shortDay(londonParts(s.start).day)} ${londonParts(s.start).time}, ${typeWord(s)}. Nothing is sent until you press Send.`), c.el);
     requestAnimationFrame(() => c.focus());
-  });
+  }, { guard: true });
 }
 
 // The deep link reopens the real finder (the panel host calls this when ?panel=finder:<id> is pasted).
@@ -162,12 +177,15 @@ registerPanel('finder', id => {
 // MARK: - Book a session (with "repeat weekly")
 
 /**
- * openBook({client, day, time, kind}): book a 1:1 in one of your slots, once
- * or weekly for N weeks (a standing series). Shows what a series skipped.
+ * openBook({client, day, time}): book a client in one of your slots, once or
+ * weekly for N weeks (a standing series), or put a group session in the
+ * calendar for people to join. Shows what a series skipped. With no time asked
+ * for it opens on the first day from `day` with one free.
+ * onDone(day): the day it was booked on.
  */
-export function openBook({ client = null, day = null, time = null, kind = 'inperson', onDone = null } = {}) {
+export function openBook({ client = null, day = null, time = null, onDone = null } = {}) {
   const today = todayLondon();
-  const st = { clientId: client?.id ?? null, day: day && day >= today ? day : today, kind, chosen: null, purpose: '', repeat: false, weeks: 8, want: time };
+  const st = { clientId: client?.id ?? null, day: day && day >= today ? day : today, typeId: null, chosen: null, purpose: '', repeat: false, weeks: 8, want: time, moved: null };
   slideOver('Book a session', (body, close) => {
     const head = h('div');
     const slotBox = h('div', { class: 'cal-slots' });
@@ -175,26 +193,35 @@ export function openBook({ client = null, day = null, time = null, kind = 'inper
     const status = h('div');
     const result = h('div');
     body.append(head, slotBox, summary, status, result);
-    let seq = 0;
-    const confirm = h('button', { type: 'button', class: 'btn primary', disabled: true, onclick: () => book() }, 'Confirm booking');
+    let seq = 0, types = [];
+    const type = () => types.find(t => t.id === st.typeId) ?? null;
+    const inGroup = () => type()?.kind === 'group';
+    const confirm = h('button', { type: 'button', class: 'btn primary', disabled: true, onclick: () => (inGroup() ? putInGroup() : book()) }, 'Confirm booking');
+    const note = h('span', { class: 'muted cal-foot-note' });
 
     async function drawHead() {
       const list = await clientList();
-      const strip = h('div', { class: 'cal-daystrip', role: 'group', 'aria-label': 'Day' });
+      const pick = types.length > 1 ? field('Session', typePick(types, st.typeId, v => { st.typeId = v; st.moved = null; drawHead().then(() => head.querySelector('[aria-checked="true"],select[aria-label="Session"]')?.focus()); if (inGroup()) drawGroup(); else loadSlots(); })) : null;
+      note.textContent = inGroup() ? 'Times are London. Clients join it in the app.' : 'Times are London. The client is told.';
+      if (inGroup()) { fill(head, pick); return; }
       const monday = mondayOf(st.day);
-      for (let i = 0; i < 7; i++) {
-        const d = addDays(monday, i);
-        strip.append(h('button', { type: 'button', class: 'cal-daypill' + (d === st.day ? ' on' : ''), disabled: d < today, 'aria-pressed': String(d === st.day), onclick: () => { st.day = d; st.want = null; drawHead(); loadSlots(); } },
-          h('span', { class: 'tiny' }, shortDay(d).split(' ')[0]), h('strong', null, shortDay(d).split(' ')[1])));
-      }
+      const strip = dayStrip(monday, st.day, null, d => { st.day = d; st.want = st.moved = null; drawHead(); loadSlots(); }, { min: today });
       fill(head,
         field('Client', clientSelect(list, st.clientId, v => { st.clientId = v; drawSummary(); })),
-        field('Kind', segmentedNav([['inperson', '1:1 in person'], ['video', 'Video call']], st.kind, v => { st.kind = v; loadSlots(); }, { label: 'Kind' })),
+        pick,
         h('div', { class: 'cal-weeknav' },
-          h('button', { type: 'button', class: 'ui-icon-btn', 'aria-label': 'Previous week', disabled: mondayOf(st.day) <= mondayOf(today), onclick: () => { st.day = addDays(st.day, -7) < today ? today : addDays(st.day, -7); drawHead(); loadSlots(); } }, icon('chevron_left', 18)),
-          h('span', { class: 'small muted' }, `Week of ${shortDay(monday)}`),
-          h('button', { type: 'button', class: 'ui-icon-btn', 'aria-label': 'Next week', onclick: () => { st.day = addDays(st.day, 7); drawHead(); loadSlots(); } }, icon('chevron_right', 18))),
+          h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Previous week', disabled: mondayOf(st.day) <= mondayOf(today), onclick: () => { st.moved = null; st.day = addDays(st.day, -7) < today ? today : addDays(st.day, -7); drawHead(); loadSlots(); } }, icon('chevron_left', 20)),
+          h('strong', null, `Week of ${shortDay(monday)}`),
+          h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Next week', onclick: () => { st.moved = null; st.day = addDays(st.day, 7); drawHead(); loadSlots(); } }, icon('chevron_right', 20))),
         strip);
+    }
+    /** The first day from here on with a time free, up to four weeks out. Stays put if there is none, or it can't tell. */
+    async function firstFree() {
+      const { slots } = await api('GET', `/api/slots?${q({ from: st.day, to: addDays(st.day, 27), typeId: st.typeId })}`).catch(() => ({ slots: [] }));
+      const next = slots.filter(s => s.open && Date.parse(s.start) > Date.now()).map(s => londonParts(s.start).day).sort()[0];
+      if (!next || next === st.day) return;
+      st.moved = st.day === today ? `No times left today. ${longDay(next)} is the next day with one free.` : `Nothing is free on ${longDay(st.day)}. This is the next day with a time.`;
+      st.day = next;
     }
     async function loadSlots() {
       const mine = ++seq;
@@ -202,64 +229,113 @@ export function openBook({ client = null, day = null, time = null, kind = 'inper
       fill(slotBox, skeleton('lines', { rows: 2 }));
       drawSummary();
       try {
-        const { slots } = await api('GET', `/api/slots?${q({ from: st.day, to: st.day, kind: st.kind })}`);
+        const { slots } = await api('GET', `/api/slots?${q({ from: st.day, to: st.day, typeId: st.typeId })}`);
         if (mine !== seq) return;
         const upcoming = slots.filter(s => Date.parse(s.start) > Date.now());
         if (st.want) st.chosen = upcoming.find(s => s.open && londonParts(s.start).time === st.want) ?? null;
-        if (!upcoming.length) { fill(slotBox, h('p', { class: 'small faint' }, 'No hours on this day for this kind of session. Edit your hours under Availability.')); drawSummary(); return; }
-        fill(slotBox, h('div', { class: 'cal-slotgrid' }, upcoming.map(s => h('button', {
+        if (!upcoming.length) {
+          fill(slotBox, slots.length ? h('p', { class: 'muted' }, 'No times left today.')
+            : h('div', { class: 'row cal-none' }, h('span', { class: 'muted grow' }, `You have no hours on this day${types.length > 1 && type() ? ` for ${type().name}` : ''}.`), button('Your hours', () => openAvailability({ onSaved: loadSlots }))));
+          drawSummary(); return;
+        }
+        fill(slotBox, st.moved ? h('p', { class: 'muted' }, st.moved) : null, h('div', { class: 'cal-slotgrid' }, upcoming.map(s => h('button', {
           type: 'button', class: 'cal-slot' + (st.chosen?.start === s.start ? ' on' : '') + (s.open ? '' : ' taken'), disabled: !s.open,
-          title: s.open ? `${spanOf(s.start, s.end)} · ${s.location || KIND_WORD[s.kind]}` : `Not free: ${s.reason}`, 'aria-pressed': String(st.chosen?.start === s.start),
+          title: s.open ? `${spanOf(s.start, s.end)}, ${s.location || typeWord(s)}` : `Not free: ${s.reason}`, 'aria-pressed': String(st.chosen?.start === s.start),
           onclick: () => { st.chosen = s; loadSlotsPaint(); drawSummary(); },
-        }, h('span', { class: 't-num' }, londonParts(s.start).time), s.open ? null : h('span', { class: 'cal-slot-why' }, s.reason)))));
+        }, h('span', { class: 'cal-slot-at' }, londonParts(s.start).time), s.open ? null : h('span', { class: 'cal-slot-why' }, s.reason)))));
         drawSummary();
-      } catch (err) { if (mine === seq) fill(slotBox, errorLine(err)); }
+      } catch (err) { if (mine === seq) fill(slotBox, failed(err, loadSlots)); }
     }
     const loadSlotsPaint = () => slotBox.querySelectorAll('.cal-slot').forEach(b => {
-      const on = b.querySelector('.t-num')?.textContent === (st.chosen && londonParts(st.chosen.start).time);
+      const on = b.querySelector('.cal-slot-at')?.textContent === (st.chosen && londonParts(st.chosen.start).time);
       b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on));
     });
     function drawSummary() {
       confirm.disabled = !st.chosen || !st.clientId;
       confirm.textContent = st.repeat ? `Book ${st.weeks} weeks` : 'Confirm booking';
       const weeks = num(st.weeks, { min: '2', max: '26', step: '1', 'aria-label': 'Weeks', oninput: e => { st.weeks = Math.max(2, Math.min(26, Number(e.target.value) || 2)); drawSummaryText(); } });
-      const text = h('div', { class: 'small' });
+      const text = h('div', { 'aria-live': 'polite' });
       const drawSummaryText = () => {
         confirm.textContent = st.repeat ? `Book ${st.weeks} weeks` : 'Confirm booking';
-        fill(text, st.chosen ? `${longDay(londonParts(st.chosen.start).day)} · ${spanOf(st.chosen.start, st.chosen.end)}${st.repeat ? `, then weekly for ${st.weeks} weeks` : ''}` : 'Pick a time');
+        fill(text, st.chosen ? `${longDay(londonParts(st.chosen.start).day)}, ${spanOf(st.chosen.start, st.chosen.end)}${st.repeat ? `, then weekly for ${st.weeks} weeks` : ''}` : 'Pick a time');
       };
       drawSummaryText();
       fill(summary,
         field('Purpose', h('select', { onchange: e => { st.purpose = e.target.value; } },
           [['', 'None'], ['planning', 'Planning session'], ['review', 'Accountability session']].map(([v, l]) => h('option', { value: v, selected: v === st.purpose }, l)))),
-        h('div', { class: 'cal-repeat' }, switchRow('Repeat weekly', st.repeat, on => { st.repeat = on; drawSummary(); }, { detail: 'A standing session. Clashes are skipped and listed.' }),
-          st.repeat ? h('label', { class: 'cal-weeks' }, weeks, h('span', { class: 'small muted' }, 'weeks')) : null),
-        h('div', { class: 'cal-book-line' }, icon('event_available', 18), text));
+        h('div', { class: 'cal-repeat' }, switchRow('Repeat weekly', st.repeat, on => { st.repeat = on; drawSummary(); }, { detail: 'The same time each week. Clashes are skipped and listed.' }),
+          st.repeat ? h('label', { class: 'cal-weeks' }, weeks, h('span', { class: 'muted' }, 'weeks')) : null),
+        h('div', { class: 'cal-book-line' }, text));
+    }
+    // A group session: not from the hours, but where the coach puts it.
+    const g = { title: null, time: time ?? '18:00', minutes: null, places: 8, place: null, weekly: false };
+    function drawGroup() {
+      const t = type();
+      seq++; st.chosen = null;
+      fill(status); confirm.disabled = false;
+      const say = () => { confirm.textContent = g.weekly ? `Add ${st.weeks} weeks` : 'Add to the calendar'; };
+      const weeks = h('label', { class: 'cal-weeks' }, num(st.weeks, { min: '2', max: '26', step: '1', 'aria-label': 'Weeks', oninput: e => { st.weeks = Math.max(2, Math.min(26, Number(e.target.value) || 2)); say(); } }), h('span', { class: 'muted' }, 'weeks'));
+      weeks.hidden = !g.weekly;
+      fill(slotBox,
+        field('What clients see', h('input', { value: g.title ?? t.name, maxlength: '80', oninput: e => { g.title = e.target.value; } })),
+        h('div', { class: 'grid2' },
+          field('Day', h('input', { type: 'date', value: st.day, min: today, onchange: e => { st.day = e.target.value; } })),
+          field('Starts', h('input', { type: 'time', value: g.time, step: '900', onchange: e => { g.time = e.target.value; } })),
+          field('Length', lengthPick(g.minutes ?? t.minutes, v => { g.minutes = v; })),
+          field('Places', num(g.places, { min: '1', max: '100', oninput: e => { g.places = Number(e.target.value); } }))),
+        field('Where', h('input', { value: g.place ?? t.place, maxlength: '80', placeholder: 'The park, or the gym', oninput: e => { g.place = e.target.value; } })));
+      fill(summary, h('div', { class: 'cal-repeat' }, switchRow('Every week', g.weekly, on => { g.weekly = on; weeks.hidden = !on; say(); }, { detail: 'The same day and time each week. Weeks that clash are skipped.' }), weeks));
+      say();
+    }
+    async function putInGroup() {
+      await busy(confirm, status, async () => {
+        const t = type(), title = (g.title ?? t.name).trim();
+        if (!title) throw wrong('Give it a name.', slotBox.querySelector('input'));
+        if (!st.day || !g.time) throw wrong('Choose the day and when it starts.', slotBox.querySelector('input[type="date"]'));
+        if (!(g.places >= 1 && g.places <= 100)) throw wrong('Say how many places there are, from 1 to 100.', slotBox.querySelector('input[type="number"]'));
+        const start = londonIso(st.day, g.time), minutes = g.minutes ?? t.minutes;
+        if (Date.parse(start) <= Date.now()) throw wrong('That time has passed.', slotBox.querySelector('input[type="time"]'));
+        const send = { typeId: t.id, title, start, end: new Date(Date.parse(start) + minutes * 60_000).toISOString(), capacity: g.places, location: (g.place ?? t.place).trim() };
+        let out;
+        if (g.weekly) out = await api('POST', '/api/classes', { ...send, weeks: st.weeks });
+        else {
+          try { out = await api('POST', '/api/classes', send); } catch (err) {
+            if (err.status !== 409 || !/^That time won/.test(err.message)) throw err;
+            if (!(await confirmBox('Add it anyway?', { ok: 'Add it', detail: `${err.message}.` }))) return;
+            out = await api('POST', '/api/classes', { ...send, anyway: true });
+          }
+        }
+        const missed = out.skipped ?? [];
+        toast(`${title} added${out.booked ? ` for ${out.booked.length} ${out.booked.length === 1 ? 'week' : 'weeks'}` : ''}${missed.length ? `. Skipped ${missed.slice(0, 3).map(x => shortDay(londonParts(x.start).day)).join(', ')}${missed.length > 3 ? ` and ${missed.length - 3} more` : ''}` : ''}`);
+        changed(); onDone?.(st.day); close();
+      });
     }
     async function book() {
       await busy(confirm, status, async () => {
         const c = clientById(st.clientId);
         if (st.repeat) {
-          const out = await api('POST', '/api/bookings/series', { clientId: st.clientId, kind: st.kind, start: st.chosen.start, minutes: Math.round((Date.parse(st.chosen.end) - Date.parse(st.chosen.start)) / 60_000), weeks: st.weeks, purpose: st.purpose || null });
+          const out = await api('POST', '/api/bookings/series', { clientId: st.clientId, kind: st.chosen.kind, typeId: st.chosen.typeId, start: st.chosen.start, minutes: Math.round((Date.parse(st.chosen.end) - Date.parse(st.chosen.start)) / 60_000), weeks: st.weeks, purpose: st.purpose || null });
           changed();
           fill(result, h('div', { class: 'cal-series-result' },
             h('div', { class: 'strong' }, `${out.booked.length} sessions booked`),
-            out.skipped.length ? [h('p', { class: 'small muted' }, `Skipped ${out.skipped.length}:`), h('ul', { class: 'cal-skips' }, out.skipped.map(s => h('li', null,
+            out.skipped.length ? [h('p', { class: 'muted' }, `Skipped ${out.skipped.length}:`), h('ul', { class: 'cal-skips' }, out.skipped.map(s => h('li', null,
               h('span', null, `${shortDay(londonParts(s.start).day)}: ${s.reason}`),
-              button('Find another time', () => openFinder({ client: c || { id: st.clientId, name: 'Client' }, from: londonParts(s.start).day, to: addDays(londonParts(s.start).day, 6) }), { small: true }))))] : h('p', { class: 'small muted' }, 'Every week was free.')));
+              button('Find another time', () => openFinder({ client: c || { id: st.clientId, name: 'Client' }, from: londonParts(s.start).day, to: addDays(londonParts(s.start).day, 6) }), { small: true }))))] : h('p', { class: 'muted' }, 'Every week was free.')));
           toast(`Booked ${out.booked.length} weekly sessions${out.skipped.length ? `, ${out.skipped.length} skipped` : ''}`);
-          onDone?.();
+          onDone?.(londonParts(st.chosen.start).day);
           if (!out.skipped.length) close();
         } else {
-          await api('POST', '/api/bookings', { clientId: st.clientId, kind: st.kind, start: st.chosen.start, purpose: st.purpose || null });
+          if (!(await bookOne({ clientId: st.clientId, kind: st.chosen.kind, typeId: st.chosen.typeId, start: st.chosen.start, purpose: st.purpose || null }))) return;
           toast(`Booked ${firstName(c?.name)} · ${whenOf(st.chosen.start)}`);
-          changed(); onDone?.(); close();
+          changed(); onDone?.(londonParts(st.chosen.start).day); close();
         }
       });
     }
-    drawHead().then(loadSlots);
-    return h('div', { class: 'cal-foot' }, h('span', { class: 'tiny faint' }, 'Times are London. The client is told.'), confirm);
-  }, { className: 'cal-panel' });
+    fill(slotBox, skeleton('lines', { rows: 2 }));
+    sessionTypes().catch(() => []).then(list => { types = list.filter(t => t.active); st.typeId = (bookable(types)[0] ?? types[0])?.id ?? null; return time || inGroup() ? null : firstFree(); })
+      .then(drawHead).then(() => (inGroup() ? drawGroup() : loadSlots()));
+    return h('div', { class: 'cal-foot' }, note, confirm);
+  }, { className: 'cal-panel', guard: true });
 }
 
 // MARK: - Hold time
@@ -280,7 +356,7 @@ export function openHold({ start = null, end = null, kind = 'admin', title = '',
         field('Starts', h('input', { type: 'time', value: st.time, step: '900', onchange: e => { st.time = e.target.value; } }))),
       field('Length', h('select', { onchange: e => { st.minutes = Number(e.target.value); } },
         [[15, '15 min'], [30, '30 min'], [45, '45 min'], [60, '1 hour'], [90, '1½ hours'], [120, '2 hours'], [180, '3 hours'], [240, '4 hours']].map(([v, l]) => h('option', { value: String(v), selected: v === st.minutes }, l)))),
-      h('p', { class: 'small muted' }, 'A hold blocks client booking slots, shows on your calendar and in the diary.'),
+      h('p', { class: 'muted' }, 'Clients can’t book over it. It shows on your calendar and in your diary.'),
       status);
     draw();
     const save = h('button', { type: 'button', class: 'btn primary', onclick: () => busy(save, status, async () => {
@@ -290,7 +366,7 @@ export function openHold({ start = null, end = null, kind = 'admin', title = '',
       toast(`Held ${whenOf(s)}`); changed(); onDone?.(); close();
     }) }, 'Hold this time');
     return h('div', { class: 'cal-foot' }, button('Find a free time', () => { close(); openFinder({ hold: { kind: st.kind, title: st.title, leadId } }); }), save);
-  }, { className: 'cal-panel' });
+  }, { className: 'cal-panel', guard: true });
 }
 
 // MARK: - Reschedule (F21)
@@ -305,17 +381,16 @@ export function confirmMove(b, start, { reason = null } = {}) {
     const status = h('div');
     fill(body,
       h('div', { class: 'cal-move' },
-        h('div', { class: 'cal-move-from' }, h('div', { class: 'tiny faint' }, 'From'), h('div', { class: 'strong' }, whenOf(b.start))),
-        icon('chevron_right', 20),
-        h('div', { class: 'cal-move-to' }, h('div', { class: 'tiny faint' }, 'To'), h('div', { class: 'strong' }, `${shortDay(londonParts(start).day)} · ${spanOf(start, end)}`))),
-      reason ? h('p', { class: 'cal-warn' }, icon('warning', 16), `Heads up: ${reason}. The server checks again.`) : null,
+        h('div', { class: 'cal-move-from' }, h('div', null, 'From'), h('div', { class: 'cal-move-at' }, whenOf(b.start).replace(' · ', ', '))),
+        h('div', { class: 'cal-move-to' }, h('div', null, 'To'), h('div', { class: 'cal-move-at' }, `${shortDay(londonParts(start).day)}, ${londonParts(start).time}`))),
+      reason ? h('p', { class: 'cal-warn' }, icon('warning', 20), `Watch out: ${reason}.`) : null,
       b.client ? field(`Message to ${first}`, msg, 'Sent from you when the move is saved. Leave it empty to only notify the app.') : null,
       status);
     const ok = h('button', { type: 'button', class: 'btn primary', onclick: () => busy(ok, status, async () => {
       await api('POST', `/api/bookings/${enc(b.id)}/reschedule`, { start, message: msg.value.trim() || null });
       toast(`Moved to ${whenOf(start)}`); changed(); close(true);
     }) }, 'Move it');
-    return h('div', { class: 'row end' }, button('Cancel', () => close(false)), ok);
+    return h('div', { class: 'row end' }, button('Cancel', () => close.leave()), ok);
   }).then(v => v === true);
 }
 
@@ -325,8 +400,8 @@ export function moveSheet(b) {
   return sheet('Move to…', (body, close) => {
     const day = h('input', { type: 'date', value: p.day, min: todayLondon() });
     const time = h('input', { type: 'time', value: p.time, step: '900' });
-    fill(body, h('div', { class: 'grid2' }, field('Day', day), field('Starts', time)), h('p', { class: 'small muted' }, 'Or drag the session on the calendar.'));
-    return h('div', { class: 'row end' }, button('Cancel', () => close(false)), button('Next', async () => {
+    fill(body, h('div', { class: 'grid2' }, field('Day', day), field('Starts', time)), h('p', { class: 'muted' }, 'On a bigger screen you can also drag it on the calendar.'));
+    return h('div', { class: 'row end' }, button('Cancel', () => close.leave()), button('Next', async () => {
       if (!day.value || !time.value) return;
       close(false);
       await confirmMove(b, londonIso(day.value, time.value));
@@ -344,41 +419,41 @@ export function openConflicts() {
       try {
         const { conflicts, ignored } = await api('GET', `/api/calendar/conflicts?${q({ from, to: addDays(from, 41) })}`);
         draw(conflicts, ignored);
-      } catch (err) { fill(body, errorLine(err)); }
+      } catch (err) { fill(body, failed(err, load)); }
     };
     function draw(list, ignored) {
-      if (!list.length) { fill(body, emptyHero({ icon: 'event_available', title: 'No clashes.', line: `Nothing overlaps in the next six weeks${ignored.length ? ` (${ignored.length} ignored)` : ''}.` })); return; }
-      fill(body, h('p', { class: 'small muted m0' }, `${list.length} in the next six weeks. Fix or ignore each one; your clients never see them.`),
+      if (!list.length) { fill(body, emptyHero({ title: 'No clashes', line: `Nothing overlaps in the next six weeks${ignored.length ? ` (${ignored.length} ignored)` : ''}.` })); return; }
+      fill(body, h('p', { class: 'muted m0' }, `${list.length} in the next six weeks. Fix or ignore each one. Your clients never see them.`),
         h('ol', { class: 'cal-conflicts' }, list.map(c => {
           const status = h('div');
           const bookingSide = [c.a, c.b].find(x => x.type === 'booking');
           const fixes = [];
           if (bookingSide) {
-            fixes.push(button(h('span', { class: 'row gap4' }, icon('travel_explore', 16), 'Move'), async () => {
+            fixes.push(button('Move it', async () => {
               const b = await findBookingNear(bookingSide.id, bookingSide.start);
               if (!b) { toast('That session has gone.', { error: true }); load(); return; }
               close();
               if (b.client && b.kind !== 'group') openFinder({ client: b.client, from: londonParts(b.start).day });
               else moveSheet(b);
-            }, { small: true }));
+            }));
             fixes.push(button('Cancel session', async e => {
               if (!(await confirmBox('Cancel this session?', { ok: 'Cancel it', danger: true, detail: 'The client is told. As the coach, the credit comes back.' }))) return;
               await busy(e.target, status, async () => { await api('DELETE', `/api/bookings/${enc(bookingSide.id)}`); toast('Cancelled'); changed(); load(); });
-            }, { small: true }));
+            }));
           }
-          if (c.kind === 'timeOff') fixes.push(button('Edit time off', () => { close(); go('/account/calendars'); }, { small: true }));
+          if (c.kind === 'timeOff') fixes.push(button('Edit time off', () => { close(); go('/account/calendars'); }));
           fixes.push(button('Ignore this clash', async e => {
             await busy(e.target, status, async () => {
               await api('POST', '/api/calendar/conflicts/ignore', { key: c.key });
               toast('Clash ignored. It stays hidden while both sides are unchanged.');
               changed(); load();
             });
-          }, { small: true }));
+          }, { kind: 'text' }));
           const b = c.b;
           return h('li', { class: `cal-conflict sev-${c.severity}` },
-            h('div', { class: 'cal-conflict-top' }, severityPill(c.severity), h('span', { class: 'tiny faint' }, whenOf(c.a.start))),
+            h('div', { class: 'cal-conflict-top' }, severityPill(c.severity), h('span', null, whenOf(c.a.start).replace(' · ', ', '))),
             h('p', { class: 'cal-conflict-text' }, conflictWords(c)),
-            b.type === 'external' ? h('p', { class: 'tiny faint m0' }, `From your ${b.label || 'connected'} calendar${b.allDay ? ' · all day' : ''}`) : null,
+            b.type === 'external' ? h('p', { class: 'muted m0' }, `From your ${b.label || 'connected'} calendar${b.allDay ? ', all day' : ''}`) : null,
             h('div', { class: 'cal-conflict-fixes' }, fixes), status);
         })));
     }
@@ -387,12 +462,12 @@ export function openConflicts() {
 }
 registerPanel('conflicts', () => { queueMicrotask(() => openConflicts()); return null; });
 
-/** "Sam Carter 1:1 Tue 07:00 overlaps *Dentist* (Google)": the other side in italics. */
+/** "Sam Carter 1:1 Tue 07:00 overlaps *Dentist* (Google)": the other side in heavier type. */
 function conflictWords(c) {
   const b = c.b;
   const i = b.title ? c.text.lastIndexOf(b.title) : -1;
   if (i < 0) return c.text;
-  return [c.text.slice(0, i), h('em', null, b.title), c.text.slice(i + b.title.length)];
+  return [c.text.slice(0, i), h('b', null, b.title), c.text.slice(i + b.title.length)];
 }
 
 /** Find one booking by id around a hint day (there is no GET by id). */
@@ -413,29 +488,58 @@ const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 /** The whole availability form into `box`; resolves when loaded. `onSaved` after a save. */
 export async function availabilityForm(box, { onSaved = null, compact = false } = {}) {
   fill(box, skeleton('card', { rows: 4 }));
-  let rules, p;
+  let rules, p, types;
   try {
-    const [a, b] = await Promise.all([api('GET', '/api/availability'), api('GET', '/api/calendar/prefs')]);
+    const [a, b, all] = await Promise.all([api('GET', '/api/availability'), api('GET', '/api/calendar/prefs'), sessionTypes()]);
+    types = all.filter(t => t.kind !== 'group');
     rules = a.rules.map(r => ({ ...r })).sort((x, y) => x.weekday - y.weekday || x.start.localeCompare(y.start));
     p = { ...b.prefs };
-  } catch (err) { fill(box, errorLine(err)); return; }
+  } catch (err) { fill(box, failed(err, () => availabilityForm(box, { onSaved, compact }))); return; }
   const status = h('div');
   const list = h('div', { class: 'cal-rules' });
-  const drawRules = () => fill(list, rules.length ? rules.map(r => {
+  const typeOf = r => types.find(t => t.id === (r.typeId ?? r.kind));
+  const own = t => rules.filter(r => typeOf(r) === t);
+  /** "Mon to Fri 07:00 to 19:00, Sat 08:00 to 12:00": the days that share the same times, together. */
+  const hoursWords = t => {
+    const by = new Map();
+    for (const r of own(t)) { const at = `${r.start} to ${r.end}`; by.set(at, [...(by.get(at) ?? []), r]); }
+    return [...by].map(([at, rs]) => `${daysWords(rs)} ${at}`).join(', ') || 'No hours yet';
+  };
+  // Each session on one line that says when it can be booked and opens to change it; one that is switched off is last.
+  const shown = [...types.filter(t => t.active), ...types.filter(t => !t.active && own(t).length)], opened = new Set(shown.length === 1 ? [shown[0].id] : []);
+  const drawRules = (focus = null) => {
+    fill(list, shown.length ? shown.map(t => {
+      const open = opened.has(t.id), mine = own(t);
+      return h('section', { class: `cal-hrs${open ? ' open' : ''}`, 'data-type': t.id },
+        h('button', { type: 'button', class: 'cal-hrs-head', 'aria-expanded': String(open), onclick: () => { if (open) opened.delete(t.id); else opened.add(t.id); drawRules([t.id, '.cal-hrs-head']); } },
+          h('span', { class: 'grow' }, h('span', { class: 'ui-name' }, t.name), h('span', { class: 'cal-hrs-when' }, `${t.active ? '' : 'Switched off. '}${hoursWords(t)}`)), icon('expand_more', 20)),
+        open ? h('div', { class: 'cal-hrs-in' }, mine.map(ruleRow), h('div', { class: 'cal-hrs-do' },
+          h('button', { type: 'button', class: 'btn small', onclick: () => {
+            const last = mine.at(-1);
+            rules.push({ weekday: Math.min((last?.weekday ?? 0) + 1, 7), start: last?.start ?? '07:00', end: last?.end ?? '19:00', kind: t.kind, typeId: t.id, slotMinutes: last?.slotMinutes ?? t.minutes, location: last?.location ?? t.place });
+            drawRules([t.id, '.cal-rule:last-of-type select']);
+          } }, icon('add', 18), mine.length ? 'Add a day' : 'Add hours'),
+          mine.length ? null : types.filter(x => x !== t && x.active && own(x).length).slice(0, 2).map(x => h('button', { type: 'button', class: 'btn small', onclick: () => {
+            rules.push(...own(x).filter(r => minutesOf(r.end) - minutesOf(r.start) >= t.minutes).map(r => ({ weekday: r.weekday, start: r.start, end: r.end, kind: t.kind, typeId: t.id, slotMinutes: t.minutes, location: t.place })));
+            drawRules([t.id, '.cal-rule select']);
+          } }, `Same as ${x.name}`)))) : null);
+    }) : h('p', { class: 'muted' }, 'Add a session type first. Then say when it can be booked.'));
+    if (focus) list.querySelector(`[data-type="${CSS.escape(focus[0])}"] ${focus[1]}`)?.focus();
+  };
+  const ruleRow = r => {
     const set = key => e => { r[key] = e.target.value; };
     return h('div', { class: 'cal-rule' },
       h('select', { 'aria-label': 'Day', onchange: e => { r.weekday = Number(e.target.value); } }, WEEKDAYS.map((w, i) => h('option', { value: String(i + 1), selected: r.weekday === i + 1 }, w))),
       h('input', { type: 'time', step: '300', value: r.start, 'aria-label': 'Start', onchange: set('start') }),
       h('span', { class: 'faint', 'aria-hidden': 'true' }, '–'),
       h('input', { type: 'time', step: '300', value: r.end, 'aria-label': 'End', onchange: set('end') }),
-      h('select', { 'aria-label': 'Kind', onchange: e => { r.kind = e.target.value; } }, [['inperson', 'In person'], ['video', 'Video']].map(([v, l]) => h('option', { value: v, selected: r.kind === v }, l))),
-      h('label', { class: 'cal-rule-len' }, num(r.slotMinutes, { min: '15', max: '240', step: '5', 'aria-label': 'Slot minutes', oninput: e => { r.slotMinutes = Number(e.target.value); } }), h('span', { class: 'tiny faint' }, 'min')),
-      h('input', { value: r.location ?? '', maxlength: '80', placeholder: r.kind === 'video' ? 'Video call' : 'Studio 2', 'aria-label': 'Location', oninput: set('location') }),
-      h('button', { type: 'button', class: 'ui-icon-btn', 'aria-label': 'Remove these hours', onclick: () => { rules.splice(rules.indexOf(r), 1); drawRules(); } }, icon('delete', 18)));
-  }) : h('p', { class: 'small faint' }, 'No hours: clients can’t book until you add some.'));
+      h('label', { class: 'cal-rule-len' }, num(r.slotMinutes, { min: '15', max: '240', step: '5', 'aria-label': 'How long each one is, in minutes', oninput: e => { r.slotMinutes = Number(e.target.value); } }), h('span', { class: 'muted' }, 'min')),
+      h('input', { value: r.location ?? '', maxlength: '80', placeholder: r.kind === 'video' ? 'Video call' : 'Where', 'aria-label': 'Where', oninput: set('location') }),
+      h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Remove these hours', onclick: () => { rules.splice(rules.indexOf(r), 1); drawRules([typeOf(r).id, '.cal-hrs-do .btn']); } }, icon('delete', 20)));
+  };
   drawRules();
   const n = (key, label, hint, { min = 0, max = 60, unit = 'min', nullable = false } = {}) => field(label, h('span', { class: 'cal-num' },
-    num(p[key], { min: String(min), max: String(max), placeholder: nullable ? 'No limit' : '0', oninput: e => { p[key] = e.target.value === '' && nullable ? null : Number(e.target.value); } }), h('span', { class: 'small faint' }, unit)), hint);
+    num(p[key], { min: String(min), max: String(max), placeholder: nullable ? 'No limit' : '0', oninput: e => { p[key] = e.target.value === '' && nullable ? null : Number(e.target.value); } }), h('span', { class: 'muted' }, unit)), hint);
   const fee = key => moneyInput({ value: p[key], label: key === 'cancelFeePence' ? 'Late-cancel fee' : 'No-show fee', onChange: v => { p[key] = v ?? 0; } });
   const save = h('button', { type: 'button', class: 'btn primary', onclick: () => busy(save, status, async () => {
     const clean = rules.map(r => ({ ...r, slotMinutes: Number(r.slotMinutes), location: r.location || '' }));
@@ -445,26 +549,22 @@ export async function availabilityForm(box, { onSaved = null, compact = false } 
     body.cancelForfeitCredit = !!p.cancelForfeitCredit;
     const out = await api('PUT', '/api/calendar/prefs', body);
     p = { ...out.prefs };
-    toast('Availability saved'); changed(); onSaved?.();
-  }) }, 'Save availability');
+    toast('Hours saved'); changed(); onSaved?.();
+  }) }, 'Save your hours');
   fill(box,
     h('section', { class: 'cal-set' },
-      h('header', null, h('h3', null, 'Weekly hours'), h('p', { class: 'small muted' }, 'When clients can book. Times are London; existing bookings stay put.')),
-      list, h('div', null, button(h('span', { class: 'row gap4' }, icon('add', 16), 'Add hours'), () => {
-        const last = rules.at(-1);
-        rules.push({ weekday: Math.min((last?.weekday ?? 0) + 1, 7), start: last?.start ?? '07:00', end: last?.end ?? '19:00', kind: last?.kind ?? 'inperson', slotMinutes: last?.slotMinutes ?? 60, location: last?.location ?? 'Studio 2' });
-        drawRules();
-      }, { small: true }))),
+      h('header', null, h('h3', null, 'Weekly hours'), h('p', { class: 'muted' }, shown.length > 1 ? 'When clients can book each kind of session. Press one to change it. What is already booked stays.' : 'When clients can book. What is already booked stays.')),
+      list),
     h('section', { class: 'cal-set' },
-      h('header', null, h('h3', null, 'Buffers and limits'), h('p', { class: 'small muted' }, p.configured ? 'Breathing room between sessions, and how late clients can book.' : 'Not set yet: nothing is applied until you save. We suggest a 10-minute buffer and 12 hours’ notice.')),
+      h('header', null, h('h3', null, 'Room and limits'), h('p', { class: 'muted' }, p.configured ? 'Room between sessions, and how late clients can book.' : 'Not set yet. Nothing is applied until you save. Ten minutes around a session and 12 hours’ notice is a good start.')),
       h('div', { class: compact ? 'grid2' : 'grid3' },
-        n('bufferBefore', 'Buffer before', 'Kept free before each session.'),
-        n('bufferAfter', 'Buffer after', 'Kept free after each session.'),
+        n('bufferBefore', 'Free time before', 'Kept clear before each session.'),
+        n('bufferAfter', 'Free time after', 'Kept clear after each session.'),
         n('travelGap', 'Travel gap', 'In person after a video call.', { max: 120 }),
         n('minNoticeHours', 'Minimum notice', 'Clients can’t book sooner.', { max: 168, unit: 'hours' }),
         n('maxPerDay', 'Most sessions a day', 'Empty for no limit.', { min: 1, max: 20, unit: 'a day', nullable: true }))),
     h('section', { class: 'cal-set' },
-      h('header', null, h('h3', null, 'Cancellation policy'), h('p', { class: 'small muted' }, 'Shown to clients when they book. Fees only ever make a draft invoice line for you to confirm.')),
+      h('header', null, h('h3', null, 'Cancellation policy'), h('p', { class: 'muted' }, 'Shown to clients when they book. Fees only ever make a draft invoice line for you to confirm.')),
       h('div', { class: compact ? 'grid2' : 'grid3' },
         n('cancelNoticeHours', 'Notice to cancel', 'Later than this is a late cancel.', { max: 168, unit: 'hours' }),
         field('Late-cancel fee', fee('cancelFeePence')),
@@ -475,11 +575,11 @@ export async function availabilityForm(box, { onSaved = null, compact = false } 
 }
 
 /** The availability form in a wide slide-over (from /schedule). */
-export function openAvailability() {
-  slideOver('Availability and rules', body => { availabilityForm(body, { compact: true }); }, { wide: true, className: 'cal-panel' });
+export function openAvailability({ onSaved = null } = {}) {
+  slideOver('Your hours', body => { availabilityForm(body, { compact: true, onSaved }); }, { wide: true, className: 'cal-panel' });
 }
 
-registerSettingsSection({ id: 'availability', label: 'Availability', icon: 'schedule', order: 31, render: box => availabilityForm(box) });
+registerSettingsSection({ id: 'availability', label: 'Your hours', icon: 'schedule', order: 31, render: box => availabilityForm(box) });
 
 // MARK: - Settings › Calendars (F20)
 
@@ -489,19 +589,18 @@ async function calendarsSection(box) {
   const sources = h('div', { class: 'cal-sources' });
   const connect = h('div');
   const off = h('div');
-  box.replaceChildren(
-    h('header', { class: 'cal-set-intro' }, h('h2', { class: 't-title' }, 'Calendars'),
-      h('p', { class: 'muted' }, 'Your personal calendar’s busy time blocks out the slots clients can book, and the desk warns you about clashes. Only “busy” is kept unless you ask for titles.')),
+  box.append(
+    h('p', null, 'Your personal calendar’s busy time blocks out the slots clients can book, and the desk warns you about clashes. Only “busy” is kept unless you ask for titles.'),
     h('section', { class: 'cal-set' }, h('header', null, h('h3', null, 'Connected')), sources),
     h('section', { class: 'cal-set' }, h('header', null, h('h3', null, 'Connect a calendar')), connect),
-    h('section', { class: 'cal-set' }, h('header', null, h('h3', null, 'Time off'), h('p', { class: 'small muted' }, 'Holidays and days away. Nobody can book inside them.')), off));
+    h('section', { class: 'cal-set' }, h('header', null, h('h3', null, 'Time off'), h('p', { class: 'muted' }, 'Holidays and days away. Nobody can book inside them.')), off));
   drawConnect(connect, () => loadSources());
   const loadSources = async () => {
     fill(sources, skeleton('table', { rows: 2 }));
     try {
       const out = await api('GET', '/api/calendar/sources');
       fill(sources, out.sources.length ? out.sources.map(s => sourceRow(s, loadSources)) : h('p', { class: 'small faint' }, 'None yet. Connect Google, Outlook or Apple below.'));
-    } catch (err) { fill(sources, errorLine(err)); }
+    } catch (err) { fill(sources, failed(err, loadSources)); }
   };
   loadSources();
   timeOffBlock(off);
@@ -509,8 +608,8 @@ async function calendarsSection(box) {
 
 function sourceRow(s, reload) {
   const status = h('div');
-  const state = !s.active ? ['Paused', 'data', 'pause_circle'] : !s.ok ? ['Not syncing', 'urgent', 'error'] : s.lastError ? ['Synced with a warning', 'attention', 'warning'] : ['Synced', 'ok', 'check_circle'];
-  const more = h('button', { type: 'button', class: 'ui-icon-btn', 'aria-label': `More for ${s.label}`, onclick: e => menu(e.currentTarget, [
+  const state = !s.active ? ['Paused', 'data'] : !s.ok ? ['Not syncing', 'urgent'] : s.lastError ? ['Synced with a warning', 'attention'] : ['Synced', 'ok'];
+  const more = h('button', { type: 'button', class: 'icon-btn', 'aria-label': `More for ${s.label}`, onclick: e => menu(e.currentTarget, [
     { label: s.showTitles ? 'Hide event titles' : 'Show event titles to me', icon: s.showTitles ? 'visibility_off' : 'visibility', onclick: () => patch({ showTitles: !s.showTitles }) },
     { label: s.active ? 'Pause' : 'Resume', icon: s.active ? 'pause' : 'play_arrow', onclick: () => patch({ active: !s.active }) },
     'sep',
@@ -520,25 +619,25 @@ function sourceRow(s, reload) {
       if (!(await confirmBox(`Remove ${s.label}?`, { ok: 'Remove', danger: true, detail: 'Its busy time stops blocking your slots. The address is deleted.' }))) return;
       await busy(null, status, async () => { await api('DELETE', `/api/calendar/sources/${enc(s.id)}`); toast('Calendar removed'); changed(); reload(); });
     } },
-  ], { label: s.label }) }, icon('more_horiz', 18));
+  ], { label: s.label }) }, icon('more_horiz', 20));
   const patch = body => busy(null, status, async () => { await api('PATCH', `/api/calendar/sources/${enc(s.id)}`, body); changed(); reload(); });
   // The demo's calendars are simulated: nothing to fetch, so no button that can only fail.
-  const sync = deskState.me?.isDemo ? null : h('button', { type: 'button', class: 'btn small', onclick: () => busy(sync, status, async () => { await api('POST', `/api/calendar/sources/${enc(s.id)}/sync`); toast('Synced'); changed(); reload(); }) }, icon('sync', 16), 'Sync now');
+  const sync = deskState.me?.isDemo ? null : h('button', { type: 'button', class: 'btn', onclick: () => busy(sync, status, async () => { await api('POST', `/api/calendar/sources/${enc(s.id)}/sync`); toast('Synced'); changed(); reload(); }) }, 'Sync now');
   return h('div', { class: 'cal-source' },
     colorSwatch(s.color, { class: 'cal-swatch big' }),
     h('div', { class: 'grow' },
-      h('div', { class: 'cal-source-name' }, s.label, s.showTitles ? h('span', { class: 'cal-tag' }, 'Titles shown') : h('span', { class: 'cal-tag' }, 'Busy only')),
-      h('div', { class: 'tiny faint' }, s.urlHint),
-      h('div', { class: 'cal-source-state' }, h('span', { class: `cal-state tone-${state[1]}` }, icon(state[2], 14), state[0]),
-        h('span', { class: 'tiny muted' }, [s.lastSyncedAt ? `Last synced ${fmtRelative(s.lastSyncedAt)}` : 'Never synced', `${s.eventCount} events`].join(' · '))),
-      s.lastError ? h('div', { class: 'tiny muted cal-source-err' }, s.lastError) : null,
+      h('div', { class: 'cal-source-name' }, s.label, s.showTitles ? h('span', { class: 'cal-tag' }, 'You see titles') : h('span', { class: 'cal-tag' }, 'Busy only')),
+      h('div', { class: 'cal-source-url' }, s.urlHint),
+      h('div', { class: 'cal-source-state' }, pill(state[0], state[1]),
+        h('span', { class: 'muted' }, [s.lastSyncedAt ? `Last synced ${fmtRelative(s.lastSyncedAt)}` : 'Never synced', `${s.eventCount} events`].join(', '))),
+      s.lastError ? h('div', { class: 'muted cal-source-err' }, s.lastError) : null,
       status),
     sync, more);
 }
 
 function drawConnect(box, onAdded) {
   if (deskState.me?.isDemo) {
-    fill(box, h('div', { class: 'cal-demo-note' }, icon('lightbulb', 18), h('p', { class: 'small muted' }, 'Demo: these calendars are simulated. Sign in as a real coach to connect Google, Outlook or Apple.')));
+    fill(box, h('div', { class: 'cal-demo-note' }, h('p', { class: 'm0' }, 'Demo: these calendars are simulated. Sign in as a real coach to connect Google, Outlook or Apple.')));
     return;
   }
   let provider = PROVIDERS[0];
@@ -551,17 +650,17 @@ function drawConnect(box, onAdded) {
   const label = h('input', { maxlength: '60', placeholder: 'Personal', oninput: e => { st.label = e.target.value; } });
   const url = h('input', { type: 'url', autocomplete: 'off', spellcheck: 'false', placeholder: 'https://… or webcal://…', oninput: e => { st.url = e.target.value; } });
   const add = h('button', { type: 'button', class: 'btn primary', onclick: () => busy(add, status, async () => {
-    if (!st.url.trim()) throw new Error('Paste the secret iCal address first.');
+    if (!st.url.trim()) throw wrong('Paste the secret iCal address first.', url);
     await api('POST', '/api/calendar/sources', { label: st.label.trim() || provider.name, url: st.url.trim(), color: st.color, showTitles: st.showTitles });
     url.value = ''; st.url = ''; label.value = ''; st.label = '';
     toast('Calendar connected'); changed(); onAdded();
-  }) }, icon('link', 16), 'Connect');
+  }) }, 'Connect');
   drawSteps(); drawSwatches();
   fill(box,
     h('div', { class: 'cal-providers' }, segmentedNav(PROVIDERS.map(p => [p.id, p.name]), provider.id, v => { provider = PROVIDERS.find(p => p.id === v); label.placeholder = `${provider.name} calendar`; drawSteps(); }, { label: 'Provider' })),
     h('div', { class: 'cal-connect' },
-      h('div', { class: 'cal-connect-help' }, h('div', { class: 'cal-eyebrow' }, 'Where to find it'), steps,
-        h('p', { class: 'tiny faint' }, 'The address is a secret: it is stored encrypted, never shown again, and only ever read from here.')),
+      h('div', { class: 'cal-connect-help' }, h('h3', null, 'Where to find it'), steps,
+        h('p', { class: 'muted' }, 'The address is a secret. It is stored encrypted, never shown again, and only ever read from here.')),
       h('div', { class: 'cal-connect-form' },
         field('Secret iCal address', url),
         h('div', { class: 'grid2' }, field('Name', label), field('Colour', swatches)),
@@ -579,24 +678,23 @@ async function timeOffBlock(box) {
       const { items } = await api('GET', '/api/calendar/time-off');
       const ahead = items.filter(t => t.endDay >= today);
       fill(list, ahead.length ? ahead.map(t => h('div', { class: 'cal-off' },
-        h('span', { class: 'cal-off-icon' }, icon('event_busy', 18)),
-        h('div', { class: 'grow' }, h('div', { class: 'strong small' }, t.reason || 'Time off'),
-          h('div', { class: 'tiny muted' }, t.allDay ? (t.startDay === t.endDay ? longDay(t.startDay) : `${shortDay(t.startDay)} – ${shortDay(t.endDay)}`) : `${whenOf(t.start)}–${londonParts(t.end).time}`)),
-        h('button', { type: 'button', class: 'ui-icon-btn', 'aria-label': `Remove ${t.reason || 'time off'}`, onclick: () => busy(null, status, async () => {
+        h('div', { class: 'grow' }, h('div', { class: 'strong' }, t.reason || 'Time off'),
+          h('div', { class: 'muted' }, t.allDay ? (t.startDay === t.endDay ? longDay(t.startDay) : `${shortDay(t.startDay)} – ${shortDay(t.endDay)}`) : `${whenOf(t.start)}–${londonParts(t.end).time}`)),
+        h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove ${t.reason || 'time off'}`, onclick: () => busy(null, status, async () => {
           await api('DELETE', `/api/calendar/time-off/${enc(t.id)}`); toast('Time off removed'); changed(); load();
-        }) }, icon('delete', 18)))) : h('p', { class: 'small faint' }, 'No time off booked.'));
-    } catch (err) { fill(list, errorLine(err)); }
+        }) }, icon('delete', 20)))) : h('p', { class: 'muted' }, 'No time off booked.'));
+    } catch (err) { fill(list, failed(err, load)); }
   };
   const add = h('button', { type: 'button', class: 'btn', onclick: () => busy(add, status, async () => {
     const out = await api('POST', '/api/calendar/time-off', { start: st.from, end: st.to, reason: st.reason.trim(), allDay: true });
     toast('Time off added'); changed(); load();
-    if (out.conflicts.length) fill(status, h('div', { class: 'cal-warn' }, icon('warning', 16), `${out.conflicts.length} session${out.conflicts.length === 1 ? ' is' : 's are'} inside it: ${out.conflicts.slice(0, 3).map(c => `${c.title} ${whenOf(c.start)}`).join(', ')}.`, ' ', h('a', { href: '#/schedule?panel=conflicts:open' }, 'See clashes')));
+    if (out.conflicts.length) fill(status, h('div', { class: 'cal-warn' }, icon('warning', 20), `${out.conflicts.length} session${out.conflicts.length === 1 ? ' is' : 's are'} inside it: ${out.conflicts.slice(0, 3).map(c => `${c.title} ${whenOf(c.start)}`).join(', ')}.`, ' ', h('a', { href: '#/schedule?panel=conflicts:open' }, 'See clashes')));
   }) }, 'Add time off');
   const year = Number(today.slice(0, 4));
   const bank = h('button', { type: 'button', class: 'btn', onclick: () => busy(bank, status, async () => {
     const out = await api('POST', '/api/calendar/time-off/bank-holidays', { years: [year, year + 1] });
     toast(out.added ? `Added ${out.added} bank holidays` : 'Bank holidays already there'); changed(); load();
-  }) }, icon('flag', 16), `Bank holidays (England) ${year}–${year + 1}`);
+  }) }, `Add bank holidays, ${year} and ${year + 1}`);
   fill(box, list,
     h('div', { class: 'cal-off-form' },
       field('From', h('input', { type: 'date', value: st.from, min: today, onchange: e => { st.from = e.target.value; } })),
@@ -615,10 +713,10 @@ registerWidget({
     const from = todayLondon();
     const { conflicts } = await api('GET', `/api/calendar/conflicts?${q({ from, to: addDays(from, 13) })}`);
     const high = conflicts.filter(c => c.severity === 'high').length;
-    body.append(
-      h('div', { class: 'cal-w-num' }, h('span', { class: 't-number' }, String(conflicts.length)), h('span', { class: 'small muted' }, conflicts.length === 1 ? 'clash, next 2 weeks' : 'clashes, next 2 weeks')),
-      conflicts.length ? h('ul', { class: 'cal-w-list' }, conflicts.slice(0, 2).map(c => h('li', null, severityPill(c.severity), h('span', { class: 'small clamp2' }, c.text))))
-        : h('p', { class: 'small faint' }, 'Nothing overlaps. Your calendar is clean.'),
+    addTo(body,
+      h('div', { class: 'cal-w-num' }, h('span', { class: 't-number' }, String(conflicts.length)), h('span', { class: 'muted' }, conflicts.length === 1 ? 'clash, next 2 weeks' : 'clashes, next 2 weeks')),
+      conflicts.length ? h('ul', { class: 'cal-w-list' }, conflicts.slice(0, 2).map(c => h('li', null, severityPill(c.severity), h('span', { class: 'clamp2' }, c.text))))
+        : h('p', { class: 'muted' }, 'Nothing overlaps.'),
       conflicts.length ? h('button', { type: 'button', class: 'btn small', onclick: () => openConflicts() }, high ? `Fix ${high} now` : 'Review') : null);
   },
 });

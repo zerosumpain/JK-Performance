@@ -35,7 +35,7 @@ codes, referrals), `revenue.mjs` (insights and forecast). Desk: `f-billing*.js|c
 | POST | `/api/billing/refunds` | `{creditNoteId, amountPence, method, paidOn, reference?}` | `{refund}`; 400 above what the credit note has left |
 | DELETE | `/api/billing/refunds/:id` | – | `{ok}` (sets `voided_at`) |
 | GET | `/api/billing/export.csv` | `?from=&to=` (≤ 2 years; default the last 365 days) | `text/csv`, `content-disposition: attachment`: `date,type,number,client,description,net,vat,total,method,reference`, one row per invoice, payment, credit note and refund; cells starting `= + - @` are prefixed with `'` |
-| GET | `/api/coach/clients/:id/billing` | – | `{balancePence, ltvPence, invoices, payments, creditNotes, refunds, packages, schedules, ended, plan, subscription}`; `subscription` = `{id, plan, status, interval:'month'\|'year', currentPeriodEnd, cancelAtPeriodEnd, live}` or null (Stripe); `sessionPlan` = the Per session schedule (Me's `membership.sessionPlan` + `label` "2 a week · Tue, Thu") or null |
+| GET | `/api/coach/clients/:id/billing` | – | `{balancePence, ltvPence, invoices, payments, creditNotes, refunds, packages, schedules, ended, plan, subscription}`; `plan` has `endsOn` (the day a one-payment plan stops by itself, else null); `subscription` = `{id, plan, status, interval (any repeating `every`), currentPeriodEnd, cancelAtPeriodEnd, live}` or null (Stripe); `sessionPlan` = the Per session schedule (Me's `membership.sessionPlan` + `label` "2 a week · Tue, Thu") or null |
 | GET | `/api/billing/mine` (**client**) | – | `{balancePence, invoices:[{id, number, issueOn, dueOn, totalPence, paidPence, outstandingPence, payByCard, status, lines}]}`; anyone else gets an empty list, never a 403. `id` is what `POST /api/billing/invoices/:id/checkout` takes |
 
 ```jsonc
@@ -74,11 +74,11 @@ codes, referrals), `revenue.mjs` (insights and forecast). Desk: `f-billing*.js|c
 
 | Method | Path | Body / query | Response |
 |---|---|---|---|
-| GET / POST | `/api/billing/packages` | `{name, description?, sessions 1–200, pricePence, validDays?, bookingKind?:'any'\|'inperson'\|'video'\|'group', listed?:false}` | `{packages}` / `{package}` (+ `sold`, `activeCount`, `unitPence`) |
+| GET / POST | `/api/billing/packages` | `{name, description?, sessions 1–200, pricePence, validDays?, types?:[session type id]\|null, bookingKind?:'any'\|'inperson'\|'video'\|'group', listed?:false}` | `{packages}` / `{package}` (+ `sold`, `activeCount`, `unitPence`) |
 | PUT / DELETE | `/api/billing/packages/:id` | same (+ `active`) | `{package}` / `{ok, deactivated}` (a sold package is switched off) |
 | POST | `/api/billing/packages/:id/sell` | `{clientId, startsOn?, invoice?:true, issue?:false}` | `{clientPackage, invoice?}` (`issue` issues and sends) |
 | POST | `/api/billing/client-packages/:id/adjust` | `{delta −50…50, reason}` | `{clientPackage}` |
-| GET / POST | `/api/billing/schedules` | `?endingWithin=<days>` / `{clientId, label, amountPence, interval:'week'\|'fourWeeks'\|'month', nextOn, endsOn?, discountId?, discountCycles?}` | `{schedules}` / `{schedule}` (each with `monthlyPence`, `preview` = the next 3 billing days) |
+| GET / POST | `/api/billing/schedules` | `?endingWithin=<days>` / `{clientId, label, amountPence, interval:'week'\|'twoWeeks'\|'fourWeeks'\|'month'\|'quarter'\|'halfYear'\|'year', nextOn, endsOn?, discountId?, discountCycles?}` | `{schedules}` / `{schedule}` (each with `monthlyPence`, `per`, `text`, `preview` = the next 3 billing days) |
 | PATCH / DELETE | `/api/billing/schedules/:id` | `{status?, amountPence?, nextOn?, label?, endsOn?, interval?, pausedUntil?}` | `{schedule}` / `{ok}`; an ended schedule can't restart (409) |
 
 ### Dunning (F11)

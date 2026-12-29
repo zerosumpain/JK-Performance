@@ -1,13 +1,12 @@
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { View } from 'react-native';
 import { del, post } from '@/lib/api';
 import { when } from '@/lib/format';
 import { useLoad } from '@/lib/load';
 import { currentPushToken } from '@/lib/push';
 import { useSession } from '@/lib/session';
 import type { Second } from '@/lib/signin';
-import { Bar, Body, Button, Card, Field, Label, Loaded, Note, Page, Row, Serif, useAction } from '@/ui/kit';
+import { Body, BoneRows, Button, Field, Head, Loaded, Note, Page, Row, Slab, useAction } from '@/ui/kit';
 import { BackupCodes, SecondStep } from '@/ui/second';
 import { gap } from '@/ui/theme';
 
@@ -33,12 +32,13 @@ export default function SecurityScreen() {
     });
     return (
       <Page>
-        <Serif heading>{ask === 'codes' ? 'New *backup codes.*' : 'A different *authenticator.*'}</Serif>
-        <Body>{ask === 'codes' ? 'The old ones stop working. Enter a code to carry on.' : 'For a new phone. Every other device is signed out. Lost the old one? Use a backup code here.'}</Body>
-        <Field label="Code from your authenticator app" value={code} onChangeText={setCode} autoFocus autoCapitalize="characters" autoCorrect={false} autoComplete="one-time-code" textContentType="oneTimeCode" maxLength={14} />
-        {act.error ? <Note icon="person">{act.error}</Note> : null}
-        <Button title="Continue" busy={act.busy} disabled={!code.trim()} onPress={go} />
-        <Button kind="quiet" title="Cancel" onPress={() => { setAsk(null); act.setError(null); }} />
+        <Head back={() => { setAsk(null); act.setError(null); }} size={40} title={ask === 'codes' ? 'New backup codes' : 'A different authenticator'} line={ask === 'codes' ? 'The old ones stop working. Enter a code to carry on.' : 'For a new phone. Every other device is signed out. Lost the old one? Use a backup code here.'} />
+        <Slab style={{ gap: gap.l }}>
+          <Field label="Code from your authenticator app" value={code} onChangeText={setCode} autoFocus autoCapitalize="characters" autoCorrect={false} autoComplete="one-time-code" textContentType="oneTimeCode" maxLength={14} />
+          {act.error ? <Note icon="person">{act.error}</Note> : null}
+          <Button title="Continue" busy={act.busy} disabled={!code.trim()} onPress={go} />
+          <Button kind="quiet" title="Cancel" onPress={() => { setAsk(null); act.setError(null); }} />
+        </Slab>
       </Page>
     );
   }
@@ -49,23 +49,21 @@ export default function SecurityScreen() {
     finish('Every other device is signed out.');
   });
   return (
-    <Page refreshing={s.refreshing} onRefresh={() => { void s.refresh(); }}>
-      <Bar title="Sign-in" onBack={() => (router.canGoBack() ? router.back() : router.replace('/settings'))} />
+    <Page refreshing={s.refreshing} onRefresh={() => { void s.refresh(); }} news={said ?? act.error}>
+      <Head back={() => (router.canGoBack() ? router.back() : router.replace('/settings'))} title="Sign-in" />
       {said ? <Note icon="check">{said}</Note> : null}
       {act.error ? <Note icon="offline">{act.error}</Note> : null}
-      <Loaded from={s}>{d => (
+      <Loaded from={s} bones={<><BoneRows rows={3} title /><BoneRows rows={2} title /></>}>{d => (
         <>
-          <View style={{ gap: gap.m }}><Label>Sign-in code</Label>{d.required ? (
-            <Card style={{ paddingVertical: 0 }}>
+          {d.required ? (
+            <Slab title="Sign-in code" style={{ paddingBottom: 0 }}>
               <Row first title="On" detail="Asked for on every new device" />
               <Row title="Backup codes" detail={`${d.backupLeft} left. Press to make new ones`} onPress={() => start('codes')} />
               <Row title="Use a different authenticator" detail="When you change phones" onPress={() => start('phone')} />
-            </Card>
-          ) : <Card><Body>The demo trainer has no sign-in code. Real trainers enter one on every new device.</Body></Card>}</View>
-          <View style={{ gap: gap.m }}><Label>Where you're signed in</Label>
-            <Card style={{ paddingVertical: 0 }}>{d.devices.slice(0, 8).map((x, i) => <Row key={`${x.signedInAt}${i}`} first={!i} title={x.kind === 'web' ? 'Website' : 'Phone app'} detail={`Signed in ${when(x.signedInAt)}`} value={x.here ? 'This one' : null} />)}</Card>
-          </View>
-          {others && d.required ? <Button kind="secondary" title="Sign out everywhere else" busy={act.busy} onPress={signOutOthers} /> : null}
+            </Slab>
+          ) : <Slab title="Sign-in code"><Body>The demo trainer has no sign-in code. Real trainers enter one on every new device.</Body></Slab>}
+          <Slab title="Where you're signed in" style={{ paddingBottom: 0 }}>{d.devices.slice(0, 8).map((x, i) => <Row key={`${x.signedInAt}${i}`} first={!i} title={x.kind === 'web' ? 'Website' : 'Phone app'} detail={`Signed in ${when(x.signedInAt)}`} value={x.here ? 'This one' : null} />)}</Slab>
+          {others && d.required ? <Slab><Button kind="secondary" title="Sign out everywhere else" busy={act.busy} onPress={signOutOthers} /></Slab> : null}
         </>
       )}</Loaded>
     </Page>

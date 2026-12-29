@@ -6,37 +6,58 @@
  * textContent; money is integer pence and shown with fmtMoney.
  */
 import {
-  addDays, api, apiBlob, avatar, busy, button, clients, errorLine, field, fill, firstName, fmtDay, fmtMoney, go, h, icon, plans, sheet,
-  todayLondon, toast,
+  addDays, addTo, api, apiBlob, avatar, busy, button, clients, failed, field, fill, firstName, fmtDay, fmtMoney, go,
+  h, icon, pill, plans, sheet, toast, todayLondon, wrong,
 } from './core.js';
 import { dateField, moneyInput, skeleton, slideOver, wizard } from './ui.js';
 
 export const STATUS = {
-  draft: { word: 'Draft', icon: 'edit_note', tone: 'data' },
-  issued: { word: 'Sent', icon: 'schedule_send', tone: 'data' },
-  partial: { word: 'Part-paid', icon: 'hourglass_empty', tone: 'attention' },
-  overdue: { word: 'Overdue', icon: 'warning', tone: 'urgent' },
-  paid: { word: 'Paid', icon: 'check_circle', tone: 'ok' },
-  void: { word: 'Void', icon: 'block', tone: 'quiet' },
-  credited: { word: 'Credited', icon: 'undo', tone: 'data' },
-  active: { word: 'Active', icon: 'sync', tone: 'ok' },
-  paused: { word: 'Paused', icon: 'pause_circle', tone: 'attention' },
-  ended: { word: 'Ended', icon: 'stop_circle', tone: 'quiet' },
-  used: { word: 'Used up', icon: 'done_all', tone: 'quiet' },
-  expired: { word: 'Expired', icon: 'hourglass_empty', tone: 'quiet' },
-  cancelled: { word: 'Cancelled', icon: 'block', tone: 'quiet' },
+  draft: { word: 'Draft', tone: 'data' },
+  issued: { word: 'Sent', tone: 'data' },
+  partial: { word: 'Part-paid', tone: 'attention' },
+  overdue: { word: 'Overdue', tone: 'urgent' },
+  paid: { word: 'Paid', tone: 'ok' },
+  void: { word: 'Void', tone: 'quiet' },
+  credited: { word: 'Credited', tone: 'data' },
+  active: { word: 'Active', tone: 'ok' },
+  paused: { word: 'Paused', tone: 'attention' },
+  ended: { word: 'Ended', tone: 'quiet' },
+  used: { word: 'Used up', tone: 'quiet' },
+  expired: { word: 'Expired', tone: 'quiet' },
+  cancelled: { word: 'Cancelled', tone: 'quiet' },
 };
-/** A status pill: glyph, word and tone together (Atelier: colour never alone). */
+/** A status pill: a dot, a word and a tone together (colour never alone). */
 export function statusPill(status, { detail = null } = {}) {
-  const s = STATUS[status] ?? { word: status, icon: 'flag', tone: 'data' };
-  return h('span', { class: `bl-status bl-tone-${s.tone}` }, icon(s.icon, 14), s.word, detail ? h('span', { class: 'bl-status-detail' }, detail) : null);
+  const s = STATUS[status] ?? { word: status, tone: 'data' };
+  return pill(detail ? `${s.word}, ${detail}` : s.word, s.tone);
 }
 
 export const METHODS = [['bank', 'Bank transfer'], ['card', 'Card'], ['cash', 'Cash'], ['other', 'Other']];
 export const methodLabel = m => (METHODS.find(x => x[0] === m) ?? [m, m])[1];
-export const KIND_LABEL = { plan: 'Plan', session: 'Session', package: 'Package', campaign: 'Campaign', kit: 'Kit', custom: 'Custom' };
-export const INTERVAL_LABEL = { week: 'week', fourWeeks: '4 weeks', month: 'month' };
+export const KIND_LABEL = { plan: 'Plan', session: 'Session', package: 'Pack', campaign: 'Campaign', kit: 'Kit', custom: 'Custom' };
+/** After "every", for everything that repeats (server/prices.mjs has the list). */
+export const INTERVAL_LABEL = { week: 'week', twoWeeks: '2 weeks', fourWeeks: '4 weeks', month: 'month', quarter: '3 months', halfYear: '6 months', year: 'year' };
 export const money = p => fmtMoney(p ?? 0);
+
+/** What a pack is good for, in a sentence or two: "10 sessions (Sports massage). Use them within 90 days." */
+export const packWords = p => `${p.sessions} session${p.sessions === 1 ? '' : 's'}${p.countsFor ? ` ${p.countsFor}` : ''}. Use ${p.sessions === 1 ? 'it' : 'them'} within ${p.validDays} days.`;
+/**
+ * Which kinds of session something is good for: any, or some of the coach's own. `value` is a list of ids, or null for any; one
+ * switched off is offered only where it is already chosen. onPick(value) as it changes.
+ */
+export function typesPick(types, value, onPick) {
+  const el = h('div', { class: 'bl-types', role: 'group', 'aria-label': 'Which sessions' });
+  const draw = at => {
+    const opt = (key, label, on, next) => h('button', { type: 'button', class: `opt${on ? ' on' : ''}`, 'aria-pressed': String(on), onclick: () => { value = next?.length ? next : null; draw(key); onPick(value); el.dispatchEvent(new CustomEvent('ui-change', { bubbles: true })); } }, label);
+    fill(el, opt('any', 'Any of them', !value, null), types.filter(t => t.active || value?.includes(t.id)).map(t => {
+      const on = !!value?.includes(t.id);
+      return opt(t.id, t.name, on, on ? value.filter(x => x !== t.id) : [...(value ?? []), t.id]);
+    }));
+    if (at) [...el.children][['any', ...types.filter(t => t.active || value?.includes(t.id)).map(t => t.id)].indexOf(at)]?.focus();
+  };
+  draw();
+  return el;
+}
 
 /** Copy text, with a fallback for the plain-http preview (no async clipboard there). */
 export async function copyText(text, done = 'Copied') {
@@ -55,18 +76,18 @@ export const SUB_STATUS = { active: ['Active', 'ok'], trialing: ['Trial', 'ok'],
 export function subscriptionLine(s) {
   const day = s.currentPeriodEnd ? fmtDay(new Date(s.currentPeriodEnd).toLocaleDateString('en-CA', { timeZone: 'Europe/London' })) : null;
   const when = !s.live || !day ? null : s.cancelAtPeriodEnd ? `ends ${day}` : `renews ${day}`;
-  return [SUB_STATUS[s.status]?.[0] ?? s.status, s.interval === 'year' ? 'annual' : null, when].filter(Boolean).join(' · ');
+  return [SUB_STATUS[s.status]?.[0] ?? s.status, s.interval === 'month' ? null : `paid ${s.every ?? 'every ' + INTERVAL_LABEL[s.interval]}`, when].filter(Boolean).join(' · ');
 }
 export const enc = encodeURIComponent;
 
-/** A big serif money figure with an optional tone and caption. */
+/** A big money figure with an optional tone and caption. */
 export const bigMoney = (pence, { tone = null, caption = null, size = 'l' } = {}) => h('div', { class: `bl-big bl-big-${size}` },
   h('div', { class: `bl-big-n t-num${tone ? ` tone-${tone}` : ''}` }, money(pence)), caption ? h('div', { class: 'bl-big-cap' }, caption) : null);
 
 /** A client chip: avatar and name, linking to the client's billing tab. */
-export const clientChip = (c, { link: linkTo = true } = {}) => {
-  if (!c) return h('span', { class: 'faint' }, '—');
-  const inner = [avatar(c.initials || c.name, 24), h('span', { class: 'bl-client-name' }, c.name)];
+export const clientChip = (c, { link: linkTo = true, size = 40 } = {}) => {
+  if (!c) return h('span', { class: 'faint' }, '–');
+  const inner = [avatar(c.initials || c.name, size), h('span', { class: 'bl-client-name' }, c.name)];
   return linkTo ? h('a', { class: 'bl-client', href: `#/clients/${enc(c.id)}/billing`, onclick: e => e.stopPropagation() }, inner) : h('span', { class: 'bl-client' }, inner);
 };
 
@@ -97,10 +118,11 @@ export function lineEditor({ lines = [], onChange = null, editable = true }) {
     const refresh = () => { amount.textContent = money(Math.round((Number(r.quantity) || 0) * (r.unitPence || 0))); changed(); };
     if (!editable) {
       return h('div', { class: 'bl-line ro' },
-        h('div', { class: 'bl-line-main' }, h('div', { class: 'bl-line-text' }, r.description), h('div', { class: 'bl-line-meta' }, `${KIND_LABEL[r.kind] ?? r.kind} · ${r.quantity} × ${money(r.unitPence)}`)),
+        h('div', { class: 'bl-line-main' }, h('div', { class: 'bl-line-text' }, r.description), h('div', { class: 'bl-line-meta' }, `${KIND_LABEL[r.kind] ?? r.kind}, ${r.quantity} × ${money(r.unitPence)}`)),
         amount);
     }
-    const unit = moneyInput({ value: r.unitPence, label: 'Unit price', onChange: p => { r.unitPence = p; refresh(); } });
+    const unit = moneyInput({ value: r.unitPence, label: 'Price each', onChange: p => { r.unitPence = p; refresh(); } });
+    const named = (word, el) => h('label', { class: 'bl-lf' }, h('span', { class: 'bl-lf-k', 'aria-hidden': 'true' }, word), el);
     const tr = h('div', {
       class: 'bl-line', 'data-key': String(r.key),
       ondragover: e => { if (dragKey !== null) { e.preventDefault(); tr.classList.add('bl-drop'); } },
@@ -123,18 +145,18 @@ export function lineEditor({ lines = [], onChange = null, editable = true }) {
       ondragend: () => { tr.classList.remove('bl-dragging'); dragKey = null; },
       onkeydown: e => { if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); move(i, e.key === 'ArrowUp' ? -1 : 1); } },
     }, icon('drag_indicator', 18)),
-    h('input', { class: 'bl-line-desc', value: r.description, placeholder: 'What for', 'aria-label': 'Description', maxlength: '200', oninput: e => { r.description = e.target.value; changed(); } }),
-    h('select', { class: 'bl-line-kind', 'aria-label': 'Kind', onchange: e => { r.kind = e.target.value; changed(); } },
-      Object.entries(KIND_LABEL).map(([k, l]) => h('option', { value: k, selected: k === r.kind }, l))),
-    h('input', { class: 'bl-line-qty t-num', type: 'number', min: '0.01', step: '0.5', value: String(r.quantity), 'aria-label': 'Quantity', oninput: e => { r.quantity = e.target.value; refresh(); } }),
-    unit,
+    named('What for', h('input', { class: 'bl-line-desc', value: r.description, 'aria-label': 'What for', maxlength: '200', oninput: e => { r.description = e.target.value; changed(); } })),
+    named('Type', h('select', { class: 'bl-line-kind', 'aria-label': 'Type', onchange: e => { r.kind = e.target.value; changed(); } },
+      Object.entries(KIND_LABEL).map(([k, l]) => h('option', { value: k, selected: k === r.kind }, l)))),
+    named('How many', h('input', { class: 'bl-line-qty t-num', type: 'number', min: '0.01', step: '0.5', value: String(r.quantity), 'aria-label': 'How many', oninput: e => { r.quantity = e.target.value; refresh(); } })),
+    named('Price each', unit),
     amount,
     h('button', { type: 'button', class: 'ui-icon-btn small', 'aria-label': `Remove line ${i + 1}`, onclick: () => { rows.splice(i, 1); draw(); changed(); } }, icon('close', 16)));
     return tr;
   }
   function draw() {
     fill(el,
-      editable ? h('div', { class: 'bl-line-headrow', 'aria-hidden': 'true' }, h('span'), h('span', null, 'Description'), h('span', null, 'Kind'), h('span', null, 'Qty'), h('span', null, 'Unit'), h('span', { class: 'bl-al-r' }, 'Amount'), h('span')) : null,
+      editable ? h('div', { class: 'bl-line-headrow', 'aria-hidden': 'true' }, h('span'), h('span', null, 'What for'), h('span', null, 'Type'), h('span', null, 'How many'), h('span', null, 'Price each'), h('span', { class: 'bl-al-r' }, 'Amount'), h('span')) : null,
       rows.map(row),
       !rows.length ? h('div', { class: 'bl-lines-empty' }, 'No lines yet.') : null,
       editable ? h('button', { type: 'button', class: 'btn small text bl-add-line', onclick: () => { rows.push({ key: ++lineSeq, description: '', quantity: 1, unitPence: 0, kind: 'custom' }); draw(); el.querySelector('.bl-line:last-of-type .bl-line-desc')?.focus(); } },
@@ -154,7 +176,7 @@ export function previewTotals(lines, discountPence = 0, vatRateBp = 0) {
   return { subtotal, discount, tax, total: subtotal - discount + tax };
 }
 
-/** The totals panel: subtotal, discount, VAT and the total in serif. */
+/** The totals panel: subtotal, discount, VAT and the total in big letters. */
 export function totalsPanel(t, { vatRateBp = 0, paid = null, credited = 0, outstanding = null, discountName = null } = {}) {
   const row = (k, v, cls = '') => h('div', { class: `bl-tot-row ${cls}` }, h('span', null, k), h('span', { class: 't-num' }, v));
   return h('div', { class: 'bl-totals' },
@@ -191,12 +213,12 @@ export function recordPaymentSheet({ client, invoice = null }) {
       h('label', { class: 'bl-check', for: 'bl-receipt' }, receipt, h('span', null, h('b', null, 'Send a receipt'), h('span', { class: 'small muted' }, ` · a thank-you in ${firstName(client.name)}’s thread`))),
       status);
     const save = button('Record payment', () => busy(save, status, async () => {
-      if (!amount || amount <= 0) throw new Error('Enter the amount received');
+      if (!amount || amount <= 0) throw wrong('Enter the amount received', amountIn);
       const out = await api('POST', '/api/billing/payments', { clientId: client.id, invoiceId: invoice?.id ?? undefined, amountPence: amount, method, receivedOn: day.value, reference: ref.value.trim() || undefined, sendReceipt: receipt.checked });
       toast(`${money(amount)} recorded${receipt.checked ? ' · receipt sent' : ''}`);
       close(out);
     }), { kind: 'primary' });
-    return h('div', { class: 'row end' }, button('Cancel', () => close()), save);
+    return h('div', { class: 'row end' }, button('Cancel', () => close.leave()), save);
   });
 }
 
@@ -212,7 +234,7 @@ export function creditNoteSheet({ client, invoice = null }) {
       toast('Credit note raised');
       close(out);
     }), { kind: 'primary' });
-    return h('div', { class: 'row end' }, button('Cancel', () => close()), save);
+    return h('div', { class: 'row end' }, button('Cancel', () => close.leave()), save);
   });
 }
 
@@ -232,7 +254,7 @@ export function refundSheet({ creditNote }) {
       toast('Refund recorded');
       close(out);
     }), { kind: 'primary' });
-    return h('div', { class: 'row end' }, button('Cancel', () => close()), save);
+    return h('div', { class: 'row end' }, button('Cancel', () => close.leave()), save);
   });
 }
 
@@ -282,19 +304,26 @@ export function invoiceWizard({ clientId = null } = {}) {
         } },
         { id: 'lines', label: 'Lines', valid: d => d.lines.length > 0 && d.lines.every(l => l.description && l.unitPence >= 0), render(box, d) {
           const c = clientOf();
-          const plan = priceOf(c);
+          // The price this plan leads with, when it is one that can go on an invoice.
+          const own = priceOf(c), lead = own?.prices?.find(p => p.every === 'month') ?? own?.prices?.[0];
+          const plan = lead?.pence && lead.every !== 'adhoc' ? { name: own.name, text: lead.text, month: lead.every === 'month', when: lead.per.replace(/^for /, ''), pence: lead.pence } : null;
           const today = todayLondon();
           editor = lineEditor({ lines: d.lines, onChange: ls => { d.lines = ls; } });
-          const preset = (label, glyph, detail, line, disabled = false) => h('button', { type: 'button', class: 'bl-preset', disabled, onclick: () => editor.add(line()) },
+          const preset = (label, glyph, detail, line, disabled = false) => h('button', { type: 'button', class: 'bl-preset', disabled, onclick: () => { packRow.hidden = true; const l = line(); if (l) editor.add(l); } },
             h('span', { class: 'bl-preset-icon' }, icon(glyph, 20)), h('span', { class: 'bl-preset-text' }, h('b', null, label), h('span', null, detail)));
-          const packPick = h('select', { 'aria-label': 'Package', class: 'bl-pack-pick' }, packages.filter(p => p.active).map(p => h('option', { value: p.id }, `${p.name} · ${money(p.pricePence)}`)));
-          box.append(
+          const packs = packages.filter(p => p.active);
+          const packLine = p => ({ description: `${p.name}${p.description ? ` · ${p.description}` : ''}`, quantity: 1, unitPence: p.pricePence, kind: 'package', ref: p.id });
+          const packPick = h('select', { id: 'bl-pack-pick', class: 'bl-pack-pick' }, packs.map(p => h('option', { value: p.id }, `${p.name} · ${money(p.pricePence)}`)));
+          const packRow = h('div', { class: 'bl-pack-row', hidden: true }, h('div', { class: 'field' }, h('label', { for: 'bl-pack-pick' }, 'Which pack'), packPick),
+            h('button', { type: 'button', class: 'btn', onclick: () => { packRow.hidden = true; editor.add(packLine(packs.find(p => p.id === packPick.value))); } }, 'Add it'));
+          addTo(box,
             h('div', { class: 'bl-presets' },
-              preset('This month’s plan', 'workspace_premium', plan?.monthlyPence ? `${plan.name} · ${money(plan.monthlyPence)}` : 'No paid plan', () => ({ description: `${plan.name} coaching · ${monthName(today)}`, quantity: 1, unitPence: plan.monthlyPence, kind: 'plan' }), !plan?.monthlyPence),
-              preset('A session pack', 'inventory_2', packages.length ? 'From your catalogue' : 'No packages yet', () => { const p = packages.find(x => x.id === packPick.value) ?? packages[0]; return { description: `${p.name}${p.description ? ` · ${p.description}` : ''}`, quantity: 1, unitPence: p.pricePence, kind: 'package', ref: p.id }; }, !packages.length),
+              preset(plan?.month === false ? 'Their plan' : 'This month’s plan', 'workspace_premium', plan ? `${plan.name} · ${plan.text}` : own?.prices?.length ? 'Charged as you go' : 'No set price', () => ({ description: `${plan.name} coaching · ${plan.month ? monthName(today) : plan.when}`, quantity: 1, unitPence: plan.pence, kind: 'plan' }), !plan),
+// One pack goes straight on; with a choice, ask which.
+              preset('A session pack', 'inventory_2', packs.length ? 'From your catalogue' : 'No packs yet', () => { if (packs.length === 1) return packLine(packs[0]); packRow.hidden = false; packPick.focus(); return null; }, !packs.length),
               preset('A campaign fee', 'rocket_launch', 'Name it and price it', () => ({ description: 'Campaign fee', quantity: 1, unitPence: 0, kind: 'campaign' })),
               preset('Custom', 'edit_note', 'Kit, sessions, anything', () => ({ description: '', quantity: 1, unitPence: 0, kind: 'custom' }))),
-            packages.length ? h('div', { class: 'bl-pack-row small muted' }, 'Pack for the preset:', packPick) : null,
+            packs.length > 1 ? packRow : null,
             editor);
         } },
         { id: 'due', label: 'Due and offer', valid: () => true, render(box, d) {
@@ -335,6 +364,6 @@ export function invoiceWizard({ clientId = null } = {}) {
       }
       const wiz = wizard(clientId ? steps.slice(1) : steps, { data, finishLabel: 'Issue and send', onFinish: () => submit(true) });
       fill(body, wiz.el);
-    }).catch(err => fill(body, errorLine(err)));
-  }, { wide: true });
+    }).catch(err => fill(body, failed(err, () => { close(); invoiceWizard({ clientId }); })));
+  }, { wide: true, guard: true });
 }

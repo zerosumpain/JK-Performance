@@ -7,8 +7,8 @@
  * Exports renderGuide() and blockEditor() for the campaigns screens.
  */
 import {
-  api, apiBlob, apiUpload, busy, button, clients as loadClients, confirmBox, fill, fmtRelative, go, h, icon, link, mediaImage, registerCommand, registerNav,
-  route, setCrumbs, toast,
+  addTo, api, apiBlob, apiUpload, busy, button, clients as loadClients, confirmBox, failed, fill, fmtRelative, go, h,
+  icon, link, mediaImage, pill, refresh, registerCommand, registerNav, route, setCrumbs, toast,
 } from './core.js';
 import { emptyHero, menu, pageHead, popover, segmentedNav, skeleton, slideOver } from './ui.js';
 
@@ -232,7 +232,7 @@ export function blockEditor({ blocks = [], onChange = null, compact = false } = 
 
 // MARK: - Gallery
 
-const statusPill = s => h('span', { class: `gb-status ${s}` }, icon(s === 'published' ? 'check_circle' : 'edit_note', 14), s === 'published' ? 'Published' : 'Draft');
+const statusPill = s => pill(s === 'published' ? 'Published' : 'Draft', s === 'published' ? 'ok' : 'attention');
 
 function guideCard(g) {
   const tone = 1 + [...g.id].reduce((n, ch) => (n * 31 + ch.charCodeAt(0)) % 997, 7) % 5;
@@ -261,7 +261,7 @@ route('/guidebook', async (el, _p, view) => {
   const tagBar = h('div', { class: 'gb-filter', role: 'group', 'aria-label': 'Filter by tag' });
   const newBtn = button('New guide', e => busy(e.currentTarget, null, newGuide), { kind: 'primary' });
   newBtn.prepend(icon('add', 18));
-  el.append(pageHead({ eyebrow: 'Build', title: 'The', accent: 'guidebook', sub: 'Clear, good-looking guides, written once. Attach them to campaigns or send one to a client.', actions: [newBtn] }),
+  el.append(pageHead({ eyebrow: 'Build', title: 'Guidebook', sub: 'Clear, good-looking guides, written once. Attach them to campaigns or send one to a client.', actions: [newBtn] }),
     h('div', { class: 'gb-tools' }, h('label', { class: 'gb-search-wrap' }, icon('search', 18), search), tagBar), grid);
   let guides = [];
   let tag = null;
@@ -290,7 +290,7 @@ export function pickClient(title, { action = 'Choose', detail = null } = {}) {
     slideOver(title, (body, close) => {
       const search = h('input', { type: 'search', placeholder: 'Search clients', 'aria-label': 'Search clients', autofocus: true });
       const listEl = h('div', { class: 'gb-clients', role: 'listbox' }, skeleton('table', { rows: 4 }));
-      body.append(detail ? h('p', { class: 'muted small' }, detail) : null, search, listEl);
+      addTo(body, detail ? h('p', { class: 'muted small' }, detail) : null, search, listEl);
       loadClients().then(cs => {
         const draw = () => {
           const q = search.value.trim().toLowerCase();
@@ -310,6 +310,7 @@ route('/guidebook/:id', async (el, params, view) => {
   let g;
   try { g = (await api('GET', `/api/guidebook/${enc(id)}`)).guide; } catch (err) {
     if (!view.fresh()) return;
+    if (err.status !== 404) { fill(el, failed(err, refresh)); return; }
     fill(el, emptyHero({ icon: 'menu_book', title: 'Guide not found', line: err.message, action: { label: 'All guides', path: '/guidebook' } }));
     return;
   }
@@ -374,7 +375,7 @@ route('/guidebook/:id', async (el, params, view) => {
   ]) }, icon('more_horiz', 20));
 
   fill(el,
-    h('div', { class: 'gb-topline' }, link('/guidebook', { class: 'small muted gb-back' }, icon('chevron_left', 16), 'Guidebook'), h('span', { class: 'grow' }), saved, status, sendBtn, moreBtn),
+    h('div', { class: 'gb-topline' }, h('span', { class: 'grow' }), saved, status, sendBtn, moreBtn),
     h('div', { class: 'gb-layout' },
       h('section', { class: 'gb-doc', 'aria-label': 'Guide editor' }, title, summary, tagBox, h('div', { class: 'gb-hint small faint' }, 'Type / in an empty paragraph to add a block. **bold** and _italic_ are the only formatting.'), editor.el),
       h('aside', { class: 'gb-preview', 'aria-label': 'Phone preview' }, h('div', { class: 'gb-preview-label' }, icon('visibility', 14), 'Live preview, as the apps show it'), h('div', { class: 'gb-phone' }, phone))));

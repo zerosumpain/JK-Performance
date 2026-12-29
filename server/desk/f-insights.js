@@ -7,7 +7,10 @@
  *
  * Every piece of client data goes on the page through h() (textContent).
  */
-import { api, avatar, button, confirmBox, fill, firstName, fmtDay, fmtRelative, fmtShort, h, icon, registerNav, route, setCrumbs, toast } from './core.js';
+import {
+  api, avatar, button, confirmBox, failed, fill, firstName, fmtDay, fmtRelative, fmtShort, h, icon, registerNav,
+  route, setCrumbs, toast,
+} from './core.js';
 import { barChart, cohortGrid, donut, heatmap, lineChart } from './charts.js';
 import { bento, countUp, dataTable, emptyHero, menu, pageHead, segmentedNav, skeleton, slideOver, tabs, tile } from './ui.js';
 
@@ -78,9 +81,9 @@ function rankTable(rows, kind, days) {
     onRow: r => { location.hash = `#/clients/${enc(r.client.id)}`; },
     empty: 'Nobody yet.',
     columns: [
-      { key: 'name', label: 'Client', render: person },
-      { key: 'activeDays', label: 'Active days', align: 'right', render: r => h('span', { class: 'in-days' }, h('span', { class: 'in-mini' }, h('span', { class: 'in-mini-fill', style: { '--w': `${Math.min(100, Math.round((r.activeDays / days) * 100))}%` } })), h('b', { class: 't-num' }, String(r.activeDays))) },
-      { key: 'last', label: 'Last active', align: 'right', render: r => h('span', { class: `small ${kind === 'quiet' && (r.daysQuiet ?? 99) >= 7 ? 'tone-attention' : 'muted'}` }, r.lastActive ? (r.daysQuiet === 0 ? 'Today' : r.daysQuiet === 1 ? 'Yesterday' : `${r.daysQuiet} days ago`) : 'Never') },
+      { key: 'name', phone: 'main', label: 'Client', render: person },
+      { key: 'activeDays', phone: 'end', label: 'Active days', align: 'right', render: r => h('span', { class: 'in-days' }, h('span', { class: 'in-mini' }, h('span', { class: 'in-mini-fill', style: { '--w': `${Math.min(100, Math.round((r.activeDays / days) * 100))}%` } })), h('b', { class: 't-num' }, String(r.activeDays))) },
+      { key: 'last', phone: 'sub', label: 'Last active', align: 'right', render: r => h('span', { class: `small ${kind === 'quiet' && (r.daysQuiet ?? 99) >= 7 ? 'tone-attention' : 'muted'}` }, r.lastActive ? (r.daysQuiet === 0 ? 'Today' : r.daysQuiet === 1 ? 'Yesterday' : `${r.daysQuiet} days ago`) : 'Never') },
     ],
   }).el;
 }
@@ -172,7 +175,7 @@ function newSurvey(reload) {
     api('GET', '/api/segments').then(d => { segments = d.segments ?? []; draw(); }).catch(() => {});
     draw();
     body.append(form);
-    return h('div', { class: 'row end' }, button('Cancel', () => close()), h('button', { type: 'button', class: 'btn primary', onclick: async e => {
+    return h('div', { class: 'row end' }, button('Cancel', () => close.leave()), h('button', { type: 'button', class: 'btn primary', onclick: async e => {
       e.currentTarget.disabled = true;
       try {
         const payload = { kind: state.kind, cadence: state.cadence, audience: state.segmentId ? { segmentId: state.segmentId } : {} };
@@ -183,7 +186,7 @@ function newSurvey(reload) {
         close(); reload();
       } catch (err) { toast(err.message, { error: true }); e.currentTarget.disabled = false; }
     } }, 'Create survey'));
-  });
+  }, { guard: true });
 }
 
 async function npsTab(box, ctx) {
@@ -231,9 +234,9 @@ route('/insights/:tab?', async (el, params, view) => {
       if (tab === 'cohorts') await cohortsTab(body, ctx);
       else if (tab === 'nps') await npsTab(body, ctx);
       else await engagementTab(body, ctx);
-    } catch (err) { if (view.fresh()) body.replaceChildren(h('p', { class: 'error' }, err.message)); }
+    } catch (err) { if (view.fresh()) fill(body, failed(err, show)); }
   };
-  el.append(pageHead({ eyebrow: 'Business', title: 'Client', accent: 'insights', sub }),
+  el.append(pageHead({ eyebrow: 'Business', title: 'Insights', sub }),
     tabs(TABS, tab, id => { tab = id; history.replaceState(history.state, '', `#/insights/${id}`); show(); }, { label: 'Insights' }), body);
   await show();
 }, { nav: 'insights' });

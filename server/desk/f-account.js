@@ -8,8 +8,9 @@
  * Every piece of client data goes on the page through h() (textContent).
  */
 import {
-  addDays, api, avatar, clientById, fill, firstName, fmtDay, fmtRelative, fmtShort, foundationApi, h, hasFeature, icon, link, live, mondayOf,
-  registerNav, registerWidget, route, setCrumbs, setHashQuery, sparkline, toast, todayLondon,
+  addDays, api, avatar, clientById, failed, fill, firstName, fmtDay, fmtRelative, fmtShort, foundationApi, h,
+  hasFeature, icon, link, live, mondayOf, registerNav, registerWidget, route, setCrumbs, setHashQuery, sparkline,
+  toast, todayLondon,
 } from './core.js';
 import { lineChart } from './charts.js';
 import { composer } from './composer.js';
@@ -115,7 +116,7 @@ export function nudgeSheet(people, { kind = 'nudge', onSent = null } = {}) {
       h('h3', { class: 'ac-sub' }, 'What each person gets'), previews);
     if (c.getText()) drawPreview(c.getText()); else drawPreview('');
     requestAnimationFrame(() => c.focus());
-  }, { wide: true });
+  }, { wide: true, guard: true });
 }
 
 // MARK: - One person's weeks (slide-over)
@@ -124,7 +125,7 @@ function personPanel(row, week, reload) {
   const c = row.client;
   slideOver(c.name, (body, close) => {
     body.append(skeleton('chart'));
-    api('GET', `/api/coach/clients/${enc(c.id)}/accountability?weeks=12`).then(d => {
+    const load = () => api('GET', `/api/coach/clients/${enc(c.id)}/accountability?weeks=12`).then(d => {
       const cur = d.current;
       fill(body,
         h('div', { class: 'ac-p-head' }, scoreRing(row.score, { size: 72, label: 'Accountability' }),
@@ -147,7 +148,8 @@ function personPanel(row, week, reload) {
           h('button', { type: 'button', class: 'btn primary', onclick: () => { close(); nudgeSheet([c], { kind: 'nudge', onSent: reload }); } }, icon('front_hand', 18), 'Nudge'),
           h('button', { type: 'button', class: 'btn', onclick: () => { close(); nudgeSheet([c], { kind: 'celebrate', onSent: reload }); } }, icon('celebration', 18), 'Celebrate'),
           link(`/clients/${enc(c.id)}`, { class: 'btn text', onclick: () => close() }, 'Open client', icon('chevron_right', 16))));
-    }).catch(err => fill(body, h('p', { class: 'error' }, err.message)));
+    }).catch(err => fill(body, failed(err, load)));
+    load();
   }, { wide: true });
 }
 
@@ -166,7 +168,7 @@ route('/accountability', async (el, _params, view) => {
   const next = h('button', { type: 'button', class: 'ui-icon-btn', 'aria-label': 'Next week', onclick: () => go(7) }, icon('chevron_right', 18));
   const nowBtn = h('button', { type: 'button', class: 'btn small', onclick: () => { week = thisWeek; load(); } }, 'This week');
   const picker = h('div', { class: 'ac-picker', role: 'group', 'aria-label': 'Week' }, prev, weekText, next);
-  el.append(pageHead({ eyebrow: 'Clients', title: 'Who kept their', accent: 'word', sub, actions: [picker, nowBtn] }));
+  el.append(pageHead({ eyebrow: 'Clients', title: 'Accountability', sub, actions: [picker, nowBtn] }));
   const stats = h('div', { class: 'ac-stats' });
   const streaks = h('section', { class: 'ac-streaks', 'aria-label': 'Streaks this week' });
   const filterBox = h('div', { class: 'ac-filters' });
@@ -181,9 +183,9 @@ route('/accountability', async (el, _params, view) => {
   }
 
   function drawStats(s) {
-    const cell = (label, value, detail, { ic, tone = null } = {}) => {
+    const cell = (label, value, detail, { tone = null } = {}) => {
       const num = h('span', { class: 'ac-stat-v t-number' }, '–');
-      const out = h('div', { class: 'ac-stat' }, h('div', { class: 'ac-stat-k' }, ic ? icon(ic, 16) : null, label), h('div', { class: 'ac-stat-row' }, num, detail ? h('span', { class: `ac-stat-d${tone ? ` tone-${tone}` : ''}` }, detail) : null));
+      const out = h('div', { class: 'ac-stat' }, h('div', { class: 'ac-stat-k' }, label), h('div', { class: 'ac-stat-row' }, num, detail ? h('span', { class: `ac-stat-d${tone ? ` tone-${tone}` : ''}` }, detail) : null));
       if (value === null || value === undefined) num.textContent = '–';
       else if (typeof value === 'number') countUp(num, value, { format: v => (Number.isInteger(value) ? String(Math.round(v)) : (Math.round(v * 2) / 2).toLocaleString('en-GB')) });
       else num.textContent = value;
@@ -193,16 +195,16 @@ route('/accountability', async (el, _params, view) => {
     fill(stats,
       h('div', { class: 'ac-stat hero' }, scoreRing(s.avgScore, { size: 76, label: 'Average score' }),
         h('div', null, h('div', { class: 'ac-stat-k' }, 'Average score'), h('div', { class: 'ac-hero-line' }, `${plural(s.clients, 'client')} this week`))),
-      cell('Commitments kept', s.commitmentsSet ? s.commitmentsKept : null, s.commitmentsSet ? `of ${s.commitmentsSet}${s.commitmentsOpen ? ` · ${s.commitmentsOpen} open` : ''}` : 'none set', { ic: 'handshake' }),
-      cell('Day minimums met', met === null ? null : met, met === null ? 'nothing yet' : `% of ${plural(s.daysElapsed, 'day')}`, { ic: 'checklist' }),
-      cell('Check-ins in', s.checkins, s.checkinsDue ? `of ${s.checkinsDue} due` : 'due Friday', { ic: 'how_to_reg' }),
-      cell('Best streak', s.bestStreak, 'days', { ic: 'local_fire_department', tone: s.bestStreak >= 7 ? 'accent' : null }),
-      cell('Nudges sent', s.nudges, 'this week', { ic: 'front_hand' }));
+      cell('Commitments kept', s.commitmentsSet ? s.commitmentsKept : null, s.commitmentsSet ? `of ${s.commitmentsSet}${s.commitmentsOpen ? ` · ${s.commitmentsOpen} open` : ''}` : 'none set'),
+      cell('Day minimums met', met === null ? null : met, met === null ? 'nothing yet' : `% of ${plural(s.daysElapsed, 'day')}`),
+      cell('Check-ins in', s.checkins, s.checkinsDue ? `of ${s.checkinsDue} due` : 'due Friday'),
+      cell('Best streak', s.bestStreak, 'days', { tone: s.bestStreak >= 7 ? 'accent' : null }),
+      cell('Nudges sent', s.nudges, 'this week'));
   }
 
   function drawStreaks(list) {
     if (!list.length) { streaks.replaceChildren(); return; }
-    fill(streaks, h('div', { class: 'ac-streaks-head' }, h('h2', { class: 'ac-h2' }, icon('local_fire_department', 20, { filled: true }), 'Streaks this week'), h('span', { class: 'muted small' }, 'Milestones at 7, 14, 30, 60 and 100 days')),
+    fill(streaks, h('div', { class: 'ac-streaks-head' }, h('h2', null, 'Streaks this week'), h('span', { class: 'muted small' }, 'Milestones at 7, 14, 30, 60 and 100 days')),
       h('div', { class: 'ac-streak-cards' }, list.map(m => h('article', { class: `ac-ms${m.streak >= 30 ? ' gold' : ''}` },
         h('div', { class: 'ac-ms-n' }, h('span', { class: 't-num' }, String(m.streak)), h('span', null, 'days')),
         h('div', { class: 'ac-ms-who' }, avatar(m.client.initials, 30), h('div', null, h('div', { class: 'ac-ms-name' }, m.client.name), h('div', { class: 'muted small' }, m.reachedOn === todayLondon() ? 'Reached today' : `Reached ${fmtDay(m.reachedOn)}`))),
@@ -212,16 +214,16 @@ route('/accountability', async (el, _params, view) => {
 
   function drawTable(rows) {
     const columns = [
-      { key: 'name', label: 'Client', sort: true, render: r => h('span', { class: 'ac-who' }, avatar(r.client.initials, 30), h('span', null, h('span', { class: 'ac-who-n' }, r.client.name), r.flags.includes('atRisk') ? h('span', { class: 'ac-flag tone-attention' }, icon('alarm', 13), 'Streak at risk') : null)) },
-      { key: 'score', label: 'Score', sort: true, align: 'center', render: r => scoreRing(r.score, { size: 40, label: `${r.client.name}: score` }) },
-      { key: 'cms', label: 'Commitments', render: r => (r.commitments.length ? h('span', { class: 'ac-cms' }, r.commitments.map(outcomeChip)) : h('span', { class: 'ac-none' }, icon('flag', 14), 'None set')) },
+      { key: 'name', phone: 'main', label: 'Client', sort: true, render: r => h('span', { class: 'ac-who' }, avatar(r.client.initials, 30), h('span', null, h('span', { class: 'ac-who-n' }, r.client.name), r.flags.includes('atRisk') ? h('span', { class: 'ac-flag tone-attention' }, icon('alarm', 13), 'Streak at risk') : null)) },
+      { key: 'score', phone: 'end', label: 'Score', sort: true, align: 'center', render: r => scoreRing(r.score, { size: 40, label: `${r.client.name}: score` }) },
+      { key: 'cms', phone: 'sub', label: 'Commitments', render: r => (r.commitments.length ? h('span', { class: 'ac-cms' }, r.commitments.map(outcomeChip)) : h('span', { class: 'ac-none' }, icon('flag', 14), 'None set')) },
       { key: 'days', label: 'Day minimum', render: r => dayDots(r.days) },
       { key: 'training', label: 'Training', align: 'center', sort: r => (r.workouts.planned ? r.workouts.done / r.workouts.planned : 1), render: r => h('span', { class: 't-num ac-train' }, h('b', null, String(r.workouts.done)), `/${r.workouts.planned}`) },
       { key: 'checkin', label: 'Check-in', align: 'center', sort: r => (r.checkin ? 1 : 0), render: r => (r.checkin ? h('span', { class: 'ac-ci tone-ok', title: 'Check-in sent' }, icon('check_circle', 18), h('span', { class: 'ui-sr' }, 'Yes'))
         : h('span', { class: `ac-ci ${r.checkinDue ? 'tone-urgent' : 'muted'}`, title: r.checkinDue ? 'Missing' : 'Due Friday' }, icon(r.checkinDue ? 'close' : 'hourglass_empty', 18), h('span', { class: 'ui-sr' }, r.checkinDue ? 'Missing' : 'Not due yet'))) },
       { key: 'streak', label: 'Streak', sort: true, align: 'center', render: r => streakChip(r.streak) },
       { key: 'trend', label: '8 weeks', render: r => h('span', { class: 'ac-spark' }, sparkline(r.trend, { width: 76, height: 26, label: `${r.client.name}: last 8 weeks ${r.trend.filter(v => v !== null).join(', ')}` })) },
-      { key: 'act', label: '', align: 'right', render: r => h('span', { class: 'ac-act' },
+      { key: 'act', phone: 'end2', label: '', align: 'right', render: r => h('span', { class: 'ac-act' },
         h('button', { type: 'button', class: 'ac-nudge' + (r.lastNudgeAt ? ' was' : ''), 'aria-label': `Nudge ${r.client.name}${r.lastNudgeAt ? `, last nudged ${fmtRelative(r.lastNudgeAt)}` : ''}`,
           title: r.lastNudgeAt ? `Nudge · last ${fmtRelative(r.lastNudgeAt)}` : 'Nudge', onclick: () => nudgeSheet([r.client], { onSent: load }) }, icon('front_hand', 18))) },
     ];
@@ -242,7 +244,7 @@ route('/accountability', async (el, _params, view) => {
     fill(weekText, data.current ? 'This week' : weekLabel(week), h('span', { class: 'muted' }, data.current ? ` · ${weekLabel(week)}` : ''));
     next.disabled = data.current;
     nowBtn.hidden = data.current;
-    fill(sub, data.current ? `Live · ${plural(data.counts.missed, 'person', 'people')} missed something · ${plural(data.counts.noCommitments, 'person', 'people')} with no commitments` : `Week of ${weekLabel(week)} · closed`);
+    fill(sub, data.current ? `${plural(data.counts.missed, 'person', 'people')} missed something · ${plural(data.counts.noCommitments, 'person', 'people')} with no commitments` : `Week of ${weekLabel(week)} · closed`);
     drawStats(s);
     drawStreaks(data.milestones);
     fill(filterBox, segmentedNav(FILTERS.map(([id, label]) => ({ id, label: data.counts[id] ? `${label} · ${data.counts[id]}` : label })), filter, v => { filter = v; load(); }, { label: 'Show' }),
@@ -260,7 +262,7 @@ route('/accountability', async (el, _params, view) => {
       if (mine !== loading || !view.fresh()) return;
       data = d;
       draw();
-    } catch (err) { if (view.fresh()) tableBox.replaceChildren(h('p', { class: 'error' }, err.message)); }
+    } catch (err) { if (view.fresh()) fill(tableBox, failed(err, load)); }
   }
   let t = null;
   const soon = () => { clearTimeout(t); t = setTimeout(load, 400); };

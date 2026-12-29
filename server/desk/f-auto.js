@@ -4,8 +4,8 @@
  * automation" bulk and client actions. The builder is f-auto-builder.js.
  */
 import {
-  api, busy, button, fill, go, h, icon, link, registerBulkAction, registerClientAction, registerCommand,
-  registerNav, registerQuickCreate, route, setCrumbs, sparkline, toast,
+  api, busy, button, failed, fill, go, h, icon, link, refresh, registerBulkAction, registerClientAction,
+  registerCommand, registerNav, registerQuickCreate, route, setCrumbs, sparkline, toast,
 } from './core.js';
 import { ago, enc, miniFlow, pendingOpen, plural, statusPill, triggerIcon } from './f-auto-common.js';
 import { countUp, emptyHero, pageHead, skeleton, slideOver, tabs } from './ui.js';
@@ -28,7 +28,7 @@ export async function createFromRecipe(id) {
 const BLANKS = [
   { id: 'event', glyph: 'bolt', title: 'When something happens', line: 'A booking, a message, a check-in, a payment…', trigger: { type: 'event', event: null, where: {} } },
   { id: 'schedule', glyph: 'event_repeat', title: 'On a schedule', line: 'Every Monday at 08:00, for a segment or a tag.', trigger: { type: 'schedule', days: [1], at: '08:00', audience: { everyone: true } } },
-  { id: 'enters', glyph: 'filter_alt', title: 'When someone starts to match', line: 'Quiet for 5 days, a month in, a package running low.', trigger: { type: 'enters', rules: { match: 'all', rules: [{ fact: 'core.daysQuiet', op: 'gte', value: 5 }] } } },
+  { id: 'enters', glyph: 'filter_alt', title: 'When someone starts to match', line: 'Quiet for 5 days, a month in, a pack running low.', trigger: { type: 'enters', rules: { match: 'all', rules: [{ fact: 'core.daysQuiet', op: 'gte', value: 5 }] } } },
   { id: 'manual', glyph: 'person_add', title: 'When I add someone', line: 'A sequence you start by hand for chosen clients.', trigger: { type: 'manual' } },
 ];
 
@@ -70,7 +70,7 @@ export function enrolSheet(clientIds) {
     const status = h('div');
     const list = h('div', { class: 'au-enrol-list' }, skeleton('lines', { rows: 3 }));
     body.append(h('p', { class: 'muted small' }, 'Automations that start by hand. Each person gets their own run; anyone already in it, or who fails its conditions, is skipped.'), list, status);
-    api('GET', '/api/automations').then(r => {
+    const load = () => api('GET', '/api/automations').then(r => {
       const manual = r.automations.filter(a => a.trigger.type === 'manual');
       if (!manual.length) {
         fill(list, emptyHero({ icon: 'bolt', title: 'No hand-started automations yet', line: 'Build one that starts “When I add someone”.', action: { label: 'New automation', onclick: () => { close(); newAutomation(); } } }));
@@ -87,7 +87,8 @@ export function enrolSheet(clientIds) {
             toast(`Started for ${plural(out.started, 'person', 'people')}${why}`, { action: { label: 'See runs', run: () => go(`/automations/${enc(a.id)}/runs`) } });
           }) }, 'Start')
           : h('span', { class: 'small faint' }, a.status === 'draft' ? 'Draft' : 'Paused'))));
-    }).catch(err => fill(list, h('p', { class: 'error' }, err.message)));
+    }).catch(err => fill(list, failed(err, load)));
+    load();
   });
 }
 
@@ -138,7 +139,7 @@ route('/automations', async (el, _p, view) => {
   setCrumbs([{ label: 'Engage' }, { label: 'Automations', path: '/automations' }]);
   if (view.query.get('new') === '1') queueMicrotask(newAutomation);
   const head = pageHead({
-    eyebrow: 'Engage', title: 'Automations', accent: 'on your behalf',
+    eyebrow: 'Engage', title: 'Automations',
     sub: 'When something happens, the right message, task or nudge follows. Every send is governed by your outreach rules.',
     actions: [h('button', { type: 'button', class: 'btn primary', onclick: () => newAutomation() }, icon('add', 18), 'New automation')],
   });
@@ -204,7 +205,7 @@ route('/automations', async (el, _p, view) => {
     fill(box, skeleton('table', { rows: 3 }));
     const flows = (await api('GET', '/api/autoflows')).autoflows;
     if (!view.fresh() || tab !== 'sequences') return;
-    if (!flows.length) { fill(box, emptyHero({ icon: 'route', title: 'No sequences', line: 'Sequences were the first kind of automation, built in Programs. New ones are automations now.' })); return; }
+    if (!flows.length) { fill(box, emptyHero({ icon: 'route', title: 'No sequences', line: 'Sequences were the first kind of automation, built in Programmes. New ones are automations now.' })); return; }
     const converted = new Set(data.list.map(a => a.fromAutoflowId).filter(Boolean));
     fill(box, h('p', { class: 'au-legacy-note' }, icon('lightbulb', 16), 'Sequences keep running as they are. Convert one to get waits at a time of day, conditions, tasks and the full run log; then switch the old one off in Programs.'),
       h('div', { class: 'au-legacy' }, flows.map(f => h('article', { class: 'au-legacy-row' },
@@ -214,7 +215,7 @@ route('/automations', async (el, _p, view) => {
           h('ol', { class: 'au-legacy-steps' }, f.steps.map(s => h('li', null, h('span', { class: 'au-legacy-day' }, `Day ${s.day}`), s.label))),
           h('div', { class: 'small muted' }, `${plural(f.runs.filter(r => !r.stoppedAt).length, 'person', 'people')} in it`)),
         h('div', { class: 'au-legacy-actions' },
-          link(`/programs/autoflows/${enc(f.id)}`, { class: 'btn small' }, icon('edit', 15), 'Edit in Programs'),
+          link(`/programs/autoflows/${enc(f.id)}`, { class: 'btn small' }, icon('edit', 15), 'Edit in Programmes'),
           converted.has(f.id)
             ? h('span', { class: 'small faint' }, icon('check', 14), 'Converted')
             : h('button', { type: 'button', class: 'btn small primary', onclick: e => busy(e.currentTarget, null, async () => {
@@ -233,7 +234,7 @@ route('/automations', async (el, _p, view) => {
         later.length ? [h('h2', { class: 'au-section-title' }, 'Unlocked by other parts of the desk'), h('div', { class: 'au-recipes' }, later.map(r => recipeCard(r, useRecipe)))] : null);
       return;
     }
-    if (tab === 'sequences') { drawSequences().catch(err => fill(box, h('p', { class: 'error' }, err.message))); return; }
+    if (tab === 'sequences') { drawSequences().catch(err => fill(box, failed(err, refresh))); return; }
     if (!data.list.length) {
       fill(box, emptyHero({ icon: 'bolt', title: 'Nothing on autopilot yet', line: 'Start from a recipe: a late-cancel follow-up, a welcome series or a quiet-client nudge.', action: { label: 'Browse recipes', onclick: () => { bar.setValue('recipes'); tab = 'recipes'; draw(); } } }));
       return;

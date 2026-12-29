@@ -41,9 +41,9 @@ export function requireCoach(ctx) {
  * unless they bought sessions outright (the billing feature's `memberBy` hook).
  */
 export function requireMember(ctx) {
-  if (!ctx.config.gateServices || ctx.user.role === 'coach') return;
-  if (ctx.user.plan === 'none' && !hooks('memberBy').some(([, fn]) => fn(ctx.db, ctx.user))) fail(403, 'membership_required');
+  if (!mayUseServices(ctx)) fail(403, 'membership_required');
 }
+export const mayUseServices = ctx => !ctx.config.gateServices || ctx.user.role === 'coach' || ctx.user.plan !== 'none' || hooks('memberBy').some(([, fn]) => fn(ctx.db, ctx.user));
 
 export const initials = name => name.split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join('') || '?';
 

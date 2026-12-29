@@ -1,85 +1,52 @@
 /*
- * Programs: the coach's templates and automation, as on the iPhone app's
- * ProgramsView (CoachViews.swift) and AutomationViews.swift.
+ * Workouts: the coach's programmes, forms and automatic steps, as on the
+ * iPhone app's ProgramsView (CoachViews.swift) and AutomationViews.swift.
  *
  *   #/programs[/programs|autoflows|forms]   the three tabs
  *   #/programs/programs/<programId>         the list with that programme's editor open
- *   #/programs/autoflows/<autoflowId>       the list with that autoflow's editor open
+ *   #/programs/autoflows/<autoflowId>       the list with those automatic steps open
  *   #/programs/forms/<requestId>            a client's answers to a form
  *
  * Editors are wide sheets (the iPhone's .sheet). A sheet with unsaved changes
- * asks before a stray backdrop click or Escape throws them away; the close
+ * asks before anything throws them away; the close
  * button still closes at once, as Cancel does on the iPhone.
  */
 import {
-  addDays, api, avatar, button, clients, confirmBox, dot, emptyCard, errorLine, eyebrow, field, fill, firstName,
-  fmtRelative, fmtShort, go, h, icon, isSimple, link, loading, londonParts, route, screenHeader, segmented, sheet, toast, todayLondon,
+  addDays, addTo, api, avatar, busy, button, clients, confirmBox, errorLine, failed, fault, field, fill, firstName,
+  fmtRelative, fmtShort, go, h, icon, isSimple, link, londonParts, pill, route, setCrumbs, sheet, switchRow, toast,
+  todayLondon,
 } from './core.js';
+import { exerciseLibrary, liftList, whenSeen } from './lift.js';
+import { emptyHero, menu, pageHead, segmentedNav, skeleton, tabs } from './ui.js';
 
-// MARK: - Local helpers (candidates for core.js)
-
-/** Icons the shared set lacks; anything else falls back to core's icon(). */
-const EXTRA_ICONS = {
-  up: 'M12 19V5M6 11l6-6 6 6',
-  down: 'M12 5v14M6 13l6 6 6-6',
-  stop: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM9.5 9.5h5v5h-5z',
-  more: 'M5 12h.01M12 12h.01M19 12h.01',
-  send: 'M21 3L10 14M21 3l-7 18-4-7-7-4z',
-  personPlus: 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21v-1a6 6 0 0 1 12 0v1M19 8v6M16 11h6',
-  stack: 'M12 3l9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5',
-  chart: 'M4 4v16h16M7 15l4-4 3 3 5-6',
-  chevronUp: 'M6 15l6-6 6 6',
-  chevronDown: 'M6 9l6 6 6-6',
-  doc: 'M6 3h9l4 4v14H6zM15 3v4h4',
-  docs: 'M8 3h8l4 4v12H8zM4 7v14h11',
-};
-const SVG = 'http://www.w3.org/2000/svg';
-function ico(name, size = 16) {
-  const d = EXTRA_ICONS[name];
-  if (!d) return icon(name, size);
-  const svg = document.createElementNS(SVG, 'svg');
-  for (const [k, v] of Object.entries({ viewBox: '0 0 24 24', width: size, height: size, fill: 'none', stroke: 'currentColor', 'stroke-width': name === 'more' ? '3' : '1.8', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) svg.setAttribute(k, v);
-  svg.classList.add('icon');
-  const path = document.createElementNS(SVG, 'path');
-  path.setAttribute('d', d);
-  svg.append(path);
-  return svg;
-}
-
-/** The iPhone's IconTile: an icon in a raised rounded square. */
-const iconTile = (name, size = 34) => h('span', { class: 'pg-tile', style: { width: `${size}px`, height: `${size}px` } }, ico(name, Math.round(size * 0.48)));
-
-/** The iPhone's CheckCircle. */
-const checkCircle = on => h('span', { class: 'pg-check' + (on ? ' on' : '') }, on ? icon('check', 18) : null);
-
-/** The iPhone's ThinBar. */
-const thinBar = fraction => h('div', { class: 'pg-bar' }, h('div', { style: { width: `${Math.round(Math.max(0, Math.min(1, fraction)) * 100)}%` } }));
+// MARK: - Local helpers
 
 /** A text field bound to obj[key]; `onchange` runs after each keystroke. */
-function textInput(obj, key, { placeholder = '', multiline = false, onchange = null, type = 'text', label = null } = {}) {
+function textInput(obj, key, { placeholder = '', multiline = false, onchange = null, label = null } = {}) {
   const el = h(multiline ? 'textarea' : 'input', {
-    type: multiline ? null : type, placeholder, value: obj[key] ?? '', 'aria-label': label || placeholder || null,
+    placeholder, value: obj[key] ?? '', 'aria-label': label || placeholder || null, rows: multiline ? '3' : null,
     oninput: e => { obj[key] = e.target.value; onchange?.(); },
   });
   if (multiline) el.value = obj[key] ?? '';
   return el;
 }
 
-/** The iPhone's Stepper: "label  − +". `text(value)` draws the label. */
-function stepper(text, get, set, min, max, { onchange = null } = {}) {
-  const label = h('span', { class: 'pg-stepper-label' });
-  const minus = h('button', { type: 'button', class: 'pg-step-btn', 'aria-label': 'Less' }, '−');
-  const plus = h('button', { type: 'button', class: 'pg-step-btn', 'aria-label': 'More' }, '+');
+/** The iPhone's Stepper, big enough for a thumb: less, "Day 3", more. `text(value)` draws the middle. */
+function stepper(text, get, set, least, max, { onchange = null, label = '' } = {}) {
+  const min = typeof least === 'function' ? least : () => least;
+  const value = h('span', { class: 'pg-stepper-label', 'aria-live': 'polite' });
+  const minus = h('button', { type: 'button', 'aria-label': `${label} less`.trim(), 'data-step': '-1' }, '\u2212');
+  const plus = h('button', { type: 'button', 'aria-label': `${label} more`.trim(), 'data-step': '1' }, '+');
   const draw = () => {
-    label.textContent = text(get());
-    minus.disabled = get() <= min;
+    value.textContent = text(get());
+    minus.disabled = get() <= min();
     plus.disabled = get() >= max();
   };
-  const bump = by => { set(Math.max(min, Math.min(max(), get() + by))); draw(); onchange?.(); };
+  const bump = by => { set(Math.max(min(), Math.min(max(), get() + by))); draw(); onchange?.(by); };
   minus.addEventListener('click', () => bump(-1));
   plus.addEventListener('click', () => bump(1));
   draw();
-  const wrap = h('div', { class: 'pg-stepper' }, label, h('span', { class: 'pg-step-pair' }, minus, plus));
+  const wrap = h('div', { class: 'pg-stepper' }, minus, value, plus);
   wrap.redraw = draw;
   return wrap;
 }
@@ -88,42 +55,14 @@ function stepper(text, get, set, min, max, { onchange = null } = {}) {
 const toggle = (text, checked, onchange) => h('label', { class: 'pg-toggle' },
   h('input', { type: 'checkbox', checked, onchange: e => onchange(e.target.checked) }), h('span', null, text));
 
-/** A small icon-only button. */
-const iconButton = (name, label, onclick, { disabled = false, danger = false } = {}) =>
-  h('button', { type: 'button', class: 'pg-icon-btn' + (danger ? ' danger' : ''), title: label, 'aria-label': label, disabled, onclick }, ico(name, 15));
+/** A small icon-only button inside an editor's row. */
+const tool = (glyph, label, onclick, { disabled = false, key = null } = {}) =>
+  h('button', { type: 'button', class: 'ui-icon-btn', title: label, 'aria-label': label, disabled, onclick, 'data-tool': key }, icon(glyph, 20));
 
-/**
- * A drop-down menu (the iPhone's Menu): `trigger` is the button's content,
- * items are { label, icon, onclick }. Closes on a pick, outside click or Escape.
- */
-function menu(trigger, items, { cls = 'pg-more', label = 'More', align = 'right' } = {}) {
-  const list = h('div', { class: `pg-menu-list ${align}`, role: 'menu', hidden: true });
-  const btn = h('button', { type: 'button', class: cls, 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-label': label }, trigger);
-  const away = e => { if (!wrap.contains(e.target)) close(); };
-  const key = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); btn.focus(); } };
-  function close() {
-    list.hidden = true;
-    btn.setAttribute('aria-expanded', 'false');
-    document.removeEventListener('click', away, true);
-    document.removeEventListener('keydown', key, true);
-  }
-  function open() {
-    list.hidden = false;
-    btn.setAttribute('aria-expanded', 'true');
-    document.addEventListener('click', away, true);
-    document.addEventListener('keydown', key, true);
-    list.querySelector('button')?.focus();
-  }
-  btn.addEventListener('click', e => { e.stopPropagation(); if (list.hidden) open(); else close(); });
-  for (const it of items) {
-    list.append(h('button', {
-      type: 'button', role: 'menuitem', class: 'pg-menu-item',
-      onclick: e => { e.stopPropagation(); close(); it.onclick(); },
-    }, it.icon ? ico(it.icon, 15) : null, h('span', null, it.label)));
-  }
-  const wrap = h('div', { class: 'pg-menu', onclick: e => e.stopPropagation() }, btn, list);
-  return wrap;
-}
+/** The "..." on a slab. items: { label, onclick }. */
+const more = (label, items) => h('button', { type: 'button', class: 'btn pg-more', 'aria-label': `More for ${label}`, 'aria-haspopup': 'menu', onclick: e => menu(e.currentTarget, items, { label }) }, icon('more_horiz', 20));
+
+const twoSlabs = () => h('div', { class: 'pg-grid' }, skeleton('card', { rows: 3 }), skeleton('card', { rows: 3 }));
 
 /** Open sheets, closed when the screen goes (browser Back with a sheet open). */
 const openSheets = new Set();
@@ -138,39 +77,15 @@ function openSheet(title, build, opts) {
   return p.finally(() => openSheets.delete(closer));
 }
 
-/** Ask before a backdrop click or Escape throws away unsaved changes. */
-function guardSheet(body, close, isDirty) {
-  const dialog = body.closest('dialog');
-  if (!dialog) return;
-  let asking = false;
-  const ask = async () => {
-    if (asking) return;
-    asking = true;
-    const discard = await confirmBox('Discard your changes?', { ok: 'Discard', danger: true });
-    asking = false;
-    if (discard) close();
-  };
-  dialog.addEventListener('click', e => {
-    if (e.target === dialog && isDirty()) { e.stopImmediatePropagation(); ask(); }
-  }, true);
-  dialog.addEventListener('cancel', e => {
-    if (isDirty()) { e.preventDefault(); e.stopImmediatePropagation(); ask(); }
-  }, true);
-}
-
-/** The editors' footer: error line, the chrome save button, and an optional delete. */
+/** The editors' footer: error line, the main save button, and an optional delete. */
 function saveFooter({ saveText, canSave, onSave, deleteText = null, onDelete = null }) {
   const status = h('div');
-  const save = button(saveText, async () => {
-    save.disabled = true;
-    fill(status);
-    try { await onSave(); } catch (err) { fill(status, errorLine(err)); } finally { refresh(); }
-  }, { kind: 'primary' });
+  const save = button(saveText, async () => { await busy(save, status, onSave); refresh(); }, { kind: 'primary' });
   const refresh = () => { save.disabled = !canSave(); };
   refresh();
   const del = onDelete ? button(deleteText, async () => {
     fill(status);
-    try { await onDelete(); } catch (err) { fill(status, errorLine(err)); }
+    try { await onDelete(); } catch (err) { fault(status, err); }
   }, { kind: 'danger' }) : null;
   const foot = h('div', null, status, h('div', { class: 'pg-foot-row' }, del || h('span'), save));
   foot.refresh = refresh;
@@ -183,26 +98,34 @@ const dayMonth = iso => fmtShort(londonParts(iso).day);
 
 // MARK: - Routes
 
-const TABS = [['programs', 'Programs'], ['autoflows', 'Autoflows'], ['forms', 'Forms']];
-// An autoflow sends things by itself when someone joins, so its plain name says so.
-const SIMPLE_TABS = [['programs', 'Programmes'], ['forms', 'Forms'], ['autoflows', 'Automatic steps']];
-const tabLabel = t => TABS.find(([v]) => v === t)?.[1] ?? 'Programs';
+// "Autoflow" is the server's word: steps that send themselves, so the page calls them that.
+const TABS = [{ id: 'programs', label: 'Programmes' }, { id: 'forms', label: 'Forms' }, { id: 'autoflows', label: 'Automatic steps' }];
+const tabLabel = t => TABS.find(x => x.id === t)?.label ?? 'Programmes';
+const LINES = {
+  programs: 'Write a programme once, then give it to anyone with a start date.',
+  forms: 'Questions you send, and the answers that come back.',
+  autoflows: 'What happens by itself when someone joins, or when you start it.',
+};
 
 route('/programs/:tab?', (el, p, view) => renderScreen(el, p.tab, null, view));
 route('/programs/:tab/:id', (el, p, view) => (p.tab === 'forms' ? renderResponse(el, p.id, view) : renderScreen(el, p.tab, p.id, view)));
 
 function renderScreen(el, tabParam, openId, view) {
   view.onLeave(closeSheets);
-  if (tabParam && !TABS.some(([v]) => v === tabParam)) { go('/programs', { replace: true }); return; }
+  if (tabParam && !TABS.some(t => t.id === tabParam)) { go('/programs', { replace: true }); return; }
   const tab = tabParam || 'programs';
+  setCrumbs([{ label: 'Workouts', path: '/programs' }]);
   let reload = () => {};
-  const actions = tab === 'programs'
-    ? [h('button', { type: 'button', class: 'btn primary small pg-new', onclick: () => editProgram(null, reload) }, icon('plus', 18), 'New')]
-    : [];
   const body = h('div', { class: 'pg-body' });
+  const add = tab === 'programs' ? h('button', { type: 'button', class: 'btn primary', onclick: () => editProgram(null, reload) }, 'New programme')
+    : tab === 'autoflows' ? h('button', { type: 'button', class: 'btn primary', onclick: () => editAutoflow(null, reload) }, 'New automatic steps')
+      : h('button', { type: 'button', class: 'btn primary', 'aria-haspopup': 'menu', onclick: e => menu(e.currentTarget, [
+        { label: 'A blank form', onclick: () => editForm({}, reload) },
+        ...(reload.templates?.() ?? []).map(t => ({ label: t.name, onclick: () => editForm({ template: t }, reload) })),
+      ], { label: 'New form' }) }, 'New form', icon('expand_more', 18));
   fill(el,
-    screenHeader('Templates & automation', isSimple() ? 'Workouts' : tabLabel(tab), ...actions),
-    segmented(isSimple() ? SIMPLE_TABS : TABS, tab, v => go(`/programs/${v}`)),
+    pageHead({ title: isSimple() ? 'Workouts' : tabLabel(tab), sub: LINES[tab], actions: [add] }),
+    tabs(TABS, tab, id => go(`/programs/${id}`), { label: 'Workouts' }),
     body);
   if (tab === 'programs') reload = programsTab(body, view, openId);
   else if (tab === 'autoflows') reload = autoflowsTab(body, view, openId);
@@ -216,44 +139,43 @@ function programsTab(el, view, openId) {
   el.append(list);
   let opened = false;
   const load = async () => {
-    if (!list.firstChild) fill(list, loading());
+    if (!list.firstChild) fill(list, twoSlabs());
     try {
       const { programs } = await api('GET', '/api/programs');
       if (!view.fresh()) return;
-      fill(list,
-        programs.length ? null : emptyCard('programs', 'No programs yet', 'Build a template once, then assign it to any client with a start date.'),
-        h('div', { class: 'pg-grid' }, programs.map(p => programRow(p, load))));
+      fill(list, programs.length ? h('div', { class: 'pg-grid' }, programs.map(p => programSlab(p, load)))
+        : emptyHero({ title: 'No programmes yet', line: 'Build one once, then give it to any client with a start date.', action: { label: 'Write the first one', onclick: () => editProgram(null, load) } }));
       if (openId && !opened) {
         opened = true;
         const p = programs.find(x => x.id === openId);
         if (p) editProgram(p, load).then(() => { if (view.fresh()) go('/programs/programs', { replace: true }); });
-        else toast('That program no longer exists.', { error: true });
+        else toast('That programme no longer exists.', { error: true });
       }
     } catch (err) {
-      if (view.fresh()) fill(list, errorLine(err), button('Try again', load, { small: true }));
+      if (view.fresh()) fill(list, failed(err, load));
     }
   };
   load();
   return load;
 }
 
-function programRow(p, reload) {
-  const clientsLabel = p.clientCount == null ? 'Template' : p.clientCount === 1 ? '1 client' : `${p.clientCount} clients`;
-  return h('div', { class: 'card pg-row pg-click', role: 'button', tabindex: '0',
-    onclick: () => editProgram(p, reload),
-    onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); editProgram(p, reload); } } },
-  h('span', { class: 'pg-tile big' }, ico('chart', 22)),
-  h('div', { class: 'grow' },
-    h('div', { class: 'strong clamp1' }, p.name),
-    h('div', { class: 'tiny faint' }, `${p.daysPerWeek} days / week · ${p.weeks} weeks · ${plural(p.workouts.length, 'workout')}`),
-    h('span', { class: 'pg-pill' }, clientsLabel)),
-  menu(ico('more', 18), [
-    { label: 'Edit', icon: 'pencil', onclick: () => editProgram(p, reload) },
-    { label: 'Assign to client', icon: 'personPlus', onclick: () => assignProgram(p, reload) },
-  ]));
+/** A programme drawn as a bar: one plate for each training day in the week. */
+const weekBar = days => h('div', { class: 'bar pg-bar', 'aria-hidden': 'true' }, h('i', { class: 'col' }),
+  Array.from({ length: Math.max(1, Math.min(7, days)) }, () => h('i', { class: 'pl' })));
+
+function programSlab(p, reload) {
+  const n = p.clientCount ?? 0;
+  return h('article', { class: 'slab pg-slab' }, weekBar(p.daysPerWeek),
+    h('h2', null, h('button', { type: 'button', class: 'pg-open', onclick: () => editProgram(p, reload) }, p.name)),
+    p.detail ? h('p', { class: 'pg-detail' }, p.detail) : null,
+    h('p', { class: 'muted m0' }, `${plural(p.weeks, 'week')}, ${plural(p.daysPerWeek, 'day')} a week, ${plural(p.workouts.length, 'workout')}`),
+    h('div', { class: 'pg-slab-foot' },
+      h('span', { class: 'grow' }, n ? `${plural(n, 'client')} on it` : 'Nobody on it yet'),
+      button('Give this programme', () => assignProgram(p, reload)),
+      more(p.name, [{ label: 'Edit', onclick: () => editProgram(p, reload) }, { label: 'Give this programme', onclick: () => assignProgram(p, reload) }])));
 }
 
-/** ProgramDraft: what the editor changes, from a program or blank. */
+/** ProgramDraft: what the editor changes, from a programme or blank. */
 function programDraft(p) {
   if (!p) return { programId: null, name: '', detail: '', daysPerWeek: 3, weeks: 4, workouts: [] };
   return {
@@ -265,7 +187,7 @@ function programDraft(p) {
   };
 }
 
-const itemInput = i => ({ exerciseId: i.exerciseId, sets: i.sets, reps: i.reps, load: i.load ?? '', rpe: i.rpe || null, note: i.note || null, tempo: (i.tempo || '').trim() || null });
+const itemInput = i => ({ exerciseId: i.exerciseId, sets: Number(i.sets), reps: i.reps, load: i.load ?? '', rpe: i.rpe || null, note: i.note || null, tempo: (i.tempo || '').trim() || null });
 
 function programInput(d) {
   return {
@@ -274,75 +196,108 @@ function programInput(d) {
   };
 }
 
+const MOST_WEEKS = 104; // what the server keeps
+
 /** ProgramEditorSheet. Resolves once closed; calls reload after a save or delete. */
 function editProgram(program, reload) {
   const d = programDraft(program);
   const snapshot = JSON.stringify(d);
-  return openSheet(d.programId ? 'Edit program' : 'New program', (body, close) => {
-    guardSheet(body, close, () => JSON.stringify(d) !== snapshot);
-    const workoutsEl = h('div');
+  return openSheet(d.programId ? 'Edit the programme' : 'New programme', (body, close) => {
+    close.changed = () => JSON.stringify(d) !== snapshot;
+    const workoutsEl = h('div', { class: 'pg-weeks' });
     let foot = null;
     const changed = () => foot?.refresh();
-    const maxDay = () => d.weeks * 7 - 1;
-    const steppers = [];
+    const maxDay = () => MOST_WEEKS * 7 - 1;
+    const lastWeek = () => Math.max(1, ...d.workouts.map(w => Math.floor(w.dayOffset / 7) + 1));
+    /** Days it trains in its busiest week. */
+    const busiest = () => Math.max(...d.workouts.map(w => new Set(d.workouts.map(x => x.dayOffset).filter(x => Math.floor(x / 7) === Math.floor(w.dayOffset / 7))).size));
+    // Its length grows with its workouts, and how often it trains is counted from them; before there are any, both are just said.
+    const steppers = h('div', { class: 'pg-steppers' });
+    const drawLength = () => {
+      d.weeks = Math.max(d.weeks, lastWeek());
+      if (d.workouts.length) d.daysPerWeek = busiest();
+      const at = steppers.contains(document.activeElement) ? document.activeElement.getAttribute('aria-label') : null;
+      fill(steppers,
+        stepper(v => plural(v, 'week'), () => d.weeks, v => { d.weeks = v; }, lastWeek, () => MOST_WEEKS, { label: 'Weeks', onchange: () => drawLength() }),
+        d.workouts.length ? h('p', { class: 'muted m0' }, `${plural(d.daysPerWeek, 'day')} a week${d.weeks === lastWeek() && d.weeks > 1 ? `. Its last workout is in week ${d.weeks}, so that is as short as it goes.` : ''}`)
+          : stepper(v => `${plural(v, 'day')} a week`, () => d.daysPerWeek, v => { d.daysPerWeek = v; }, 1, () => 7, { label: 'Days a week' }));
+      if (at) (steppers.querySelector(`[aria-label="${at}"]:not(:disabled)`) ?? steppers.querySelector('button:not(:disabled)'))?.focus();
+    };
+    const open = new Set(); // the workouts unfolded, by localId
 
-    const drawWorkouts = () => {
-      steppers.length = 0;
-      fill(workoutsEl, d.workouts.map(w => {
-        const itemsEl = h('div');
-        const drawItems = () => fill(itemsEl, itemsEditor(w.items, drawItems));
-        drawItems();
-        const dayStep = stepper(v => `Day ${v + 1}`, () => w.dayOffset, v => { w.dayOffset = v; }, 0, maxDay);
-        steppers.push(dayStep);
-        return h('div', { class: 'card pg-workout' },
-          h('div', { class: 'pg-workout-head' },
-            field('Title', textInput(w, 'title', { placeholder: 'Lower Body Strength' })),
-            dayStep),
-          itemsEl,
-          h('div', { class: 'spread mt' },
-            button(h('span', { class: 'row gap4' }, icon('plus', 18), 'Add exercise'), () => pickExercise(ex => {
+    /** One workout: a row that unfolds into its title, day and exercises (built when it is opened, since a programme can hold fifty). */
+    const workoutRow = w => {
+      const line = h('span', { class: 'pg-w-line' }), name = h('span', { class: 'pg-w-name clamp1' }), day = h('span', { class: 'pg-w-day' });
+      const label = () => { name.textContent = w.title || 'Untitled'; day.textContent = `Day ${w.dayOffset + 1}`; line.textContent = w.items.length ? plural(w.items.length, 'exercise') : 'Empty'; };
+      label();
+      const inside = h('div', { class: 'pg-w-body' });
+      const build = () => {
+        if (inside.firstChild) return;
+        const lifts = liftList(w.items, { onChange: label });
+        const step = stepper(v => `Day ${v + 1}`, () => w.dayOffset, v => { w.dayOffset = v; }, 0, maxDay, { label: 'Day', onchange: by => { drawWorkouts(w.localId, `[data-step="${by}"]`); } });
+        fill(inside,
+          h('div', { class: 'pg-w-head' }, field('Name', textInput(w, 'title', { label: 'Name', placeholder: 'e.g. Lower Body Strength', onchange: label })), h('div', { class: 'field' }, h('span', { class: 'pg-label' }, 'When'), step)),
+          lifts,
+          h('div', { class: 'pg-w-acts' },
+            h('button', { type: 'button', class: 'add-row', onclick: async () => {
+              const ex = await openSheet('Add an exercise', (b, c) => exerciseLibrary(b, c));
+              if (!ex) return;
               w.items.push({ localId: uid(), exerciseId: ex.id, exerciseName: ex.name, sets: 3, reps: '10', load: '', rpe: null, note: null, tempo: null });
-              drawItems();
-            }), { small: true }),
-            button(h('span', { class: 'row gap4' }, icon('trash', 18), 'Remove workout'), () => {
-              d.workouts = d.workouts.filter(x => x.localId !== w.localId);
-              drawWorkouts();
-            }, { small: true, kind: 'danger' })));
-      }));
+              lifts.redraw(); label();
+            } }, icon('add', 20), 'Add an exercise'),
+            button('Remove this workout', () => { d.workouts = d.workouts.filter(x => x !== w); drawWorkouts(); }, { kind: 'danger' })));
+      };
+      const el = h('details', { class: 'pg-w', open: open.has(w.localId), 'data-w': w.localId, ontoggle: () => { if (el.open) { open.add(w.localId); build(); } else open.delete(w.localId); } },
+        h('summary', null, day, name, line, icon('expand_more', 20)), inside);
+      if (el.open) build();
+      return el;
+    };
+    /** Redraws the weeks; `keep` and `focus` put the cursor back where it was after a workout changed day. */
+    const drawWorkouts = (keep = null, focus = null) => {
+      drawLength();
+      const weeks = new Map();
+      for (const w of [...d.workouts].sort((a, b) => a.dayOffset - b.dayOffset)) {
+        const n = Math.floor(w.dayOffset / 7) + 1;
+        if (!weeks.has(n)) weeks.set(n, []);
+        weeks.get(n).push(w);
+      }
+      fill(workoutsEl, weeks.size ? [...weeks].map(([n, list]) => h('section', { class: 'pg-week' }, h('h3', null, `Week ${n}`), list.map(workoutRow)))
+        : h('p', { class: 'muted' }, 'No workouts yet.'));
+      if (keep) (workoutsEl.querySelector(`[data-w="${CSS.escape(keep)}"] ${focus}:not(:disabled)`) ?? workoutsEl.querySelector(`[data-w="${CSS.escape(keep)}"] summary`))?.focus();
     };
     drawWorkouts();
 
     body.append(
       h('div', { class: 'pg-two' },
-        field('Name', textInput(d, 'name', { placeholder: '12-Week Strength Block', onchange: changed })),
-        field('Description', textInput(d, 'detail', { placeholder: '4 days / week, barbell focus' }))),
-      h('div', { class: 'row pg-gap' },
-        stepper(v => `${v} days / week`, () => d.daysPerWeek, v => { d.daysPerWeek = v; }, 1, () => 7),
-        stepper(v => `${v} wk`, () => d.weeks, v => { d.weeks = v; }, 1, () => 52, { onchange: () => steppers.forEach(s => s.redraw()) })),
-      eyebrow('Workouts', 'Day offset from the start date'),
+        field('Name', textInput(d, 'name', { label: 'Name', placeholder: 'e.g. 12-Week Strength Block', onchange: changed })),
+        field('In a line', textInput(d, 'detail', { label: 'In a line', placeholder: 'e.g. Barbell focus' }))),
+      steppers,
+      h('div', { class: 'pg-sheet-head' }, h('h2', null, 'Workouts'), h('span', { class: 'muted' }, 'Day 1 is the day it starts.')),
       workoutsEl,
-      button(h('span', { class: 'row gap4' }, icon('plus', 18), 'Add workout'), () => {
+      h('button', { type: 'button', class: 'add-row', onclick: () => {
         const next = Math.max(-1, ...d.workouts.map(w => w.dayOffset)) + 1;
-        d.workouts.push({ localId: uid(), dayOffset: Math.min(next, maxDay()), title: `Workout ${d.workouts.length + 1}`, items: [] });
-        drawWorkouts();
-      }, { kind: 'pg-ghost' }));
+        const w = { localId: uid(), dayOffset: Math.min(next, maxDay()), title: `Workout ${d.workouts.length + 1}`, items: [] };
+        d.workouts.push(w);
+        open.add(w.localId);
+        drawWorkouts(w.localId, 'input');
+      } }, icon('add', 20), 'Add a workout'));
 
     foot = saveFooter({
-      saveText: d.programId ? 'Save program' : 'Create program',
+      saveText: d.programId ? 'Save the programme' : 'Create it',
       canSave: () => d.name.trim() !== '',
       onSave: async () => {
         if (d.programId) await api('PUT', `/api/programs/${encodeURIComponent(d.programId)}`, programInput(d));
         else await api('POST', '/api/programs', programInput(d));
         close(true);
-        toast(d.programId ? 'Program saved' : 'Program created');
+        toast(d.programId ? 'Programme saved' : 'Programme created');
         reload();
       },
-      deleteText: 'Delete program',
+      deleteText: 'Delete it',
       onDelete: d.programId ? async () => {
-        if (!await confirmBox('Delete this program?', { ok: 'Delete', danger: true, detail: 'Workouts already assigned to clients stay.' })) return;
+        if (!await confirmBox('Delete this programme?', { ok: 'Delete', danger: true, detail: `Workouts clients already have stay with them.${program.usedBy?.length ? ` ${program.usedBy.join(', ')} will no longer give it.` : ''}` })) return;
         await api('DELETE', `/api/programs/${encodeURIComponent(d.programId)}`);
         close(true);
-        toast('Program deleted');
+        toast('Programme deleted');
         reload();
       } : null,
     });
@@ -350,130 +305,56 @@ function editProgram(program, reload) {
   }, { wide: true });
 }
 
-/**
- * ItemsEditor: rows of exercise prescriptions (sets, reps, load, RPE, tempo, note),
- * reorder and delete. `redraw` rebuilds the list after a move or removal.
- */
-function itemsEditor(items, redraw) {
-  if (!items.length) return h('p', { class: 'tiny faint m0' }, 'No exercises yet.');
-  return items.map((item, index) => {
-    const sets = h('input', {
-      type: 'number', min: '1', max: '20', inputmode: 'numeric', value: String(item.sets), 'aria-label': 'Sets',
-      oninput: e => { const n = parseInt(e.target.value, 10); if (Number.isFinite(n)) item.sets = n; },
-    });
-    const move = by => { const t = index + by; if (t < 0 || t >= items.length) return; [items[index], items[t]] = [items[t], items[index]]; redraw(); };
-    return h('div', { class: 'pg-item' },
-      h('div', { class: 'spread' },
-        h('div', { class: 'strong small clamp1' }, item.exerciseName || item.exerciseId),
-        h('div', { class: 'row gap4' },
-          iconButton('up', 'Move up', () => move(-1), { disabled: index === 0 }),
-          iconButton('down', 'Move down', () => move(1), { disabled: index === items.length - 1 }),
-          iconButton('trash', 'Remove', () => { items.splice(index, 1); redraw(); }, { danger: true }))),
-      h('div', { class: 'pg-item-fields' },
-        h('div', { class: 'field pg-f-sets' }, h('label', null, 'Sets'), sets),
-        h('div', { class: 'field pg-f-reps' }, h('label', null, 'Reps'), textInput(item, 'reps', { placeholder: '10', label: 'Reps' })),
-        h('div', { class: 'field pg-f-load' }, h('label', null, 'Load'), textInput(item, 'load', { placeholder: '60 kg', label: 'Load' })),
-        h('div', { class: 'field pg-f-rpe' }, h('label', null, 'RPE'), textInput(item, 'rpe', { placeholder: '7–8', label: 'RPE' })),
-        h('div', { class: 'field pg-f-tempo' }, h('label', null, 'Tempo'), textInput(item, 'tempo', { placeholder: '3-1-1', label: 'Tempo: down, pause, drive' })),
-        h('div', { class: 'field pg-f-note' }, h('label', null, 'Note'), textInput(item, 'note', { placeholder: 'Cue for the client', label: 'Note' }))));
-  });
-}
-
-/** ExercisePickerSheet: search and category chips over GET /api/exercises. */
-const EXERCISE_CATEGORIES = ['All', 'Legs', 'Push', 'Pull', 'Core', 'Mobility', 'Conditioning'];
-function pickExercise(onPick) {
-  return openSheet('Add exercise', (body, close) => {
-    let query = '';
-    let category = 'All';
-    let timer = null;
-    let ask = 0;
-    const results = h('div', null, loading());
-    const chips = h('div', { class: 'pg-chips' });
-    const drawChips = () => fill(chips, EXERCISE_CATEGORIES.map(c => h('button', {
-      type: 'button', class: 'chip pg-chip' + (c === category ? ' on' : ''), 'aria-pressed': String(c === category),
-      onclick: () => { category = c; drawChips(); load(0); },
-    }, c)));
-    const load = (delay = 250) => {
-      clearTimeout(timer);
-      timer = setTimeout(async () => {
-        const mine = ++ask;
-        try {
-          const params = new URLSearchParams();
-          if (query.trim()) params.set('q', query.trim());
-          if (category !== 'All') params.set('category', category);
-          const qs = params.toString();
-          const { exercises } = await api('GET', `/api/exercises${qs ? `?${qs}` : ''}`);
-          if (mine !== ask) return;
-          fill(results, exercises.length
-            ? h('div', { class: 'card flush' }, exercises.map(ex => h('button', {
-              type: 'button', class: 'pg-pick-row', onclick: () => { onPick(ex); close(ex); },
-            }, iconTile('dumbbell', 34), h('div', { class: 'grow' }, h('div', { class: 'small strong' }, ex.name), h('div', { class: 'tiny faint' }, `${ex.equipment} · ${ex.pattern}`)), h('span', { class: 'faint' }, icon('plus', 16)))))
-            : emptyCard('search', 'No matches'));
-        } catch (err) {
-          if (mine === ask) fill(results, errorLine(err));
-        }
-      }, delay);
-    };
-    const search = h('input', { type: 'search', placeholder: 'Search exercises', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Search exercises', oninput: e => { query = e.target.value; load(); } });
-    drawChips();
-    body.append(h('div', { class: 'pg-search' }, h('span', { class: 'faint' }, icon('search', 16)), search), chips, results);
-    load(0);
-    setTimeout(() => search.focus(), 0);
-    return null;
-  });
-}
-
-/** AssignProgramSheet: a start date and a client; the workouts arrive as drafts. */
+/** AssignProgramSheet: a start date, a client, and whether they see it at once. */
 function assignProgram(program, reload) {
-  return openSheet('Assign program', (body, close) => {
-    let clientId = null;
+  return openSheet(`Give ${program.name}`, (body, close) => {
+    let client = null, people = [];
     let start = addDays(todayLondon(), 1);
-    let created = null;
-    const listEl = h('div', null, loading());
-    const status = h('div');
-    const go_ = button('Assign', async () => {
-      if (created !== null) { close(true); reload(); return; }
-      if (!clientId) return;
-      go_.disabled = true;
-      fill(status);
-      try {
-        const out = await api('POST', `/api/programs/${encodeURIComponent(program.id)}/assign`, { clientId, startDate: start });
-        created = out.created;
-        fill(status, h('p', { class: 'small muted row gap4' }, icon('check', 18), `Created ${created} draft workouts. Publish them from the client's Plan tab.`));
-        go_.textContent = 'Done';
-      } catch (err) {
-        fill(status, errorLine(err));
-      } finally {
-        go_.disabled = created === null && !clientId;
-      }
+    let given = false;
+    close.changed = () => false; // two taps to do again
+    const listEl = h('div'), seen = whenSeen();
+    const status = h('div', { class: 'pg-status', 'aria-live': 'polite' });
+    const give = button('Give the programme', async () => {
+      if (given) { close(true); reload(); return; }
+      if (!client) return;
+      await busy(give, status, async () => {
+        const out = await api('POST', `/api/programs/${encodeURIComponent(program.id)}/assign`, { clientId: client.id, startDate: start, publish: seen.publish() });
+        given = true;
+        fill(body, h('p', { class: 'strong m0' }, seen.said(out.created, firstName(client.name) || client.name)));
+        give.textContent = 'Done';
+      });
     }, { kind: 'primary', disabled: true });
     body.append(
-      h('h3', null, program.name),
-      field('Start date', h('input', { type: 'date', value: start, required: true, oninput: e => { if (e.target.value) start = e.target.value; } })),
-      eyebrow('Client'),
-      listEl,
-      status);
-    clientList(listEl, () => clientId, id => { clientId = id; if (created === null) go_.disabled = false; }, { sorted: false });
-    return h('div', { class: 'row end' }, go_);
+      field('Starts on', h('input', { type: 'date', value: start, required: true, oninput: e => { if (e.target.value) start = e.target.value; } })),
+      seen,
+      h('div', { class: 'pg-sheet-head' }, h('h2', null, 'Who for')),
+      listEl);
+    clientList(listEl, () => client?.id, id => { client = people.find(c => c.id === id); give.disabled = false; }, l => { people = l; });
+    return h('div', null, status, h('div', { class: 'row end' }, give));
   });
 }
 
-/** The client list with check circles used by the assign and client-picker sheets. */
-async function clientList(el, getChosen, choose, { sorted = true } = {}) {
+/** People to choose one of, as rows with a check; a find box once there are too many to scan. */
+async function clientList(el, getChosen, choose, got = () => {}) {
+  fill(el, skeleton('people', { rows: 4 }));
   try {
-    let list = await clients();
-    if (sorted) list = [...list].sort((a, b) => a.name.localeCompare(b.name));
-    const draw = () => fill(el, list.length
-      ? h('div', { class: 'card flush' }, list.map(c => h('button', {
-        type: 'button', class: 'pg-pick-row', 'aria-pressed': String(getChosen() === c.id),
-        onclick: () => { choose(c.id); draw(); },
-      }, avatar(c.initials || c.name, 28), h('span', { class: 'grow small' }, c.name), checkCircle(getChosen() === c.id))))
-      : emptyCard('clients', 'No clients yet'));
+    const list = [...await clients()].sort((a, b) => a.name.localeCompare(b.name));
+    if (!list.length) { fill(el, h('p', { class: 'muted' }, 'No clients yet.')); return; }
+    const rows = h('div', { class: 'card flush' });
+    const find = h('input', { type: 'search', placeholder: 'Find someone', 'aria-label': 'Find someone', oninput: () => draw() });
+    const draw = () => {
+      const q = find.value.trim().toLowerCase(), shown = list.filter(c => c.name.toLowerCase().includes(q));
+      fill(rows, shown.length ? shown.map(c => h('button', {
+        type: 'button', class: 'pick', 'aria-pressed': String(getChosen() === c.id), 'data-id': c.id,
+        onclick: () => { choose(c.id); draw(); rows.querySelector(`[data-id="${CSS.escape(c.id)}"]`)?.focus(); },
+      }, avatar(c.initials || c.name, 40), h('span', { class: 'grow strong' }, c.name), h('span', { class: 'pick-check' + (getChosen() === c.id ? ' on' : '') }, getChosen() === c.id ? icon('check', 20) : null)))
+        : h('p', { class: 'muted pg-none' }, 'No one by that name.'));
+    };
     draw();
-    return list;
+    fill(el, list.length > 7 ? h('label', { class: 'find' }, icon('search', 20), find) : null, rows);
+    got(list);
   } catch (err) {
-    fill(el, errorLine(err));
-    return [];
+    fill(el, failed(err, () => clientList(el, getChosen, choose, got)));
   }
 }
 
@@ -483,61 +364,48 @@ function pickClient({ title, action, note = null, perform }) {
     let chosen = null;
     let list = [];
     const status = h('div');
-    const listEl = h('div', null, loading());
+    const listEl = h('div');
     const btn = button(action, async () => {
       const c = list.find(x => x.id === chosen);
-      if (!c) return;
-      btn.disabled = true;
-      fill(status);
-      try {
-        await perform(c);
-        close(c);
-      } catch (err) {
-        fill(status, errorLine(err));
-        btn.disabled = false;
-      }
+      if (c) await busy(btn, status, async () => { await perform(c); close(c); });
     }, { kind: 'primary', disabled: true });
-    body.append(note ? h('p', { class: 'small faint m0 mb' }, note) : null, listEl, status);
-    clientList(listEl, () => chosen, id => { chosen = id; btn.disabled = false; }).then(l => { list = l; });
-    return h('div', { class: 'row end' }, btn);
+    addTo(body, note ? h('p', { class: 'muted m0 mb' }, note) : null, listEl);
+    clientList(listEl, () => chosen, id => { chosen = id; btn.disabled = false; }, l => { list = l; });
+    return h('div', null, status, h('div', { class: 'row end' }, btn));
   });
 }
 
 // MARK: - Autoflows tab
 
-const STEP_ICON = { message: 'bubble', form: 'form', program: 'dumbbell' };
-const capitalised = s => (s ? s[0].toUpperCase() + s.slice(1) : '');
+const STEP = { message: ['bubble', 'Message'], form: ['form', 'Form'], program: ['dumbbell', 'Programme'] };
 
 function autoflowsTab(el, view, openId) {
   const list = h('div');
   let opened = false;
   const load = async () => {
-    if (!list.firstChild) fill(list, loading());
+    if (!list.firstChild) fill(list, twoSlabs());
     try {
       const { autoflows } = await api('GET', '/api/autoflows');
       if (!view.fresh()) return;
-      fill(list,
-        autoflows.length ? null : emptyCard('bolt', 'No autoflows yet', 'Write your routine once: a welcome message on day 0, the intake form, a check-in on day 7. It then runs for every client.'),
-        autoflows.map(f => autoflowCard(f, load)));
+      fill(list, autoflows.length ? h('div', { class: 'pg-grid' }, autoflows.map(f => autoflowSlab(f, load)))
+        : emptyHero({ title: 'Nothing runs by itself yet', line: 'Write your routine once: a welcome message on day 0, the first form, a check-in on day 7. It then happens for every client.', action: { label: 'Write the first one', onclick: () => editAutoflow(null, load) } }));
       if (openId && !opened) {
         opened = true;
         const f = autoflows.find(x => x.id === openId);
         if (f) editAutoflow(f, load).then(() => { if (view.fresh()) go('/programs/autoflows', { replace: true }); });
-        else toast('That autoflow no longer exists.', { error: true });
+        else toast('Those steps no longer exist.', { error: true });
       }
     } catch (err) {
-      if (view.fresh()) fill(list, errorLine(err), button('Try again', load, { small: true }));
+      if (view.fresh()) fill(list, failed(err, load));
     }
   };
-  el.append(
-    button(h('span', { class: 'row gap4' }, icon('plus', 18), 'New autoflow'), () => editAutoflow(null, load), { kind: 'pg-ghost' }),
-    list);
+  el.append(list);
   load();
   return load;
 }
 
 const enrol = (flow, reload) => pickClient({
-  title: `Start ${flow.name}`, action: 'Start', note: 'Steps already due (day 0) happen straight away.',
+  title: `Start ${flow.name}`, action: 'Start it', note: 'Anything on day 0 happens straight away.',
   perform: async c => {
     await api('POST', `/api/autoflows/${encodeURIComponent(flow.id)}/enrol`, { clientId: c.id });
     toast(`Started for ${c.name}`);
@@ -545,59 +413,39 @@ const enrol = (flow, reload) => pickClient({
   },
 });
 
-function autoflowCard(flow, reload) {
+function autoflowSlab(flow, reload) {
   const runs = flow.runs ?? [];
   const running = runs.filter(r => !r.stoppedAt && r.next);
-  const runsEl = h('div', { class: 'pg-runs', hidden: true }, runs.map(r => autoflowRunRow(r, { onChanged: reload })));
-  const chevron = h('span');
-  const toggleRuns = h('button', { type: 'button', class: 'pg-runs-toggle', 'aria-expanded': 'false', onclick: () => {
-    runsEl.hidden = !runsEl.hidden;
-    toggleRuns.setAttribute('aria-expanded', String(!runsEl.hidden));
-    fill(chevron, ico(runsEl.hidden ? 'chevronDown' : 'chevronUp', 14));
-  } }, h('span', null, running.length ? `${running.length} in progress` : `${runs.length} finished`), chevron);
-  fill(chevron, ico('chevronDown', 14));
-  return h('div', { class: 'card' },
-    h('div', { class: 'row pg-nowrap' },
-      iconTile(flow.trigger === 'join' ? 'personPlus' : 'bolt', 34),
-      h('div', { class: 'grow' },
-        h('div', { class: 'strong clamp1' }, flow.name),
-        h('div', { class: 'tiny faint' }, flow.trigger === 'join' ? 'Starts when a client joins' : 'Starts when you enrol someone')),
-      flow.active ? null : h('span', { class: 'pg-paused' }, 'Paused'),
-      menu(ico('more', 18), [
-        { label: 'Edit', icon: 'pencil', onclick: () => editAutoflow(flow, reload) },
-        { label: 'Start for a client', icon: 'personPlus', onclick: () => enrol(flow, reload) },
-      ])),
-    h('div', { class: 'pg-steps' }, flow.steps.map(s => h('div', { class: 'pg-step' },
-      h('span', { class: 'pg-step-day' }, `Day ${s.day}`),
-      h('span', { class: 'faint' }, icon(STEP_ICON[s.action] || 'dumbbell', 18)),
-      h('span', { class: 'small clamp1' }, s.label || capitalised(s.action))))),
-    runs.length ? [toggleRuns, runsEl] : null);
+  return h('article', { class: 'slab pg-slab' },
+    h('div', { class: 'slab-head' }, h('h2', null, h('button', { type: 'button', class: 'pg-open', onclick: () => editAutoflow(flow, reload) }, flow.name)), flow.active ? null : pill('Paused', 'data')),
+    h('p', { class: 'muted m0' }, flow.trigger === 'join' ? 'Starts when a client joins' : 'Starts when you say so'),
+    h('ol', { class: 'pg-steps' }, flow.steps.map(s => h('li', null, h('b', null, `Day ${s.day}`), h('span', null, s.label?.replace(' · ', ': ') || STEP[s.action]?.[1] || s.action)))),
+    runs.length ? h('details', { class: 'pg-runs' }, h('summary', null, running.length ? `${plural(running.length, 'client')} part-way through` : `${plural(runs.length, 'client')} finished`, icon('expand_more', 20)),
+      runs.map(r => autoflowRunRow(r, { onChanged: reload }))) : null,
+    h('div', { class: 'pg-slab-foot' }, h('span', { class: 'grow' }),
+      button('Start it for someone', () => enrol(flow, reload)),
+      more(flow.name, [{ label: 'Edit', onclick: () => editAutoflow(flow, reload) }, { label: 'Start it for someone', onclick: () => enrol(flow, reload) }])));
 }
 
-/** AutoflowRunRow: one client's way through a flow, with Stop while it runs. */
-function autoflowRunRow(run, { showFlowName = false, onChanged }) {
+/** AutoflowRunRow: one client's way through the steps, with Stop while it runs. */
+function autoflowRunRow(run, { onChanged }) {
   const status = h('div');
-  let detail;
-  if (run.stoppedAt) detail = 'Stopped';
-  else if (!run.next) detail = 'Finished';
-  else detail = `Next ${run.next.date === todayLondon() ? 'today' : fmtShort(run.next.date)}: ${run.next.label}`;
-  const who = showFlowName ? (run.autoflowName || 'Autoflow') : (run.client?.name || 'Client');
+  const name = run.client?.name || 'Client';
+  const detail = run.stoppedAt ? 'Stopped' : !run.next ? 'Finished' : `Next ${run.next.date === todayLondon() ? 'today' : fmtShort(run.next.date)}: ${run.next.label.replace(' · ', ': ')}`;
   return h('div', { class: 'pg-run' },
-    h('div', { class: 'row pg-nowrap' },
-      avatar(run.client?.initials || '?', 26),
-      h('div', { class: 'grow' },
-        run.client && !showFlowName ? link(`/clients/${encodeURIComponent(run.client.id)}`, { class: 'small strong pg-plain' }, who) : h('div', { class: 'small strong' }, who),
-        h('div', { class: 'tiny faint clamp2' }, detail)),
-      h('span', { class: 'tiny muted pg-num' }, `${run.stepsDone}/${run.steps}`),
-      !run.stoppedAt && run.next ? iconButton('stop', 'Stop', async () => {
-        const ok = await confirmBox(`Stop this autoflow for ${run.client?.name || 'them'}?`, { ok: 'Stop', danger: true, detail: 'What already happened stays; nothing more is sent.' });
-        if (!ok) return;
-        try {
-          await api('DELETE', `/api/autoflows/${encodeURIComponent(run.autoflowId)}/runs/${encodeURIComponent(run.id)}`);
-          await onChanged();
-        } catch (err) { fill(status, errorLine(err)); }
-      }) : null),
-    thinBar(run.steps ? run.stepsDone / run.steps : 0),
+    avatar(run.client?.initials || '?', 40),
+    h('div', { class: 'grow' },
+      run.client ? link(`/clients/${encodeURIComponent(run.client.id)}`, { class: 'strong pg-plain' }, name) : h('div', { class: 'strong' }, name),
+      h('div', { class: 'muted clamp2' }, detail)),
+    h('span', { class: 'pg-run-n' }, `${run.stepsDone} of ${run.steps}`),
+    !run.stoppedAt && run.next ? button('Stop', async () => {
+      const ok = await confirmBox(`Stop these steps for ${run.client?.name || 'them'}?`, { ok: 'Stop', danger: true, detail: 'What already happened stays. Nothing more is sent.' });
+      if (!ok) return;
+      try {
+        await api('DELETE', `/api/autoflows/${encodeURIComponent(run.autoflowId)}/runs/${encodeURIComponent(run.id)}`);
+        await onChanged();
+      } catch (err) { fill(status, errorLine(err)); }
+    }, { small: true }) : null,
     status);
 }
 
@@ -615,44 +463,42 @@ const autoflowInput = d => ({
 function editAutoflow(flow, reload) {
   const d = autoflowDraft(flow);
   const snapshot = JSON.stringify(d);
-  return openSheet(d.flowId ? 'Edit autoflow' : 'New autoflow', (body, close) => {
-    guardSheet(body, close, () => JSON.stringify(d) !== snapshot);
+  return openSheet(d.flowId ? 'Edit the steps' : 'New automatic steps', (body, close) => {
+    close.changed = () => JSON.stringify(d) !== snapshot;
     let forms = [];
     let programs = [];
     let foot = null;
     const changed = () => foot?.refresh();
-    const stepsEl = h('div');
+    const stepsEl = h('div', { class: 'pg-stack' });
     const loadStatus = h('div');
 
     const stepEditor = step => {
       let control;
       if (step.action === 'message') {
-        control = textInput(step, 'text', { placeholder: 'Message', multiline: true });
-        control.classList.add('pg-message');
+        control = textInput(step, 'text', { placeholder: 'What it says', label: 'Message', multiline: true });
       } else {
         const options = step.action === 'form' ? forms : programs;
         if (!options.length) {
-          control = h('p', { class: 'small faint m0' }, step.action === 'form' ? 'Make a form first (Forms tab).' : 'Make a program first (Programs tab).');
+          control = h('p', { class: 'muted m0' }, step.action === 'form' ? 'Make a form first, under Forms.' : 'Make a programme first, under Programmes.');
         } else {
           const key = step.action === 'form' ? 'formId' : 'programId';
           if (!options.some(o => o.id === step[key])) step[key] = step[key] || '';
-          control = h('label', { class: 'pg-select' }, h('span', null, step.action === 'form' ? 'Form' : 'Program'),
-            h('select', { onchange: e => { step[key] = e.target.value; } },
-              step[key] && options.some(o => o.id === step[key]) ? null : h('option', { value: '', selected: true, disabled: true }, 'Choose…'),
+          control = h('div', { class: 'pg-select' },
+            h('select', { 'aria-label': step.action === 'form' ? 'Which form' : 'Which programme', onchange: e => { step[key] = e.target.value; } },
+              step[key] && options.some(o => o.id === step[key]) ? null : h('option', { value: '', selected: true, disabled: true }, 'Choose one'),
               options.map(o => h('option', { value: o.id, selected: o.id === step[key] }, o.name))));
         }
       }
-      return h('div', { class: 'card pg-step-editor' },
-        h('div', { class: 'row pg-nowrap' },
-          h('span', { class: 'muted' }, icon(STEP_ICON[step.action] || 'dumbbell', 17)),
-          stepper(v => `Day ${v}`, () => step.day, v => { step.day = v; }, 0, () => 365),
-          h('span', { class: 'grow' }),
-          iconButton('trash', 'Remove step', () => { d.steps = d.steps.filter(s => s.id !== step.id); drawSteps(); changed(); }, { danger: true })),
+      return h('div', { class: 'slab pg-edit' },
+        h('div', { class: 'pg-edit-head' },
+          h('h3', { class: 'grow' }, STEP[step.action]?.[1] ?? step.action),
+          stepper(v => `Day ${v}`, () => step.day, v => { step.day = v; }, 0, () => 365, { label: 'Day' }),
+          tool('trash', 'Remove this step', () => { d.steps = d.steps.filter(s => s.id !== step.id); drawSteps(); changed(); })),
         control);
     };
     const drawSteps = () => fill(stepsEl, d.steps.map(stepEditor));
 
-    const add = (title, iconName, action) => button(h('span', { class: 'row gap4' }, icon(iconName, 18), title), () => {
+    const add = (title, action) => h('button', { type: 'button', class: 'add-row', onclick: () => {
       const day = Math.max(0, Math.max(-1, ...d.steps.map(s => s.day)) + 1);
       const step = { id: uid(), day, action };
       if (action === 'form') step.formId = forms[0]?.id;
@@ -661,21 +507,22 @@ function editAutoflow(flow, reload) {
       d.steps.push(step);
       drawSteps();
       changed();
-    }, { small: true });
+      stepsEl.lastElementChild?.querySelector('textarea, select')?.focus();
+    } }, icon('add', 20), title);
 
     const trigger = h('div');
-    const drawTrigger = () => fill(trigger, segmented([['join', 'When a client joins'], ['manual', 'When I start it']], d.trigger, v => { d.trigger = v; drawTrigger(); }));
+    const drawTrigger = () => fill(trigger, segmentedNav([['join', 'When a client joins'], ['manual', 'When I start it']], d.trigger, v => { d.trigger = v; }, { label: 'Starts' }));
     drawTrigger();
 
     body.append(
-      field('Name', textInput(d, 'name', { placeholder: 'New client onboarding', onchange: changed })),
-      trigger,
-      h('div', { class: 'mt' }, toggle('Running', d.active, v => { d.active = v; })),
-      eyebrow('Steps', 'Day 0 = the day it starts'),
+      field('Name', textInput(d, 'name', { label: 'Name', placeholder: 'e.g. New client onboarding', onchange: changed })),
+      field('It starts', trigger),
+      switchRow('Running', d.active, v => { d.active = v; }, { detail: 'Off: joining does not start them, and nothing is sent.' }),
+      h('div', { class: 'pg-sheet-head' }, h('h2', null, 'Steps'), h('span', { class: 'muted' }, 'Day 0 is the day it starts.')),
       loadStatus,
       stepsEl,
-      h('div', { class: 'row' }, add('Message', 'bubble', 'message'), add('Form', 'form', 'form'), add('Program', 'dumbbell', 'program')),
-      h('p', { class: 'tiny faint' }, 'Messages can say {first} for the client’s first name. A program goes live on their calendar from the following Monday.'));
+      h('div', { class: 'pg-adds' }, add('A message', 'message'), add('A form', 'form'), add('A programme', 'program')),
+      h('p', { class: 'muted' }, 'Write {first} in a message for the client’s first name. A programme starts on their calendar the following Monday.'));
     drawSteps();
 
     (async () => {
@@ -688,21 +535,21 @@ function editAutoflow(flow, reload) {
     })();
 
     foot = saveFooter({
-      saveText: d.flowId ? 'Save autoflow' : 'Create autoflow',
+      saveText: d.flowId ? 'Save the steps' : 'Create them',
       canSave: () => d.name.trim() !== '' && d.steps.length > 0,
       onSave: async () => {
         if (d.flowId) await api('PUT', `/api/autoflows/${encodeURIComponent(d.flowId)}`, autoflowInput(d));
         else await api('POST', '/api/autoflows', autoflowInput(d));
         close(true);
-        toast(d.flowId ? 'Autoflow saved' : 'Autoflow created');
+        toast(d.flowId ? 'Steps saved' : 'Steps created');
         reload();
       },
-      deleteText: 'Delete autoflow',
+      deleteText: 'Delete them',
       onDelete: d.flowId ? async () => {
-        if (!await confirmBox('Delete this autoflow?', { ok: 'Delete', danger: true, detail: 'Clients part-way through stop where they are. Nothing already sent is taken back.' })) return;
+        if (!await confirmBox('Delete these steps?', { ok: 'Delete', danger: true, detail: 'Clients part-way through stop where they are. Nothing already sent is taken back.' })) return;
         await api('DELETE', `/api/autoflows/${encodeURIComponent(d.flowId)}`);
         close(true);
-        toast('Autoflow deleted');
+        toast('Steps deleted');
         reload();
       } : null,
     });
@@ -712,148 +559,105 @@ function editAutoflow(flow, reload) {
 
 // MARK: - Forms tab
 
-const KINDS = [['text', 'Short answer'], ['long', 'Long answer'], ['scale', 'Scale 1–5'], ['yesno', 'Yes / no'], ['choice', 'Choice']];
+const KINDS = [['text', 'Short answer'], ['long', 'Long answer'], ['scale', 'Scale, 1 to 5'], ['yesno', 'Yes or no'], ['choice', 'Choice']];
 const kindName = k => KINDS.find(([v]) => v === k)?.[1] ?? k;
 const isFlagged = r => (r.flagged ?? []).length > 0;
 
 function formsTab(el, view) {
-  const newHolder = h('div');
   const inboxEl = h('div');
-  const formsEl = h('div', null, loading());
-  el.append(newHolder, inboxEl, formsEl);
+  const formsEl = h('div', null, twoSlabs());
+  el.append(inboxEl, formsEl);
   let templates = [];
-  const drawNew = () => fill(newHolder, menu(h('span', { class: 'row gap4' }, icon('plus', 16), 'New form'), [
-    { label: 'Blank form', icon: 'doc', onclick: () => editForm({}, load) },
-    ...templates.map(t => ({ label: t.name, icon: 'docs', onclick: () => editForm({ template: t }, load) })),
-  ], { cls: 'pg-new-form', label: 'New form', align: 'left' }));
-  drawNew();
 
   async function load() {
     try {
       const [data, reqs] = await Promise.all([api('GET', '/api/forms'), api('GET', '/api/form-requests')]);
       if (!view.fresh()) return;
       templates = data.templates ?? [];
-      drawNew();
       const inbox = reqs.requests;
-      fill(inboxEl, inbox.length ? [
-        eyebrow('Answers to read', String(inbox.length)),
-        h('div', { class: 'card flush' }, inbox.map(r => formRequestRow(r, { showClient: true }))),
-      ] : null);
-      fill(formsEl,
-        eyebrow('Your forms'),
-        data.forms.length ? null : emptyCard('form', 'No forms yet', 'Start from Intake or PAR-Q above, or build your own.'),
-        h('div', { class: 'pg-grid' }, data.forms.map(f => formRow(f, load))));
+      fill(inboxEl, inbox.length ? h('section', { class: 'slab pg-inbox' }, h('div', { class: 'slab-head' }, h('h2', null, 'Answers to read')), inbox.map(formRequestRow)) : null);
+      fill(formsEl, data.forms.length ? h('div', { class: 'pg-grid' }, data.forms.map(f => formSlab(f, load)))
+        : emptyHero({ title: 'No forms yet', line: 'Start from one of the ready-made ones, or write your own.', action: { label: 'Write a form', onclick: () => editForm({}, load) } }));
     } catch (err) {
-      if (view.fresh()) fill(formsEl, errorLine(err), button('Try again', load, { small: true }));
+      if (view.fresh()) fill(formsEl, failed(err, load));
     }
   }
+  load.templates = () => templates;
   load();
   return load;
 }
 
-function formLine(f) {
-  const parts = [plural(f.questions.length, 'question')];
-  if (f.sent > 0) parts.push(`sent ${f.sent}×`);
-  if (f.waiting > 0) parts.push(`${f.waiting} not answered`);
-  return parts.join(' · ');
-}
-
-function formRow(f, reload) {
+function formSlab(f, reload) {
   const send = () => pickClient({
-    title: `Send ${f.name}`, action: 'Send', note: 'They get a notification and find it on their Home screen.',
+    title: `Send ${f.name}`, action: 'Send it', note: 'They get a notification, and find it on their Home screen.',
     perform: async c => {
       await api('POST', `/api/forms/${encodeURIComponent(f.id)}/send`, { clientId: c.id });
       toast(`Sent to ${c.name}`);
       reload();
     },
   });
-  return h('div', { class: 'card pg-row pg-click', role: 'button', tabindex: '0',
-    onclick: () => editForm({ form: f }, reload),
-    onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); editForm({ form: f }, reload); } } },
-  iconTile('form', 34),
-  h('div', { class: 'grow' }, h('div', { class: 'strong clamp1' }, f.name), h('div', { class: 'tiny faint' }, formLine(f))),
-  menu(ico('more', 18), [
-    { label: 'Send to a client', icon: 'send', onclick: send },
-    { label: 'Edit', icon: 'pencil', onclick: () => editForm({ form: f }, reload) },
-  ]));
+  return h('article', { class: 'slab pg-slab' },
+    h('h2', null, h('button', { type: 'button', class: 'pg-open', onclick: () => editForm({ form: f }, reload) }, f.name)),
+    h('p', { class: 'muted m0' }, [plural(f.questions.length, 'question'), f.sent > 0 ? `sent ${f.sent === 1 ? 'once' : `${f.sent} times`}` : 'not sent yet'].join(', ')),
+    h('div', { class: 'pg-slab-foot' }, h('span', { class: 'grow' }, f.waiting > 0 ? pill(`${f.waiting} not answered`, 'attention') : null),
+      button('Send it', send),
+      more(f.name, [{ label: 'Edit', onclick: () => editForm({ form: f }, reload) }, { label: 'Send it to someone', onclick: send }])));
 }
 
-/** FormRequestRow: who and which form, how it stands, and a dot while unread. */
-export function formRequestRow(r, { showClient = false } = {}) {
-  let status;
-  if (r.submittedAt) {
-    const flagged = isFlagged(r) ? `Said yes to ${r.flagged.length === 1 ? 'a health question' : 'health questions'} · ` : '';
-    status = `${flagged}Answered ${fmtRelative(r.submittedAt)}${r.reviewedAt ? ' · read' : ''}`;
-  } else {
-    status = `Sent ${fmtRelative(r.sentAt)} · not answered yet`;
-  }
-  const urgent = isFlagged(r) && !r.reviewedAt;
-  return link(`/programs/forms/${encodeURIComponent(r.id)}`, { class: 'person-row' },
-    showClient ? avatar(r.client?.initials || '?', 30) : iconTile('form', 30),
-    h('div', { class: 'grow' },
-      h('div', { class: 'strong clamp1' }, showClient ? `${r.client?.name || 'Client'} · ${r.name}` : r.name),
-      h('div', { class: 'tiny', style: { color: urgent ? 'var(--urgent)' : 'var(--faint)' } }, status)),
-    r.submittedAt && !r.reviewedAt ? dot(isFlagged(r) ? 'var(--urgent)' : 'var(--waiting)') : null,
-    icon('chevron', 18));
+/** FormRequestRow: who, which form, and how it stands. */
+function formRequestRow(r) {
+  const state = !r.submittedAt ? ['Not answered', 'data'] : r.reviewedAt ? ['Read', 'ok'] : isFlagged(r) ? ['Health flag', 'urgent'] : ['To read', 'attention'];
+  return link(`/programs/forms/${encodeURIComponent(r.id)}`, { class: 'pick' },
+    avatar(r.client?.initials || '?', 46),
+    h('span', { class: 'grow' }, h('span', { class: 'strong pg-block' }, r.client?.name || 'Client'),
+      h('span', { class: 'small' }, `${r.name}, ${r.submittedAt ? `answered ${fmtRelative(r.submittedAt)}` : `sent ${fmtRelative(r.sentAt)}`}`)),
+    pill(...state), icon('chevron', 20));
 }
 
-/** One answer as the iPhone shows it: text, "4 / 5", Yes or No. */
+/** One answer as the iPhone shows it: text, "4 of 5", Yes or No. */
 function answerText(v) {
   if (v === undefined || v === null || v === '') return '–';
   if (typeof v === 'boolean') return v ? 'Yes' : 'No';
-  if (typeof v === 'number') return `${v} / 5`;
+  if (typeof v === 'number') return `${v} of 5`;
   return String(v);
 }
 
 /** FormResponseView, as a page. Opening an answered form marks it read. */
 async function renderResponse(el, id, view) {
   view.onLeave(closeSheets);
-  const back = link('/programs/forms', { class: 'pg-back' }, icon('back', 16), 'Forms');
-  fill(el, back, loading());
+  setCrumbs([{ label: 'Workouts', path: '/programs' }, { label: 'Forms', path: '/programs/forms' }]);
+  fill(el, skeleton('card', { rows: 6 }));
   let r;
   try {
     r = await api('GET', `/api/form-requests/${encodeURIComponent(id)}`);
   } catch (err) {
-    if (view.fresh()) fill(el, back, err.status === 404 ? emptyCard('form', 'Form not found', 'It may have been withdrawn.') : errorLine(err));
+    if (view.fresh()) fill(el, err.status === 404 ? emptyHero({ title: 'Form not found', line: 'It may have been taken back.', action: { label: 'All forms', path: '/programs/forms' } }) : failed(err, () => renderResponse(el, id, view)));
     return;
   }
   if (!view.fresh()) return;
+  setCrumbs([{ label: 'Workouts', path: '/programs' }, { label: 'Forms', path: '/programs/forms' }, { label: r.name }]);
   const status = h('div');
+  const who = r.client?.name ?? 'Client', first = firstName(who) || who;
+  const page = r.client && `/clients/${encodeURIComponent(r.client.id)}`;
   const draw = () => {
-    const first = r.client ? firstName(r.client.name) || r.client.name : null;
-    fill(el, back,
-      h('div', { class: 'pg-response' },
-        h('header', { class: 'pg-response-head' },
-          h('h1', null, r.name),
-          h('div', { class: 'small faint' },
-            r.client ? link(`/clients/${encodeURIComponent(r.client.id)}`, { class: 'pg-plain' }, r.client.name) : 'Client',
-            ` · sent ${dayMonth(r.sentAt)}${r.fromAutoflow ? ' by an autoflow' : ''}`)),
-        status,
-        isFlagged(r) ? h('div', { class: 'card pg-flagged' },
-          h('div', { class: 'row gap4 small strong', style: { color: 'var(--urgent)' } }, icon('warning', 18), 'Answered yes to'),
-          h('ul', { class: 'pg-flag-list' }, r.flagged.map(q => h('li', { class: 'small' }, q))),
-          h('div', { class: 'tiny faint' }, 'Talk to them before the next hard session.')) : null,
-        r.submittedAt ? [
-          h('div', { class: 'pg-answers' }, r.questions.map(q => {
-            const a = r.answers?.[q.id];
-            return h('div', { class: 'card pg-answer' + (q.kind === 'long' ? ' wide' : '') },
-              h('div', { class: 'small faint' }, q.label),
-              h('div', { class: 'strong pg-answer-text', style: q.flag && a === true ? { color: 'var(--urgent)' } : null }, answerText(a)));
-          })),
-          r.client ? h('div', { class: 'row mt' },
-            link(`/messages/${encodeURIComponent(r.client.id)}`, { class: 'btn' }, icon('bubble', 18), `Message ${first}`),
-            link(`/clients/${encodeURIComponent(r.client.id)}/feedback`, { class: 'btn' }, icon('clients', 18), `${first}'s page`)) : null,
-        ] : [
-          emptyCard('clock', 'Not answered yet', `Sent ${fmtRelative(r.sentAt)}.`),
-          h('div', { class: 'row' }, button('Withdraw form', async () => {
-            if (!await confirmBox('Withdraw this form?', { ok: 'Withdraw', danger: true })) return;
-            try {
-              await api('DELETE', `/api/form-requests/${encodeURIComponent(r.id)}`);
-              toast('Form withdrawn');
-              go('/programs/forms', { replace: true });
-            } catch (err) { fill(status, errorLine(err)); }
-          }, { kind: 'danger' })),
-        ]));
+    fill(el,
+      pageHead({ title: r.name, sub: `${who}, ${r.submittedAt ? `answered ${fmtRelative(r.submittedAt)}` : 'not answered yet'}. Sent ${dayMonth(r.sentAt)}${r.fromAutoflow ? ' automatically' : ''}.`,
+        actions: r.client ? [link(`/messages/${encodeURIComponent(r.client.id)}`, { class: 'btn primary' }, `Message ${first}`), link(page, { class: 'btn' }, 'Their page')] : [] }),
+      status,
+      isFlagged(r) ? h('section', { class: 'slab pg-flagged' }, h('h2', null, 'Said yes to'),
+        h('ul', null, r.flagged.map(q => h('li', null, q))), h('p', { class: 'm0' }, 'Talk to them before the next hard session.')) : null,
+      r.submittedAt ? h('dl', { class: 'pg-answers' }, r.questions.map(q => {
+        const a = r.answers?.[q.id], bad = q.flag && a === true;
+        return h('div', { class: 'slab' + (q.kind === 'long' ? ' wide' : '') }, h('dt', null, q.label),
+          h('dd', { class: (q.kind === 'long' ? 'long' : '') + (bad ? ' tone-urgent' : '') }, answerText(a)));
+      })) : emptyHero({ title: 'No answers yet', line: `Sent ${fmtRelative(r.sentAt)}.`, action: { label: 'Take it back', onclick: async () => {
+        if (!await confirmBox('Take this form back?', { ok: 'Take it back', danger: true })) return;
+        try {
+          await api('DELETE', `/api/form-requests/${encodeURIComponent(r.id)}`);
+          toast('Form taken back');
+          go('/programs/forms', { replace: true });
+        } catch (err) { fill(status, errorLine(err)); }
+      } } }));
   };
   draw();
   if (r.submittedAt && !r.reviewedAt) {
@@ -895,58 +699,57 @@ const formInput = d => ({
 function editForm(src, reload) {
   const d = formDraft(src);
   const snapshot = JSON.stringify(d);
-  return openSheet(d.formId ? 'Edit form' : 'New form', (body, close) => {
-    guardSheet(body, close, () => JSON.stringify(d) !== snapshot);
+  return openSheet(d.formId ? 'Edit the form' : 'New form', (body, close) => {
+    close.changed = () => JSON.stringify(d) !== snapshot;
     let foot = null;
     const changed = () => foot?.refresh();
-    const count = h('span');
-    const questionsEl = h('div');
+    const questionsEl = h('ol', { class: 'pg-stack' });
 
     const questionEditor = (q, index) => {
-      const move = by => { const t = index + by; if (t < 0 || t >= d.questions.length) return; [d.questions[index], d.questions[t]] = [d.questions[t], d.questions[index]]; draw(); };
+      const move = by => { const t = index + by; if (t < 0 || t >= d.questions.length) return; [d.questions[index], d.questions[t]] = [d.questions[t], d.questions[index]]; draw(t, by < 0 ? 'up' : 'down'); };
       let choices = null;
       if (q.kind === 'choice') {
         const holder = { text: (q.options ?? []).join(', ') };
         choices = field('Choices, separated by commas', textInput(holder, 'text', {
-          placeholder: 'Yes, No, Not sure',
+          placeholder: 'e.g. Yes, No, Not sure',
           onchange: () => { q.options = holder.text.split(',').map(s => s.trim()).filter(Boolean); },
         }));
       }
-      return h('div', { class: 'card pg-question' },
-        h('div', { class: 'spread' },
-          h('span', { class: 'small strong muted' }, `${index + 1}. ${kindName(q.kind)}`),
-          h('div', { class: 'row gap4' },
-            iconButton('up', 'Move up', () => move(-1), { disabled: index === 0 }),
-            iconButton('down', 'Move down', () => move(1), { disabled: index === d.questions.length - 1 }),
-            iconButton('trash', 'Remove question', () => { d.questions.splice(index, 1); draw(); }, { danger: true }))),
-        field('Question', textInput(q, 'label', { placeholder: 'What do you want to achieve?' })),
+      return h('li', { class: 'slab pg-edit' },
+        h('div', { class: 'pg-edit-head' },
+          h('h3', { class: 'grow' }, `${index + 1}. ${kindName(q.kind)}`),
+          tool('up', 'Move up', () => move(-1), { disabled: index === 0, key: 'up' }),
+          tool('down', 'Move down', () => move(1), { disabled: index === d.questions.length - 1, key: 'down' }),
+          tool('trash', 'Remove this question', () => { d.questions.splice(index, 1); draw(Math.min(index, d.questions.length - 1), 'remove'); }, { key: 'remove' })),
+        textInput(q, 'label', { placeholder: 'e.g. What do you want to achieve?', label: 'Question' }),
         choices,
-        h('div', { class: 'row pg-gap' },
-          toggle('Required', q.required !== false, v => { if (v) delete q.required; else q.required = false; }),
-          q.kind === 'yesno' ? toggle('Flag a yes', q.flag === true, v => { if (v) q.flag = true; else delete q.flag; }) : null));
+        h('div', { class: 'pg-toggles' },
+          toggle('They must answer', q.required !== false, v => { if (v) delete q.required; else q.required = false; }),
+          q.kind === 'yesno' ? toggle('Warn me about a yes', q.flag === true, v => { if (v) q.flag = true; else delete q.flag; }) : null));
     };
-    const draw = () => {
-      count.textContent = String(d.questions.length);
+    const draw = (at = -1, key = null) => {
       fill(questionsEl, d.questions.map(questionEditor));
       changed();
+      if (key) { const row = questionsEl.children[at]; (row?.querySelector(`[data-tool="${key}"]:not(:disabled)`) ?? row?.querySelector('.ui-icon-btn:not(:disabled)'))?.focus(); }
     };
 
-    body.append(
+    addTo(body,
       h('div', { class: 'pg-two' },
-        field('Name', textInput(d, 'name', { placeholder: 'Intake', onchange: changed })),
-        field('Intro (shown at the top)', textInput(d, 'intro', { placeholder: 'A few questions before we start' }))),
-      h('div', { class: 'eyebrow spread' }, h('span', null, 'Questions'), h('span', { class: 'eyebrow-trailing' }, count)),
+        field('Name', textInput(d, 'name', { label: 'Name', placeholder: 'e.g. Intake', onchange: changed })),
+        field('What they read first', textInput(d, 'intro', { label: 'What they read first', placeholder: 'e.g. A few questions before we start' }))),
+      h('div', { class: 'pg-sheet-head' }, h('h2', null, 'Questions')),
       questionsEl,
-      menu(h('span', { class: 'row gap4' }, icon('plus', 18), 'Add question'), KINDS.map(([kind, label]) => ({
+      h('button', { type: 'button', class: 'add-row', 'aria-haspopup': 'menu', onclick: e => menu(e.currentTarget, KINDS.map(([kind, label]) => ({
         label, onclick: () => {
           d.questions.push({ id: nextQuestionId(d), kind, label: '', options: kind === 'choice' ? ['Option 1', 'Option 2'] : undefined, localId: uid() });
           draw();
+          questionsEl.lastElementChild?.querySelector('input')?.focus();
         },
-      })), { cls: 'pg-add-question', label: 'Add question', align: 'left' }),
-      d.formId ? h('p', { class: 'tiny faint' }, 'Forms already sent keep the questions they were sent with.') : null);
+      })), { label: 'Add a question' }) }, icon('add', 20), 'Add a question'),
+      d.formId ? h('p', { class: 'muted' }, 'Forms already sent keep the questions they were sent with.') : null);
 
     foot = saveFooter({
-      saveText: d.formId ? 'Save form' : 'Create form',
+      saveText: d.formId ? 'Save the form' : 'Create it',
       canSave: () => d.name.trim() !== '' && d.questions.length > 0,
       onSave: async () => {
         if (d.formId) await api('PUT', `/api/forms/${encodeURIComponent(d.formId)}`, formInput(d));
@@ -955,7 +758,7 @@ function editForm(src, reload) {
         toast(d.formId ? 'Form saved' : 'Form created');
         reload();
       },
-      deleteText: 'Delete form',
+      deleteText: 'Delete it',
       onDelete: d.formId ? async () => {
         if (!await confirmBox('Delete this form?', { ok: 'Delete', danger: true, detail: 'Answers clients already gave stay on their record.' })) return;
         await api('DELETE', `/api/forms/${encodeURIComponent(d.formId)}`);

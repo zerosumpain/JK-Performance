@@ -27,9 +27,10 @@ import { todayRoutes } from './today.mjs';
 import { mediaRoutes } from './media.mjs';
 import { messageRoutes } from './messages.mjs';
 import { planRoutes } from './plans.mjs';
-import { pageRoutes } from './pages.mjs';
+import { notFoundPage, pageRoutes } from './pages.mjs';
 import { paymentRoutes } from './payments.mjs';
 import { sessionPlanRoutes } from './sessionplan.mjs';
+import { sessionTypeRoutes } from './sessiontypes.mjs';
 import { parRoutes } from './par.mjs';
 import { progressRoutes } from './progress.mjs';
 import { pushRoutes } from './push.mjs';
@@ -37,6 +38,8 @@ import { calendarRoutes } from './calendar.mjs';
 import { deskRoutes } from './desk.mjs';
 import { reportRoutes } from './reports.mjs';
 import { secondRoutes } from './second.mjs';
+import { siteRoutes } from './site.mjs';
+import { siteAssetRoutes } from './siteassets.mjs';
 import { settingsRoutes } from './settings.mjs';
 import { teamRoutes } from './team.mjs';
 import { trainingRoutes } from './training.mjs';
@@ -66,12 +69,16 @@ function foundationRoutes(r) {
   r.add('GET', '/api/coach/badges', badges);
 }
 
+/** A person in a browser who followed a dead address gets a page; the apps, the studio and scripts get JSON. */
+const wantsPage = (req, path) => ['GET', 'HEAD'].includes(req.method) && !path.startsWith('/api/') && String(req.headers.accept ?? '').includes('text/html');
+const sendRaw = (res, out) => { res.writeHead(out.status, out.headers); res.end(out.body); };
+
 export function createApp(db, config) {
   // Desk v2 (docs/design/desk-v2.md 3.1): feature tables, then the event bus, before any request or clock.
   runFeatureSchemas(db);
   attachEvents(db, config);
   const router = createRouter();
-  for (const add of [pageRoutes, accountRoutes, trainingRoutes, dailyRoutes, healthRoutes, messageRoutes, bookingRoutes, progressRoutes, coachRoutes, reportRoutes, calendarRoutes, deskRoutes, pushRoutes, formRoutes, autoflowRoutes, androidRoutes, planRoutes, settingsRoutes, mediaRoutes, goalRoutes, todayRoutes, timelineRoutes, needsRoutes, parRoutes, paymentRoutes, sessionPlanRoutes, updateRoutes, secondRoutes, teamRoutes]) add(router);
+  for (const add of [pageRoutes, accountRoutes, trainingRoutes, dailyRoutes, healthRoutes, messageRoutes, bookingRoutes, progressRoutes, coachRoutes, reportRoutes, calendarRoutes, deskRoutes, pushRoutes, formRoutes, autoflowRoutes, androidRoutes, planRoutes, settingsRoutes, mediaRoutes, goalRoutes, todayRoutes, timelineRoutes, needsRoutes, parRoutes, paymentRoutes, sessionPlanRoutes, sessionTypeRoutes, updateRoutes, secondRoutes, teamRoutes, siteRoutes, siteAssetRoutes]) add(router);
   // Foundation routes, then each feature's, in name order: existing routes always match first.
   for (const add of [foundationRoutes, advancedRoutes, factRoutes, notificationRoutes, streamRoutes, searchRoutes, aiRoutes]) add(router);
   for (const f of FEATURES) f.routes?.(router);
@@ -80,9 +87,10 @@ export function createApp(db, config) {
     const started = Date.now();
     const url = new URL(req.url, 'http://local');
     try {
-      const found = router.match(req.method, url.pathname);
+      // HEAD on a page or a file is GET without the body (Node leaves it out): what uptime checks and link checkers send.
+      const found = router.match(req.method === 'HEAD' && !url.pathname.startsWith('/api/') ? 'GET' : req.method, url.pathname);
       if (found === 'method') return sendJson(res, 405, { error: 'Method not allowed' });
-      if (!found) return sendJson(res, 404, { error: 'Not found' });
+      if (!found) return wantsPage(req, url.pathname) ? sendRaw(res, notFoundPage()) : sendJson(res, 404, { error: 'Not found' });
       const { route, params } = found;
       const user = sessionUser(db, req, config);
       if (!route.opts.public && !user) return sendJson(res, 401, { error: 'Sign in again' });
@@ -108,7 +116,7 @@ export function createApp(db, config) {
       const out = await route.handler(req, ctx);
       if (out?.__raw) {
         res.writeHead(out.status, out.headers);
-        if (typeof out.body?.pipe === 'function') {
+        if (typeof out.body?.pipe === 'function' && req.method === 'HEAD') { out.body.destroy(); res.end(); } else if (typeof out.body?.pipe === 'function') {
           // A file stream (media): end the response if the file goes away mid-read.
           out.body.on('error', () => res.destroy());
           out.body.pipe(res);
@@ -119,7 +127,8 @@ export function createApp(db, config) {
     } catch (error) {
       const status = error.status ?? 500;
       if (status >= 500) console.error(`${req.method} ${url.pathname}`, error);
-      if (!res.headersSent) sendJson(res, status, { error: status >= 500 ? 'Something went wrong on our side' : error.message });
+      if (!res.headersSent && status === 404 && wantsPage(req, url.pathname)) sendRaw(res, notFoundPage());
+      else if (!res.headersSent) sendJson(res, status, { error: status >= 500 ? 'Something went wrong on our side' : error.message, ...(status < 500 ? error.extra : null) });
       else res.end();
     } finally {
       if (config.logRequests) console.log(`${req.method} ${url.pathname} ${res.statusCode} ${Date.now() - started}ms`);

@@ -45,8 +45,8 @@ export const FOUNDATION_EVENTS = {
   'checkin.submitted': { label: 'A client sent a weekly check-in', payload: ['checkinId', 'week', 'pain'] },
   'form.sent': { label: 'A form was sent', payload: ['requestId', 'formId'] },
   'form.submitted': { label: 'A client answered a form', payload: ['requestId', 'formId', 'flagged'] },
-  'booking.created': { label: 'A session was booked', payload: ['bookingId', 'kind', 'start', 'purpose', 'byRole', 'late', 'refunded'] },
-  'booking.cancelled': { label: 'A session was cancelled', payload: ['bookingId', 'kind', 'start', 'purpose', 'byRole', 'late', 'refunded'] },
+  'booking.created': { label: 'A session was booked', payload: ['bookingId', 'kind', 'typeId', 'start', 'purpose', 'byRole', 'late', 'refunded'] },
+  'booking.cancelled': { label: 'A session was cancelled', payload: ['bookingId', 'kind', 'typeId', 'start', 'purpose', 'byRole', 'late', 'refunded'] },
   'workout.completed': { label: 'A client finished a workout', payload: ['workoutId', 'feel'] },
   'membership.changed': { label: 'A client changed plan', payload: ['from', 'to'] },
   'letter.published': { label: 'A letter was published', payload: ['reportId', 'kind'] },
@@ -55,15 +55,9 @@ export const FOUNDATION_EVENTS = {
   'day.started': { label: 'The coach\'s day started (05:00)', payload: ['day'] },
 };
 
-export const PLAN_OPTIONS = [
-  { value: 'none', label: 'No plan' }, { value: 'foundation', label: 'Foundation' },
-  { value: 'performance', label: 'Performance' }, { value: 'elite', label: 'Elite' },
-  { value: 'session', label: 'Per session' },
-];
-
 /** Built-in facts (3.4); facts.mjs computes them. */
 export const FOUNDATION_FACTS = {
-  'core.plan': { label: 'Plan', type: 'enum', options: PLAN_OPTIONS },
+  'core.plan': { label: 'Plan', type: 'enum' }, // its options are the coach's own plans: factCatalogue()
   'core.daysSinceJoined': { label: 'Days since joining', type: 'days' },
   'core.daysQuiet': { label: 'Days quiet', type: 'days' },
   'core.sessionsAttended14': { label: 'Sessions attended (14 days)', type: 'number' },
@@ -86,8 +80,8 @@ export const FOUNDATION_ACTIONS = {
   'message.send': { label: 'Send a message', clientFacing: true, params: [TEMPLATE('text', 'Message')] },
   'form.send': { label: 'Send a form', clientFacing: true, params: [{ key: 'formId', label: 'Form', type: 'form', required: true }] },
   'program.assign': {
-    label: 'Put a program on the calendar', clientFacing: true,
-    params: [{ key: 'programId', label: 'Program', type: 'program', required: true },
+    label: 'Put a programme on the calendar', clientFacing: true,
+    params: [{ key: 'programId', label: 'Programme', type: 'program', required: true },
       { key: 'start', label: 'Starting', type: 'enum', options: [{ value: 'nextMonday', label: 'Next Monday' }, { value: 'today', label: 'Today' }], default: 'nextMonday' }],
   },
   'tag.add': { label: 'Add a tag', clientFacing: false, params: [{ key: 'tagId', label: 'Tag', type: 'tag', required: true }] },

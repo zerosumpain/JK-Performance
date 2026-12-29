@@ -10,12 +10,16 @@
  * Every piece of client data goes on the page through h() (textContent).
  */
 import {
-  addDays, api, avatar, busy, button, confirmBox, errorLine, field, fill, firstName, fmtDay, fmtRelative, fmtShort, fmtTime, go, h,
-  hasFeature, icon, link, londonParts, registerBulkAction, registerClientAction, registerClientTab, registerNav, registerPanel,
-  registerSettingsSection, registerWidget, sheet, toast, todayLondon,
+  addDays, addTo, api, avatar, busy, button, confirmBox, errorLine, failed, field, fill, firstName, fmtDay,
+  fmtRelative, fmtShort, fmtTime, go, h, hasFeature, icon, link, londonParts, registerBulkAction,
+  registerClientAction, registerClientTab, registerNav, registerPanel, registerSettingsSection, registerWidget,
+  sheet, toast, todayLondon, wrong,
 } from './core.js';
 import { composer } from './composer.js';
-import { emptyHero, inlineEdit, menu, popover, scoreRing, skeleton, slideOver, tagChip, tagPicker, timeline, wizard } from './ui.js';
+import {
+  emptyHero, inlineEdit, isMac, openPanel, popover, scoreRing, segmentedNav, skeleton, slideOver, tagChip, tagPicker,
+  timeline, wizard,
+} from './ui.js';
 
 const enc = encodeURIComponent;
 
@@ -26,7 +30,7 @@ export const STAGE = {
   active: { word: 'Active', tone: 'ok', icon: 'verified' },
   atRisk: { word: 'At risk', tone: 'urgent', icon: 'warning' },
   paused: { word: 'Paused', tone: 'attention', icon: 'pause_circle' },
-  churned: { word: 'Churned', tone: 'data', icon: 'logout' },
+  churned: { word: 'Left', tone: 'data', icon: 'logout' },
   alumni: { word: 'Alumni', tone: 'accent', icon: 'workspace_premium' },
 };
 export const STAGES = Object.keys(STAGE);
@@ -184,12 +188,12 @@ export async function openMessage(client, { category = 'checkIn', title = null, 
         close(true);
       },
     });
-    body.append(
+    addTo(body,
       h('div', { class: 'crm-msg-who' }, avatar(client.initials || client.name, 36), h('div', null, h('div', { class: 'strong' }, client.name), h('div', { class: 'small muted' }, 'Nothing is sent until you press Send.'))),
-      list.length > 1 ? h('div', { class: 'crm-chips' }, list.map(t => h('button', { type: 'button', class: 'cl-chip', onclick: () => c.setText(t.text) }, t.name))) : null,
+      list.length > 1 ? h('div', { class: 'crm-chips' }, list.map(t => h('button', { type: 'button', class: 'opt', onclick: () => c.setText(t.text) }, t.name))) : null,
       c.el);
     requestAnimationFrame(() => c.focus());
-  });
+  }, { guard: true });
 }
 
 // MARK: - Pause
@@ -203,13 +207,13 @@ export function openPause(client) {
     const status = h('div');
     const choose = h('div', { class: 'crm-weeks', role: 'radiogroup', 'aria-label': 'Pause length' });
     const draw = () => {
-      choose.replaceChildren(...[2, 3, 4, 6, 8, 12].map(n => h('button', { type: 'button', role: 'radio', 'aria-checked': String(n === weeks), class: 'cl-chip' + (n === weeks ? ' on' : ''),
+      choose.replaceChildren(...[2, 3, 4, 6, 8, 12].map(n => h('button', { type: 'button', role: 'radio', 'aria-checked': String(n === weeks), class: 'opt' + (n === weeks ? ' on' : ''),
         onclick: () => { weeks = n; draw(); } }, `${n} weeks`)));
       fill(back, icon('event_available', 18), h('span', null, `Back on ${fmtDay(addDays(todayLondon(), weeks * 7))}`), h('span', { class: 'muted' }, ' · billing, campaigns and automations hold until then'));
     };
     draw();
     body.append(
-      h('p', { class: 'muted m0' }, `Keep ${firstName(client.name)} instead of losing them. Nudges and automations stop, recurring billing pauses, packages are extended by the pause when they come back.`),
+      h('p', { class: 'muted m0' }, `Keep ${firstName(client.name)} instead of losing them. Nudges and automations stop, recurring billing pauses, packs are extended by the pause when they come back.`),
       field('How long', choose), field('Why (only you see this)', reason), back, status);
     const ok = button('Pause membership', e => busy(e.currentTarget, status, async () => {
       await api('POST', `/api/coach/clients/${enc(client.id)}/pause`, { weeks, reason: reason.value.trim() });
@@ -217,7 +221,7 @@ export function openPause(client) {
       changed(client.id);
       close(true);
     }), { kind: 'primary' });
-    return h('div', { class: 'row end' }, button('Cancel', () => close(false)), ok);
+    return h('div', { class: 'row end' }, button('Cancel', () => close.leave()), ok);
   }).then(v => v === true);
 }
 
@@ -231,12 +235,12 @@ export async function resume(client) {
 
 // MARK: - End coaching (F8): a slide-over wizard that commits in one request
 
-const ACTIVE_LABEL = { schedules: 'Recurring billing', packages: 'Packages', enrolments: 'Campaign places', runs: 'Automation runs', scheduled: 'Scheduled messages' };
+const ACTIVE_LABEL = { schedules: 'Recurring billing', packages: 'Packs', enrolments: 'Campaign places', runs: 'Automation runs', scheduled: 'Scheduled messages' };
 const itemLabel = it => it?.label ?? it?.name ?? it?.campaign?.name ?? it?.title ?? it?.automation?.name ?? it?.text ?? it?.id ?? 'Item';
 
 export function openEnd(client, { onDone = null } = {}) {
   const first = firstName(client.name);
-  const s = slideOver(`End coaching · ${client.name}`, (body, close) => {
+  const s = slideOver(`End coaching with ${client.name}`, (body, close) => {
     body.append(skeleton('card'));
     const data = { money: 'leave', keepChasing: false, packages: 'expire', exitReason: null, exitNote: '', survey: false, farewell: true, farewellText: BUILT_IN.farewell(client) };
     Promise.all([api('GET', `/api/coach/clients/${enc(client.id)}/offboarding`), hasFeature('billing')]).then(([off, billing]) => {
@@ -245,14 +249,14 @@ export function openEnd(client, { onDone = null } = {}) {
       const steps = [
         { id: 'money', label: 'Money', render(box) {
           if (!billing) {
-            box.append(h('h3', { class: 'crm-wiz-h' }, 'Money'), h('p', { class: 'muted' }, 'Billing is not set up here, so there is nothing to settle. Invoices and packages are handled by the billing desk when it is on.'));
+            box.append(h('h3', { class: 'crm-wiz-h' }, 'Money'), h('p', { class: 'muted' }, 'Billing is not set up here, so there is nothing to settle. Invoices and packs are handled by the billing desk when it is on.'));
             return;
           }
           const opt = (value, title, detail) => h('label', { class: 'crm-choice' + (data.money === value ? ' on' : '') },
             h('input', { type: 'radio', name: 'crm-money', value, checked: data.money === value, onchange: () => { data.money = value; box.replaceChildren(); this.render(box); } }),
             h('div', null, h('div', { class: 'strong' }, title), h('div', { class: 'small muted' }, detail)));
-          box.append(h('h3', { class: 'crm-wiz-h' }, 'Money'),
-            h('div', { class: 'crm-balance' }, h('span', { class: 'muted' }, 'Outstanding balance'), h('span', { class: 'crm-balance-v t-num' }, balance === null ? '—' : `£${(balance / 100).toFixed(2)}`)),
+          addTo(box, h('h3', { class: 'crm-wiz-h' }, 'Money'),
+            h('div', { class: 'crm-balance' }, h('span', { class: 'muted' }, 'Outstanding balance'), h('span', { class: 'crm-balance-v t-num' }, balance === null ? 'Not known' : `£${(balance / 100).toFixed(2)}`)),
             opt('invoice', 'Final invoice', 'Issue the open drafts, or raise one for what is owed.'),
             opt('writeOff', 'Write off', 'A credit note for the balance: “Write-off at end of coaching”.'),
             opt('leave', 'Leave as is', 'Nothing changes on their account.'),
@@ -260,26 +264,26 @@ export function openEnd(client, { onDone = null } = {}) {
         } },
         { id: 'stops', label: 'What stops', render(box) {
           box.append(h('h3', { class: 'crm-wiz-h' }, 'What stops'));
-          if (!lists.length) box.append(h('p', { class: 'muted' }, `Nothing else is running for ${first}: no recurring billing, packages, campaigns or automations.`));
+          if (!lists.length) box.append(h('p', { class: 'muted' }, `Nothing else is running for ${first}: no recurring billing, packs, campaigns or automations.`));
           for (const [k, label] of lists) {
             box.append(h('div', { class: 'crm-stop' }, h('div', { class: 'ui-eyebrow' }, label),
               h('ul', { class: 'crm-stop-list' }, off[k].map(it => h('li', null, icon('block', 16), h('span', null, itemLabel(it)))))));
           }
           if (Array.isArray(off.packages) && off.packages.length) {
-            box.append(h('div', { class: 'crm-seg-row' }, h('span', { class: 'small muted' }, 'Unused package credits'),
-              ...[['expire', 'Expire them'], ['refund', 'Refund unused share']].map(([v, l]) => h('button', { type: 'button', class: 'cl-chip' + (data.packages === v ? ' on' : ''),
+            box.append(h('div', { class: 'crm-seg-row' }, h('span', { class: 'small muted' }, 'Unused pack credits'),
+              ...[['expire', 'Expire them'], ['refund', 'Refund unused share']].map(([v, l]) => h('button', { type: 'button', class: 'opt' + (data.packages === v ? ' on' : ''),
                 onclick: () => { data.packages = v; box.replaceChildren(); this.render(box); } }, l))));
           }
           box.append(h('p', { class: 'small muted' }, 'Ending does not change their plan or remove the app: they keep their history and can still message you.'));
         } },
         { id: 'why', label: 'Why', valid: d => !!d.exitReason, render(box) {
           const note = h('textarea', { rows: '3', maxlength: '1000', placeholder: 'What happened, in a line or two (private)', value: data.exitNote, oninput: e => { data.exitNote = e.target.value; } });
-          box.append(h('h3', { class: 'crm-wiz-h' }, `Why is ${first} leaving?`),
+          addTo(box, h('h3', { class: 'crm-wiz-h' }, `Why is ${first} leaving?`),
             h('div', { class: 'crm-reasons', role: 'radiogroup', 'aria-label': 'Exit reason' }, Object.entries(EXIT).map(([v, l]) => h('button', {
-              type: 'button', role: 'radio', 'aria-checked': String(data.exitReason === v), class: 'cl-chip' + (data.exitReason === v ? ' on' : ''),
+              type: 'button', role: 'radio', 'aria-checked': String(data.exitReason === v), class: 'opt' + (data.exitReason === v ? ' on' : ''),
               onclick: () => { data.exitReason = v; box.replaceChildren(); this.render(box); box.dispatchEvent(new CustomEvent('ui-change', { bubbles: true })); },
             }, l))),
-            data.exitReason === 'goalReached' ? h('p', { class: 'small tone-ok' }, icon('workspace_premium', 16), ` ${first} becomes an Alumni.`) : null,
+            data.exitReason === 'goalReached' ? h('p', { class: 'small tone-ok' }, icon('workspace_premium', 16), ` ${first} is kept as alumni.`) : null,
             field('Note', note),
             h('label', { class: 'crm-check' }, h('input', { type: 'checkbox', checked: data.survey, onchange: e => { data.survey = e.target.checked; } }),
               'Send a short exit survey (“What could JK have done better?”)'));
@@ -291,7 +295,7 @@ export function openEnd(client, { onDone = null } = {}) {
             text,
             h('div', { class: 'crm-review' }, h('div', { class: 'ui-eyebrow' }, 'You are about to'),
               h('ul', null,
-                h('li', null, `Mark ${first} as ${data.exitReason === 'goalReached' ? 'Alumni' : 'Churned'} (${EXIT[data.exitReason] ?? '…'})`),
+                h('li', null, `Mark ${first} as ${data.exitReason === 'goalReached' ? 'alumni' : 'left'}${EXIT[data.exitReason] ? `. Reason: ${EXIT[data.exitReason].toLowerCase()}` : ''}`),
                 billing ? h('li', null, data.money === 'invoice' ? 'Raise the final invoice' : data.money === 'writeOff' ? 'Write off the balance' : data.keepChasing ? 'Leave the balance and keep chasing' : 'Leave the balance, no more chasing') : null,
                 lists.length ? h('li', null, `Stop ${lists.map(([, l]) => l.toLowerCase()).join(', ')}`) : null,
                 data.survey ? h('li', null, 'Send the exit survey') : null,
@@ -309,8 +313,8 @@ export function openEnd(client, { onDone = null } = {}) {
         onDone?.();
       } });
       body.replaceChildren(wiz.el);
-    }).catch(err => body.replaceChildren(errorLine(err)));
-  }, { wide: true, deepLink: `end:${client.id}` });
+    }).catch(err => fill(body, failed(err, () => { close(); setTimeout(() => openEnd(client, { onDone }), 0); })));
+  }, { wide: true, guard: true, deepLink: `end:${client.id}` });
   return s;
 }
 
@@ -326,7 +330,7 @@ export function openNote(client, note = null) {
     body.append(text, pin, status);
     requestAnimationFrame(() => text.focus());
     const save = button('Save note', e => busy(e.currentTarget, status, async () => {
-      if (!text.value.trim()) throw new Error('Write something first.');
+      if (!text.value.trim()) throw wrong('Write something first.', text);
       const out = note
         ? await api('PATCH', `/api/coach/clients/${enc(client.id)}/notes/${enc(note.id)}`, { body: text.value, pinned })
         : await api('POST', `/api/coach/clients/${enc(client.id)}/notes`, { body: text.value, pinned });
@@ -334,7 +338,7 @@ export function openNote(client, note = null) {
       window.dispatchEvent(new CustomEvent('crm:notes', { detail: { clientId: client.id } }));
       close(out.note);
     }), { kind: 'primary' });
-    return h('div', { class: 'row end' }, button('Cancel', () => close()), save);
+    return h('div', { class: 'row end' }, button('Cancel', () => close.leave()), save);
   });
 }
 
@@ -375,7 +379,7 @@ function bulkTags(clientIds) {
       toast(r.changed ? `${plural(r.changed, 'change')} made.` : 'Nothing to change.');
       close(true);
     }), { kind: 'primary' });
-    return h('div', { class: 'row end' }, button('Cancel', () => close(false)), ok);
+    return h('div', { class: 'row end' }, button('Cancel', () => close.leave()), ok);
   });
 }
 
@@ -435,7 +439,7 @@ registerPanel('end', id => ({
       close();
       if (c) setTimeout(() => openEnd(c), 0);
       else toast('That client isn’t one of yours.', { error: true });
-    }).catch(err => body.replaceChildren(errorLine(err)));
+    }).catch(err => fill(body, failed(err, () => { close(); setTimeout(() => openPanel('end', id), 0); })));
   },
 }));
 
@@ -449,7 +453,7 @@ registerPanel('client', id => ({
       if (!c) { body.replaceChildren(errorLine('That client isn’t one of yours.')); return; }
       setTitle(c.name);
       body.replaceChildren(quickView(c, close));
-    }).catch(err => body.replaceChildren(errorLine(err)));
+    }).catch(err => fill(body, failed(err, () => { close(); setTimeout(() => openPanel('client', id), 0); })));
   },
 }));
 
@@ -460,9 +464,9 @@ export function quickView(c, close = () => {}) {
       h('div', { class: 'grow' }, h('div', { class: 'crm-qv-name' }, c.name), h('div', { class: 'row gap4 wrap' }, stagePill(c.stage, { manual: c.manual, small: true }), h('span', { class: 'pill small' }, c.planName ?? c.plan))),
       healthRing(c.health, c.band, { size: 56 })),
     h('div', { class: 'crm-qv-facts' },
-      fact('Last active', c.lastActiveAt ? fmtRelative(c.lastActiveAt) : '—'),
+      fact('Last active', c.lastActiveAt ? fmtRelative(c.lastActiveAt) : '–'),
       fact('Next session', c.nextSessionAt ? `${fmtShort(londonParts(c.nextSessionAt).day)} ${fmtTime(c.nextSessionAt)}` : 'None booked'),
-      fact('Trend', c.trend === null || c.trend === undefined ? '—' : `${c.trend > 0 ? '+' : ''}${c.trend} in 14 days`)),
+      fact('Trend', c.trend === null || c.trend === undefined ? '–' : `${c.trend > 0 ? '+' : ''}${c.trend} in 14 days`)),
     c.tags?.length ? h('div', { class: 'crm-chips' }, c.tags.map(t => tagChip(t))) : null,
     h('div', { class: 'ui-qv-actions' },
       link(`/clients/${enc(c.id)}`, { class: 'btn primary', onclick: () => close() }, 'Open client'),
@@ -474,16 +478,14 @@ const fact = (k, v) => h('div', { class: 'crm-fact' }, h('div', { class: 'tiny m
 // MARK: - Client tabs: Timeline and Notes
 
 const KIND_FILTERS = [['', 'Everything'], ['message', 'Messages'], ['session', 'Sessions'], ['workout', 'Workouts'], ['checkin', 'Check-ins'], ['letter', 'Letters'],
-  ['form', 'Forms'], ['stage', 'Lifecycle'], ['note', 'Notes'], ['tag', 'Tags']];
+  ['form', 'Forms'], ['stage', 'Stages'], ['note', 'Notes'], ['tag', 'Tags']];
 
 registerClientTab({ key: 'timeline', label: 'Timeline', order: 20, async render(box, { client, view }) {
   let kind = '';
-  const chips = h('div', { class: 'crm-chips crm-kinds', role: 'radiogroup', 'aria-label': 'Show' });
+  const chips = h('div', { class: 'crm-kinds' });
   const list = h('div', { class: 'crm-tl' });
   const more = h('div', { class: 'crm-tl-more' });
   let next = null, loadingMore = false, items = [];
-  const drawChips = () => chips.replaceChildren(...KIND_FILTERS.map(([k, l]) => h('button', { type: 'button', role: 'radio', 'aria-checked': String(k === kind), class: 'cl-chip' + (k === kind ? ' on' : ''),
-    onclick: () => { kind = k; drawChips(); load(true); } }, l)));
   const load = async (reset = false) => {
     if (loadingMore) return;
     loadingMore = true;
@@ -499,15 +501,15 @@ registerClientTab({ key: 'timeline', label: 'Timeline', order: 20, async render(
       fill(list, items.length ? timeline(items) : emptyHero({ icon: 'timeline', title: 'Nothing here yet', line: kind ? 'Nothing of this kind so far.' : 'Messages, sessions, check-ins and changes will build up here.' }));
       fill(more, next ? button('Load older', () => load(false), { small: true }) : items.length ? h('span', { class: 'tiny muted' }, 'That is the beginning.') : null);
     } catch (err) {
-      if (view.fresh()) fill(list, errorLine(err));
+      if (view.fresh()) fill(list, failed(err, () => load(true)));
     } finally { loadingMore = false; }
   };
   // Infinite scroll: the "Load older" row loads itself when it comes into view.
   const io = new IntersectionObserver(entries => { if (entries.some(e => e.isIntersecting) && next) load(false); }, { rootMargin: '300px' });
   io.observe(more);
   view.onLeave(() => io.disconnect());
-  drawChips();
-  box.append(h('div', { class: 'crm-tl-wrap' }, chips, list, more));
+  chips.append(segmentedNav(KIND_FILTERS, kind, k => { kind = k; load(true); }, { label: 'Show' }));
+  box.append(chips, list, more);
   await load(true);
 } });
 
@@ -515,7 +517,7 @@ registerClientTab({ key: 'notes', label: 'Notes', order: 80, async render(box, {
   const listBox = h('div', { class: 'crm-notes' });
   const input = h('textarea', { rows: '3', maxlength: '4000', placeholder: `A private note about ${firstName(client.name)}. Only you see it.`, 'aria-label': 'New note' });
   let pinNew = false;
-  const pinBtn = h('button', { type: 'button', class: 'btn small', 'aria-pressed': 'false', onclick: () => { pinNew = !pinNew; pinBtn.setAttribute('aria-pressed', String(pinNew)); pinBtn.classList.toggle('on', pinNew); } }, icon('star', 16), 'Pin');
+  const pinBtn = h('button', { type: 'button', class: 'btn small', title: 'Keep it at the top, and on their Overview', 'aria-pressed': 'false', onclick: () => { pinNew = !pinNew; pinBtn.setAttribute('aria-pressed', String(pinNew)); pinBtn.classList.toggle('on', pinNew); } }, icon('star', 16), 'Pin');
   const status = h('div');
   const add = button('Add note', e => busy(e.currentTarget, status, async () => {
     if (!input.value.trim()) return;
@@ -523,7 +525,7 @@ registerClientTab({ key: 'notes', label: 'Notes', order: 80, async render(box, {
     input.value = '';
     pinNew = false; pinBtn.setAttribute('aria-pressed', 'false'); pinBtn.classList.remove('on');
     await draw();
-  }), { kind: 'primary', small: true });
+  }), { small: true, title: `${isMac ? '⌘' : 'Ctrl'} Enter adds it` });
   input.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); add.click(); } });
   const noteRow = n => h('article', { class: 'crm-note' + (n.pinned ? ' pinned' : '') },
     h('div', { class: 'crm-note-meta' },
@@ -548,13 +550,13 @@ registerClientTab({ key: 'notes', label: 'Notes', order: 80, async render(box, {
       const { notes } = await api('GET', `/api/coach/clients/${enc(client.id)}/notes`);
       if (!view.fresh()) return;
       fill(listBox, notes.length ? notes.map(noteRow) : emptyHero({ icon: 'sticky_note_2', title: 'No notes yet', line: 'Injuries, life context, what works for them. Private to you.' }));
-    } catch (err) { fill(listBox, errorLine(err)); }
+    } catch (err) { fill(listBox, failed(err, draw)); }
   };
   const onNotes = e => { if (e.detail?.clientId === client.id && view.fresh()) draw(); };
   window.addEventListener('crm:notes', onNotes);
   view.onLeave(() => window.removeEventListener('crm:notes', onNotes));
   box.append(h('div', { class: 'crm-notes-wrap' },
-    h('div', { class: 'crm-note-new' }, input, h('div', { class: 'row spread' }, pinBtn, h('span', { class: 'tiny muted hide-s' }, '⌘↵ to add'), add), status),
+    h('section', { class: 'slab crm-note-new' }, h('div', { class: 'slab-head' }, h('h2', null, 'Write a note')), input, h('div', { class: 'crm-note-tools' }, pinBtn, h('span', { class: 'grow' }), add), status),
     listBox));
   fill(listBox, skeleton('lines', { rows: 4 }));
   await draw();
@@ -576,7 +578,7 @@ registerWidget({ id: 'at-risk', title: 'At risk', size: 'm', order: 40, async re
         healthRing(c.health, c.band, { size: 30 }), h('div', { class: 'grow' }, h('div', { class: 'strong clamp1' }, c.client.name), h('div', { class: 'tiny muted clamp1' }, c.suggested ? 'Looks like they have stopped' : c.reasons[0] ?? '')),
         trendChip(c.trend))))) : h('p', { class: 'small muted' }, 'Nobody is slipping. Lovely.'),
       link('/retention', { class: 'ui-tile-action' }, 'Open the radar', icon('chevron_right', 16)));
-  } catch (err) { fill(body, errorLine(err)); }
+  } catch (err) { fill(body, failed(err, () => this.render(body, view))); }
 } });
 
 registerWidget({ id: 'renewals', title: 'Renewals', size: 'm', order: 42, async render(body, view) {
@@ -588,7 +590,7 @@ registerWidget({ id: 'renewals', title: 'Renewals', size: 'm', order: 42, async 
       avatar(i.client.initials || i.client.name, 30), h('div', { class: 'grow' }, h('div', { class: 'strong clamp1' }, i.client.name), h('div', { class: 'tiny muted clamp1' }, i.label)),
       h('span', { class: 'tiny muted' }, i.on ? fmtShort(i.on) : 'Now'))))) : h('p', { class: 'small muted' }, 'Nothing runs out in the next 30 days.'),
     link('/retention/renewals', { class: 'ui-tile-action' }, 'All renewals', icon('chevron_right', 16)));
-  } catch (err) { fill(body, errorLine(err)); }
+  } catch (err) { fill(body, failed(err, () => this.render(body, view))); }
 } });
 
 // MARK: - Settings › Tags
@@ -601,15 +603,14 @@ registerSettingsSection({ id: 'tags', label: 'Tags', icon: 'label', order: 40, a
   const draw = async () => {
     const tags = await allTags(true);
     fill(listBox, tags.length ? tags.map(t => h('div', { class: 'crm-tagrow' },
-      tagChip(t),
-      h('span', { class: 'grow' }),
-      h('span', { class: 'tiny muted t-num' }, plural(t.count ?? 0, 'client')),
+      h('span', { class: `ui-tag-dot ui-${t.color}`, 'aria-hidden': 'true' }),
       inlineEdit(t.name, async next => { await api('PATCH', `/api/tags/${enc(t.id)}`, { name: next }); dropTags(); draw(); }, { label: `Rename ${t.name}` }),
+      h('span', { class: 'muted grow' }, plural(t.count ?? 0, 'client')),
       h('div', { class: 'crm-swatches', role: 'radiogroup', 'aria-label': `Colour of ${t.name}` }, TONES.map(tone => h('button', {
         type: 'button', role: 'radio', 'aria-checked': String(t.color === tone), 'aria-label': tone, class: `crm-swatch ui-${tone}${t.color === tone ? ' on' : ''}`,
         onclick: async () => { await api('PATCH', `/api/tags/${enc(t.id)}`, { color: tone }); dropTags(); draw(); },
       }))),
-      h('button', { type: 'button', class: 'ui-icon-btn small', 'aria-label': `Delete ${t.name}`, onclick: async () => {
+      h('button', { type: 'button', class: 'ui-icon-btn small', 'aria-label': `Delete ${t.name}`, title: 'Delete', onclick: async () => {
         if (!await confirmBox(`Delete “${t.name}”?`, { ok: 'Delete', danger: true, detail: `It comes off ${plural(t.count ?? 0, 'client')}. Segments that use it stop matching on it.` })) return;
         await api('DELETE', `/api/tags/${enc(t.id)}`); dropTags(); draw();
       } }, icon('delete', 16)))) : emptyHero({ icon: 'label', title: 'No tags yet', line: 'Tags group people: “Morning crew”, “Marathon 2027”. Use them in segments, broadcasts and automations.' }));
@@ -620,10 +621,10 @@ registerSettingsSection({ id: 'tags', label: 'Tags', icon: 'label', order: 40, a
     name.value = '';
     dropTags();
     await draw();
-  }), { small: true });
+  }));
   name.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); add.click(); } });
-  box.append(h('h2', { class: 'crm-set-h' }, 'Tags'), h('p', { class: 'muted' }, 'Rename, recolour or delete the tags you use across clients, segments and automations.'),
-    h('div', { class: 'row gap4 crm-tag-add' }, name, add), status, listBox);
+  box.append(h('p', null, 'Rename, recolour or delete the tags you use across clients, segments and automations.'),
+    h('div', { class: 'team-add' }, name, add), status, listBox);
   fill(listBox, skeleton('lines', { rows: 3 }));
   await draw();
 } });

@@ -135,9 +135,9 @@ function deskCheck() {
   const ALL = ['bg', 'surface', 'raised', 'paper', 'tile', 'tile-hover'];
   // [foreground, [backgrounds], minimum, note]; a background "a/b" is token a composited over token b.
   const DESK_PAIRS = [
-    ['text', [...ALL, 'glass/bg', 'glass/surface', 'accent-wash/bg', 'accent-wash/surface'], TEXT],
-    ['text-secondary', [...ALL, 'glass/bg', 'accent-wash/bg'], TEXT],
-    ['text-tertiary', ['bg', 'surface', 'paper', 'tile', 'tile-hover', 'glass/bg'], TEXT, 'group labels, eyebrows (never on raised)'],
+    ['text', [...ALL, 'control', 'control-hover', 'glass/bg', 'glass/surface', 'accent-wash/bg', 'accent-wash/surface'], TEXT],
+    ['text-secondary', [...ALL, 'control', 'glass/bg', 'accent-wash/bg'], TEXT],
+    ['text-tertiary', ['bg', 'surface', 'raised', 'paper', 'tile', 'tile-hover', 'control', 'glass/bg'], TEXT, 'group labels, placeholders in a field'],
     ['accent', ['bg', 'surface', 'raised', 'tile', 'tile-hover', 'accent-wash/bg'], TEXT, 'the accent word, selected icons, links'],
     ['on-track', ['bg', 'surface', 'raised', 'tile'], TEXT],
     ['attention', ['bg', 'surface', 'raised', 'tile'], TEXT],
@@ -146,9 +146,13 @@ function deskCheck() {
     ['urgent', ['bg', 'surface', 'raised', 'tile'], TEXT],
     ['bg', ['accent'], TEXT, 'badge numbers on the accent pill'],
     ['primary-label', ['primary-fill', 'primary-pressed'], TEXT, 'primary button'],
+    ['sel-ink', ['sel', 'sel-control'], TEXT, 'words on steel: the chosen tab, the slab to start with'],
+    ['sel', ['bg', 'surface', 'raised'], NON_TEXT, 'steel against iron'],
+    // A status pill: its word on a 15% wash of the same colour.
+    ...['on-track', 'attention', 'data', 'urgent'].map((c) => [c, [`${c}*15/surface`, `${c}*15/raised`], TEXT, 'status pill']),
     ['accent', ['bg', 'surface', 'raised'], NON_TEXT, 'focus ring'],
-    // On raised layers (sheets, slide-overs) fields are filled with surface, so the boundary is measured there, not on raised (2.85:1).
-    ['input-border', ['bg', 'surface'], NON_TEXT, 'input boundary'],
+    // The line along the bottom of a field, against the field and what it sits on.
+    ['input-border', ['bg', 'surface', 'raised', 'control'], NON_TEXT, 'input boundary'],
     ...['chart-1', 'chart-2', 'chart-3', 'chart-4', 'chart-5', 'chart-6'].map((c) => [c, ['tile', 'surface', 'raised'], NON_TEXT, 'chart marks']),
     ['heat-4', ['tile'], NON_TEXT, 'the strongest heat cell'],
   ];
@@ -157,7 +161,9 @@ function deskCheck() {
     const solidOf = (spec) => {
       const [top, base] = spec.split('/');
       const under = base ? over(deskColour(tokens, base), ground) : ground;
-      return over(deskColour(tokens, top), under);
+      const [name, percent] = top.split('*'); // "urgent*15/surface": 15% of a token over another
+      const [r, g, b, a] = deskColour(tokens, name);
+      return over([r, g, b, percent ? percent / 100 : a], under);
     };
     for (const [fg, backs, min, note] of DESK_PAIRS) {
       for (const back of backs) {

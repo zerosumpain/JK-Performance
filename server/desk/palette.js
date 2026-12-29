@@ -14,7 +14,7 @@
 import {
   NAV_GROUPS, api, avatar, capabilities, clients, fill, go, h, icon, planName, registered, sheet, state,
 } from './core.js';
-import { kbd, openPanel, pushLayer, trapFocus } from './ui.js';
+import { isMac, kbd, openPanel, pushLayer, trapFocus } from './ui.js';
 
 const RECENT_KEY = 'jk.desk.palette.recent';
 const readRecent = () => { try { return JSON.parse(localStorage.getItem(RECENT_KEY)) || []; } catch { return []; } };
@@ -207,7 +207,7 @@ export function showShortcuts() {
   sheet('Keyboard shortcuts', body => {
     body.append(h('div', { class: 'pal-keys' }, groups.map(([title, items]) => h('section', null, h('h3', null, title),
       h('dl', null, items.map(([k, label]) => [h('dt', null, kbd(k)), h('dd', null, label)]))))));
-    body.append(h('p', { class: 'small muted' }, 'On Windows and Linux, Ctrl stands in for ⌘. Shortcuts do nothing while you are typing, apart from ⌘K and Esc.'));
+    body.append(h('p', { class: 'small muted' }, `Shortcuts do nothing while you are typing, apart from ${isMac ? '⌘K' : 'Ctrl K'} and Esc.`));
   }, { wide: true });
 }
 

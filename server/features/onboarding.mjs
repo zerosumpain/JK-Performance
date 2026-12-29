@@ -29,7 +29,7 @@ const DEFAULT_STEPS = [
   { key: 'parq', label: 'Health questionnaire returned', kind: 'event', event: 'form.submitted', ref: null },
   { key: 'waiver', label: 'Terms and waiver agreed', kind: 'event', event: 'form.submitted', ref: null },
   { key: 'goal', label: 'Goal set', kind: 'fact', fact: 'onboarding.hasGoal', op: 'eq', value: true },
-  { key: 'program', label: 'First program laid', kind: 'fact', fact: 'onboarding.hasProgram', op: 'eq', value: true },
+  { key: 'program', label: 'First programme given', kind: 'fact', fact: 'onboarding.hasProgram', op: 'eq', value: true },
   { key: 'booking', label: 'First session booked', kind: 'event', event: 'booking.created' },
   { key: 'billing', label: 'Billing in place', kind: 'event', event: 'invoice.issued', also: ['package.sold', 'billing.scheduleCreated'] },
   { key: 'guide', label: 'Welcome guide read', kind: 'event', event: 'guide.opened', ref: null },
@@ -42,7 +42,7 @@ const NUDGE = {
   parq: 'Could you fill in the health questionnaire when you get two minutes? It lets me plan around anything I should know.',
   waiver: 'Quick one: the terms and waiver are waiting for you in the app. Once that is done we are all set.',
   goal: 'Let us pin down your goal this week, so every session points at it. What would make the next three months a win?',
-  program: 'Your first program is on its way. Anything I should know about your week before I lay it out?',
+  program: 'Your first programme is on its way. Anything I should know about your week before I lay it out?',
   booking: 'Shall we get your first session in the diary? Pick any slot that suits in the app.',
   billing: 'Just need to get your membership set up so everything is in place. I will send the details over.',
   guide: 'I have put a short welcome guide in the app. Five minutes, and it explains how we will work together.',
@@ -413,7 +413,7 @@ export const feature = {
       }),
     },
     'onboarding.hasProgram': {
-      label: 'Has a program laid', type: 'bool',
+      label: 'Has a programme', type: 'bool',
       compute: (db, _coachId, ids) => factFor(db, null, ids, json => {
         const yes = new Set(db.prepare(`SELECT DISTINCT client_id FROM workouts WHERE client_id IN (${IDS})`).all(json).map(r => r.client_id));
         return new Map(ids.map(id => [id, yes.has(id)]));

@@ -5,7 +5,10 @@
  * runs the referral programme (a code and link per client, the reward, the
  * leaderboard) and shows what each offer cost and earned.
  */
-import { api, avatar, busy, button, confirmBox, errorLine, field, fill, fmtDay, go, h, icon, registerCommand, registerNav, route, setCrumbs, sheet, todayLondon, toast, clients } from './core.js';
+import {
+  addTo, api, avatar, busy, button, clients, confirmBox, failed, field, fill, fmtDay, go, h, icon, pill, refresh,
+  registerCommand, registerNav, route, setCrumbs, sheet, toast, todayLondon,
+} from './core.js';
 import { countUp, dataTable, dateField, emptyHero, moneyInput, pageHead, segmentedNav, skeleton, tabs, tile } from './ui.js';
 import { barChart } from './charts.js';
 import { enc, money } from './f-billing-common.js';
@@ -17,7 +20,7 @@ registerCommand({ id: 'go-offers', label: 'Go to Offers', group: 'Jump to', icon
 registerCommand({ id: 'new-offer', label: 'New discount code…', icon: 'percent', run: () => go('/offers/discounts?new=1') });
 
 const TABS = [['discounts', 'Discounts and codes'], ['referrals', 'Referrals'], ['performance', 'Performance']];
-const APPLIES = { any: 'Anything', plan: 'Plans', package: 'Packages', campaign: 'Campaigns', session: 'Sessions' };
+const APPLIES = { any: 'Anything', plan: 'Plans', package: 'Packs', campaign: 'Campaigns', session: 'Sessions' };
 const REF_STATUS = { pending: ['Enquired', 'hourglass_empty', 'data'], joined: ['Joined', 'how_to_reg', 'attention'], qualified: ['Qualified', 'verified', 'ok'], rewarded: ['Rewarded', 'redeem', 'ok'], void: ['Void', 'block', 'quiet'] };
 
 /** Copy text, with a fallback for plain-http previews (no async clipboard there). */
@@ -36,7 +39,7 @@ route('/offers/:tab?', async (el, params, view) => {
   if (tab !== 'discounts') setCrumbs([{ label: 'Offers', path: '/offers' }, { label: TABS.find(t => t[0] === tab)[1] }]);
   const sub = h('p', { class: 'ui-head-sub' }, ' ');
   const newBtn = h('button', { type: 'button', class: 'btn primary', onclick: async () => { if (await discountSheet()) go('/offers/discounts'); } }, icon('add', 18), 'New offer');
-  const head = pageHead({ eyebrow: 'Business', title: 'Offers', accent: tab === 'referrals' ? 'and referrals' : null, actions: [newBtn] });
+  const head = pageHead({ eyebrow: 'Business', title: 'Offers', actions: [newBtn] });
   head.querySelector('.ui-head-text').append(sub);
   const body = h('div', { class: 'of-body' }, skeleton('table', { rows: 5 }));
   el.append(head, tabs(TABS.map(([id, label]) => ({ id, label })), tab, id => go(id === 'discounts' ? '/offers' : `/offers/${id}`), { label: 'Offer sections' }), body);
@@ -46,7 +49,7 @@ route('/offers/:tab?', async (el, params, view) => {
       if (tab === 'discounts') await discountsTab(body, sub, view, redraw);
       else if (tab === 'referrals') await referralsTab(body, sub, view, redraw);
       else await performanceTab(body, sub, view);
-    } catch (err) { if (view.fresh()) fill(body, errorLine(err)); }
+    } catch (err) { if (view.fresh()) fill(body, failed(err, refresh)); }
   };
   await draw();
   if (new URLSearchParams(location.hash.split('?')[1] || '').get('new') === '1' && tab === 'discounts') { if (await discountSheet()) redraw(); }
@@ -72,7 +75,7 @@ async function personalCodeSheet(clientId) {
         }) }, h('span', { class: 'grow strong' }, d.name), h('span', { class: 'small muted' }, `${d.label} · ${APPLIES[d.appliesTo]}`))))
       : emptyHero({ icon: 'sell', title: 'No live offers.', line: 'Create one first, then send a personal code from it.' }),
       status);
-    return h('div', { class: 'spread' }, h('span'), button('Close', () => close()));
+    return h('div', { class: 'spread' }, h('span'), button('Close', () => close.leave()));
   });
 }
 
@@ -81,7 +84,7 @@ async function personalCodeSheet(clientId) {
 const windowText = d => (d.startsOn || d.endsOn ? `${d.startsOn ? fmtDay(d.startsOn) : 'Now'} – ${d.endsOn ? fmtDay(d.endsOn) : 'open'}` : 'Always');
 const codeTag = code => (code ? h('span', { class: 'of-code' }, code) : h('span', { class: 'of-code manual' }, 'Manual'));
 const offerState = d => (!d.active ? ['Off', 'block', 'quiet'] : d.live ? ['Live', 'bolt', 'ok'] : d.startsOn && d.startsOn > todayLondon() ? ['Scheduled', 'schedule', 'data'] : ['Ended', 'stop_circle', 'quiet']);
-const pill = ([word, glyph, tone]) => h('span', { class: `bl-status bl-tone-${tone}` }, icon(glyph, 14), word);
+const statePill = ([word, , tone]) => pill(word, tone);
 
 async function discountsTab(body, sub, view, redraw) {
   const { discounts } = await api('GET', '/api/offers/discounts');
@@ -94,19 +97,19 @@ async function discountsTab(body, sub, view, redraw) {
     label: 'Discounts', rows: general, initialSort: { key: 'redemptions', dir: -1 }, empty: 'No offers yet.',
     onRow: async r => { if (await discountSheet(r)) redraw(); },
     columns: [
-      { key: 'code', label: 'Code', sort: r => r.code ?? '', render: r => codeTag(r.code) },
-      { key: 'name', label: 'Offer', sort: true, render: r => h('div', null, h('div', { class: 'strong' }, r.name), h('div', { class: 'small muted' }, `${r.label} · ${APPLIES[r.appliesTo]}${r.firstInvoiceOnly ? ' · first invoice only' : ''}`)) },
+      { key: 'code', phone: 'sub', label: 'Code', sort: r => r.code ?? '', render: r => codeTag(r.code) },
+      { key: 'name', phone: 'main', label: 'Offer', sort: true, render: r => h('div', null, h('div', { class: 'strong' }, r.name), h('div', { class: 'small muted' }, `${r.label} · ${APPLIES[r.appliesTo]}${r.firstInvoiceOnly ? ' · first invoice only' : ''}`)) },
       { key: 'window', label: 'Window', render: r => h('span', { class: 'small' }, windowText(r)) },
       { key: 'redemptions', label: 'Used', align: 'right', sort: true, render: r => h('span', { class: 't-num' }, r.maxRedemptions ? `${r.redemptions} / ${r.maxRedemptions}` : String(r.redemptions)) },
       { key: 'discounted', label: 'Given', align: 'right', sort: r => r.discountedPence, render: r => h('span', { class: 't-num muted' }, money(r.discountedPence)) },
-      { key: 'revenue', label: 'Earned', align: 'right', sort: r => r.revenuePence, render: r => h('b', { class: 't-num' }, money(r.revenuePence)) },
-      { key: 'state', label: 'Status', sort: r => offerState(r)[0], render: r => pill(offerState(r)) },
+      { key: 'revenue', phone: 'end', label: 'Earned', align: 'right', sort: r => r.revenuePence, render: r => h('b', { class: 't-num' }, money(r.revenuePence)) },
+      { key: 'state', phone: 'end2', label: 'Status', sort: r => offerState(r)[0], render: r => statePill(offerState(r)) },
       { key: 'x', label: '', align: 'right', render: r => (r.code ? h('button', { type: 'button', class: 'ui-icon-btn small', 'aria-label': `Copy ${r.code}`, onclick: e => { e.stopPropagation(); copy(r.code); } }, icon('content_copy', 16)) : null) },
     ],
   });
   fill(body,
     general.length ? h('div', { class: 'of-cards' }, live.slice(0, 3).map(d => h('button', { type: 'button', class: 'of-card', onclick: async () => { if (await discountSheet(d)) redraw(); } },
-      h('div', { class: 'spread' }, codeTag(d.code), pill(offerState(d))),
+      h('div', { class: 'spread' }, codeTag(d.code), statePill(offerState(d))),
       h('div', { class: 'of-card-big' }, d.label),
       h('div', { class: 'small muted' }, d.name),
       h('div', { class: 'of-card-foot' }, h('span', null, h('b', { class: 't-num' }, String(d.redemptions)), ' used'), h('span', null, h('b', { class: 't-num' }, money(d.revenuePence)), ' earned'))))) : null,
@@ -133,7 +136,7 @@ function discountSheet(d = null) {
       ? field('Percent off', h('input', { type: 'number', min: '1', max: '100', step: '0.5', value: String(v.value / 100), oninput: e => { v.value = Math.round(Number(e.target.value) * 100); } }))
       : field('Amount off', moneyInput({ value: v.value, label: 'Amount off', onChange: x => { v.value = x; } })));
     drawValue();
-    body.append(
+    addTo(body,
       field('Name', h('input', { value: v.name, maxlength: '80', placeholder: 'January Reset 20%', oninput: e => { v.name = e.target.value; } })),
       h('div', { class: 'field' }, h('label', null, 'Code'), h('div', { class: 'row' }, codeIn, gen)),
       h('div', { class: 'grid2' },
@@ -165,7 +168,7 @@ function discountSheet(d = null) {
       if (d) await api('PUT', `/api/offers/discounts/${enc(d.id)}`, payload()); else await api('POST', '/api/offers/discounts', payload());
       toast(d ? 'Offer saved' : 'Offer created'); close(true);
     }), { kind: 'primary' });
-    return h('div', { class: 'spread' }, h('div', { class: 'row' }, del, send), h('div', { class: 'row' }, button('Cancel', () => close()), save));
+    return h('div', { class: 'spread' }, h('div', { class: 'row' }, del, send), h('div', { class: 'row' }, button('Cancel', () => close.leave()), save));
   }, { wide: true });
 }
 
@@ -200,7 +203,7 @@ async function referralsTab(body, sub, view, redraw) {
   // The chain at a glance: enquired → joined → qualified → rewarded.
   const counts = Object.keys(REF_STATUS).filter(k => k !== 'void').map(k => [k, data.referrals.filter(r => r.status === k).length]);
   board.body.append(h('ol', { class: 'of-chain', 'aria-label': 'Referrals by stage' }, counts.map(([k, n]) => h('li', null,
-    h('span', { class: `of-chain-n t-num bl-tone-${REF_STATUS[k][2]}` }, String(n)), h('span', { class: 'small muted row gap4' }, icon(REF_STATUS[k][1], 14), REF_STATUS[k][0])))));
+    h('span', { class: `of-chain-n t-num tone-${REF_STATUS[k][2]}` }, String(n)), h('span', { class: 'small muted row gap4' }, icon(REF_STATUS[k][1], 14), REF_STATUS[k][0])))));
 
   const makeCode = h('button', { type: 'button', class: 'btn small', onclick: async () => {
     const c = await pickClient(await clients(), 'Make a referral code for…');
@@ -217,12 +220,12 @@ async function referralsTab(body, sub, view, redraw) {
 
   const table = tile({ id: 'referrals', eyebrow: 'Referrals', icon: 'how_to_reg', size: 'full', body: dataTable({ label: 'Referrals', rows: data.referrals, initialSort: { key: 'updated', dir: -1 }, empty: 'No referrals yet.',
     columns: [
-      { key: 'referrer', label: 'From', sort: r => r.referrer?.name ?? '', render: r => h('span', { class: 'bl-client' }, avatar(r.referrer.initials, 24), h('span', null, r.referrer.name)) },
-      { key: 'referee', label: 'Friend', sort: r => r.refereeName, render: r => r.refereeName },
-      { key: 'status', label: 'Status', sort: r => Object.keys(REF_STATUS).indexOf(r.status), render: r => pill(REF_STATUS[r.status]) },
-      { key: 'reward', label: 'Reward', render: r => h('span', { class: 'small muted' }, r.rewardText ?? '—') },
+      { key: 'referrer', phone: 'main', label: 'From', sort: r => r.referrer?.name ?? '', render: r => h('span', { class: 'bl-client' }, avatar(r.referrer.initials, 24), h('span', null, r.referrer.name)) },
+      { key: 'referee', phone: 'sub', label: 'Friend', sort: r => r.refereeName, render: r => r.refereeName },
+      { key: 'status', phone: 'end', label: 'Status', sort: r => Object.keys(REF_STATUS).indexOf(r.status), render: r => statePill(REF_STATUS[r.status]) },
+      { key: 'reward', label: 'Reward', render: r => h('span', { class: 'small muted' }, r.rewardText ?? '–') },
       { key: 'updated', label: 'Updated', sort: r => r.updatedAt, render: r => fmtDay(r.updatedAt.slice(0, 10)) },
-      { key: 'x', label: '', align: 'right', render: r => (['pending', 'joined'].includes(r.status) ? h('button', { type: 'button', class: 'btn small text', onclick: async () => { if (!(await confirmBox('Void this referral?', { ok: 'Void', danger: true }))) return; await api('POST', `/api/offers/referrals/${enc(r.id)}/void`); toast('Referral voided'); redraw(); } }, 'Void') : null) },
+      { key: 'x', phone: 'end2', label: '', align: 'right', render: r => (['pending', 'joined'].includes(r.status) ? h('button', { type: 'button', class: 'btn small text', onclick: async () => { if (!(await confirmBox('Void this referral?', { ok: 'Void', danger: true }))) return; await api('POST', `/api/offers/referrals/${enc(r.id)}/void`); toast('Referral voided'); redraw(); } }, 'Void') : null) },
     ] }).el });
   fill(body, h('div', { class: 'ui-bento of-bento' }, settings, board, codes, table));
 }

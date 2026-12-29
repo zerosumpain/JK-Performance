@@ -1,13 +1,11 @@
 import Constants from 'expo-constants';
+import { ApiError, OfflineError } from './errors';
 import { readFile, removeFile, writeFile } from './storage';
 
 export const API_URL = String(process.env.EXPO_PUBLIC_API_URL ?? Constants.expoConfig?.extra?.apiUrl ?? 'https://jk.strangeramblings.com');
 const TIMEOUT = 20_000;
 
-/** The server answered, and said no. `message` is already plain English. */
-export class ApiError extends Error { constructor(readonly status: number, message: string) { super(message); } }
-/** No answer: no signal, too slow, or the server is down. Worth trying again. */
-export class OfflineError extends Error { constructor() { super("Can't reach JK Performance. Check your signal and try again."); } }
+export { ApiError, OfflineError };
 
 /** What someone who hasn't bought anything yet reads where a plan or a pack is needed; `Problem` adds the way to the prices. */
 export const MEMBERS_ONLY = 'This opens when you have a membership or a session pack.';
@@ -39,8 +37,8 @@ export async function request<T>(method: string, path: string, body?: unknown, {
     // Only if this session is still the current one: a late 401 must not sign out the next person.
     if (res.status === 401 && sentWith && sentWith === token) onSignedOut();
     if (res.status >= 502 && res.status <= 504) throw new OfflineError();
-    const why = (data as { error?: string } | null)?.error;
-    throw new ApiError(res.status, why === 'membership_required' ? MEMBERS_ONLY : why ?? 'Something went wrong. Try again.');
+    const { error: why, code } = (data ?? {}) as { error?: string; code?: string };
+    throw new ApiError(res.status, why === 'membership_required' ? MEMBERS_ONLY : why ?? 'Something went wrong. Try again.', code);
   }
   if (!quiet) onReached();
   return data as T;

@@ -357,7 +357,7 @@ export function activityFeed(db, coach, { before = null, limit = 30, now = new D
     WHERE ${where.join(' AND ')} ORDER BY e.seq DESC LIMIT ${limit}`).all(...args);
   let rows = events;
   if (rows.length < limit) {
-    const firstAt = db.prepare('SELECT MIN(at) at FROM events WHERE coach_id=?').get(coach.id).at ?? now.toISOString();
+    const firstAt = db.prepare('SELECT MIN(at) at FROM events WHERE coach_id=?').get(coach.id).at ?? new Date(now.getTime() + 1).toISOString(); // up to and including this moment
     const cutoff = isoCursor && before < firstAt ? before : firstAt;
     const since = new Date(now.getTime() - 30 * 86_400_000).toISOString();
     rows = rows.concat(historyRows(db, coach.id, cutoff, since, limit - rows.length));
@@ -458,6 +458,7 @@ const OTHER_KINDS = [
   { kind: 'waitlist.matched', feature: 'calsync', label: 'Waitlist matches', detail: 'A freed slot suits someone on the waitlist.' },
   { kind: 'lead', feature: 'leads', label: 'New enquiries', detail: 'Someone fills in your enquiry form.' },
   { kind: 'packageBought', feature: 'billing', label: 'One-off purchases', detail: 'A client buys a session pack in the app.' },
+  { kind: 'planEnding', feature: 'billing', label: 'Plans ending', detail: 'A plan with one payment is about to end, or has.' },
   { kind: 'invoiceOverdue', feature: 'billing', label: 'Overdue invoices', detail: 'Dunning reaches the step where a personal word helps.' },
   { kind: 'invoiceDraft', feature: 'billing', label: 'Invoices ready to issue', detail: 'A recurring or campaign invoice is drafted for you.' },
   { kind: 'task', feature: 'tasks', label: 'Tasks due', detail: 'One of your tasks falls due.' },

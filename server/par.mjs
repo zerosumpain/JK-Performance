@@ -7,6 +7,7 @@ import { emit } from './events.mjs';
 import { notify } from './push.mjs';
 import { deliverDue, feedbackWeek } from './reports.mjs';
 import { featuresOf } from './settings.mjs';
+import { sessionTitle } from './sessiontypes.mjs';
 import { firstSentence, newId, nowIso, tx } from './store.mjs';
 import { addDays, daysBetween, londonClock, londonDay, londonToUtc, mondayOf, weekday } from './time.mjs';
 import { coachLineOf } from './today.mjs';
@@ -76,16 +77,6 @@ const nextWithPurpose = (db, clientId, purpose, now, days = 14) => db.prepare(`S
   AND end>? AND start<? ORDER BY start LIMIT 1`).get(clientId, purpose, now.toISOString(), new Date(now.getTime() + days * DAY_MS).toISOString()) ?? null;
 const lastWithPurpose = (db, clientId, purpose, now) => db.prepare(`SELECT * FROM bookings WHERE client_id=? AND purpose=? AND cancelled_at IS NULL
   AND start<=? ORDER BY start DESC LIMIT 1`).get(clientId, purpose, now.toISOString()) ?? null;
-
-/** The titles the server gives a 1:1 itself; anything else the coach wrote. */
-const AUTO_TITLE = /^(1:1|Video call) with /;
-function sessionTitle(b) {
-  if (b.title && !AUTO_TITLE.test(b.title)) return b.title;
-  if (b.purpose === 'review') return 'Accountability with JK';
-  // A planning session plans the month ahead: one late in November plans December.
-  const ahead = addDays(dayOf(b.start), 14);
-  return `Plan ${MONTHS[Number(ahead.slice(5, 7)) - 1]} with JK`;
-}
 
 function weekSession(b, today, monday) {
   if (!b) return null;
@@ -195,6 +186,8 @@ export function weekFor(db, config, client, now = new Date()) {
       title: n ? `${lead}, and ${habitWords}.` : `${lead}.`,
       progress: round2(parts.length ? parts.reduce((a, b) => a + b, 0) / parts.length : 0),
       workout: workout?.out ?? null,
+      // Is there a programme for today to be a rest day in? Not while JK is still writing one, nor long after the last one ended.
+      programme: f.programme && !!db.prepare('SELECT 1 FROM workouts WHERE client_id=? AND published=1 AND date>=? LIMIT 1').get(client.id, addDays(today, -14)),
       habits, restDay, coachLine: line?.text ?? null,
     },
     plan: weekSession(plan, today, monday),
@@ -238,7 +231,7 @@ function seasonOf(g, today, planning) {
   };
 }
 
-const planningOut = (b, today) => (b ? { bookingId: b.id, when: whenOf(b.start, today), whenShort: dayWord(dayOf(b.start), today), start: b.start } : null);
+const planningOut = (b, today) => (b ? { bookingId: b.id, title: sessionTitle(b), when: whenOf(b.start, today), whenShort: dayWord(dayOf(b.start), today), start: b.start } : null);
 
 export function directionFor(db, client, now = new Date()) {
   const f = featuresOf(db, client);
@@ -363,7 +356,7 @@ export function reviewFor(db, config, client, now = new Date()) {
   return {
     locked: false, week,
     label: upcoming ? 'REVIEW · BEFORE YOUR SESSION' : 'REVIEW · THIS WEEK',
-    booking: upcoming ? { bookingId: upcoming.id, when: whenOf(upcoming.start, today), start: upcoming.start } : null,
+    booking: upcoming ? { bookingId: upcoming.id, title: sessionTitle(upcoming), when: whenOf(upcoming.start, today), start: upcoming.start } : null,
     reflection: reflectionOf(db, client.id, week),
     commitments: commitmentsOf(db, client.id, week).map(c => ({ id: c.id, text: c.text, outcome: c.outcome })),
     session: sessionOf(db, client.id, week, now),

@@ -4,6 +4,7 @@ import { emit } from '../events.mjs';
 import { day as dayArg, fail, oneOf, str } from '../http.mjs';
 import { sendMessage } from '../messages.mjs';
 import { hooks } from '../registry.mjs';
+import { bookingName } from '../sessiontypes.mjs';
 import { newId, nowIso, tx } from '../store.mjs';
 import { addDays, daysBetween, londonClock, londonDay, londonToUtc } from '../time.mjs';
 
@@ -60,7 +61,7 @@ function getNotes(_req, ctx) {
   const people = participants(ctx.db, b, ctx.user.id);
   const notes = new Map(ctx.db.prepare('SELECT * FROM session_notes WHERE booking_id=?').all(b.id).map(n => [n.client_id, n]));
   return {
-    booking: { id: b.id, kind: b.kind, start: b.start, end: b.end, title: b.title, location: b.location, cancelledAt: b.cancelled_at ?? null },
+    booking: { id: b.id, kind: b.kind, typeName: bookingName(b), start: b.start, end: b.end, title: b.title, location: b.location, cancelledAt: b.cancelled_at ?? null },
     notes: people.map(p => noteOut(notes.get(p.id), p)),
   };
 }
@@ -143,7 +144,7 @@ export function attendanceOf(db, coachId, clientId, sinceIso, now = new Date()) 
     const a = n?.attendance ?? null;
     if (a === 'noShow') noShow++; else if (a === 'lateCancel') lateCancel++; else { attended++; if (a === 'late') late++; }
     return {
-      bookingId: b.id, kind: b.kind, start: b.start, end: b.end, title: b.title, attendance: a, marked: !!a,
+      bookingId: b.id, kind: b.kind, typeName: bookingName(b), start: b.start, end: b.end, title: b.title, attendance: a, marked: !!a,
       note: n ? { focus: n.focus, did: n.did, wins: n.wins, next: n.next, hasPrivate: !!n.private_note } : null, shared: !!n?.shared_message_id,
     };
   });
@@ -174,7 +175,7 @@ function sessionItems(db, coach, dy) {
     const single = b.kind !== 'group' && people[0] ? notes.get(people[0].id) : null;
     return {
       at: b.start, end: b.end, day: dy, kind: 'session', icon: b.kind === 'group' ? 'group' : b.kind === 'video' ? 'videocam' : 'person',
-      title: who, detail: [KIND_WORD[b.kind], `${londonClock(new Date(b.start))}–${londonClock(new Date(b.end))}`, b.location && b.location !== KIND_WORD[b.kind] ? b.location : null, b.kind === 'group' ? `${people.length} booked` : null].filter(Boolean).join(' · '),
+      title: who, detail: [b.type_name ?? KIND_WORD[b.kind], `${londonClock(new Date(b.start))}–${londonClock(new Date(b.end))}`, b.location && b.location !== KIND_WORD[b.kind] ? b.location : null, b.kind === 'group' ? `${people.length} booked` : null].filter(Boolean).join(' · '),
       path: b.kind === 'group' ? `/schedule/class/${b.id}/${dy}` : b.client_id ? `/clients/${b.client_id}/sessions` : null,
       tone: single?.attendance === 'noShow' || single?.attendance === 'lateCancel' ? 'attention' : 'data',
       bookingId: b.id, bookingKind: b.kind, attendance: single?.attendance ?? null, marked, people: people.map(p => ({ id: p.id, name: p.name, attendance: notes.get(p.id)?.attendance ?? null })),

@@ -13,8 +13,8 @@
  * Nothing here sends: the coach's own Send click does, through the composer.
  */
 import {
-  api, errorLine, fill, firstName, fmtRelative, foundationApi, h, hashQuery, icon, link, prefs, registerClientAction,
-  registerComposerTool, registerSendGuard, registerSettingsSection, switchRow, toast,
+  api, errorLine, failed, fill, firstName, fmtRelative, foundationApi, h, hashQuery, icon, link, pill, prefs,
+  refresh, registerClientAction, registerComposerTool, registerSendGuard, registerSettingsSection, switchRow, toast,
 } from './core.js';
 import { composerPanel, setVoiceCheck } from './f-voice.js';
 import { popover, progressBar, skeleton, slideOver } from './ui.js';
@@ -316,7 +316,7 @@ export function briefBody(box, client) {
       const s = await api('POST', `/api/coach/clients/${enc(client.id)}/ai-summary`, { days: 14 });
       fill(list, h('ul', { class: 'ai-bullets' }, s.bullets.map(b => h('li', null, b))));
       fill(meta, `${s.provider === 'stub' ? 'AI · stub' : `AI · ${s.model || 'OpenRouter'}`} · ${fmtRelative(s.at)}`);
-    } catch (err) { fill(list, errorLine(err)); }
+    } catch (err) { fill(list, failed(err, load)); }
   };
   box.append(h('div', { class: 'ai-brief-head' }, h('div', { class: 'ui-eyebrow' }, 'Last 14 days in brief'), h('span', { class: 'grow' }),
     h('button', { type: 'button', class: 'ui-icon-btn', 'aria-label': 'Refresh the brief', title: 'Refresh', onclick: load }, icon('sync', 16))), list, meta);
@@ -335,7 +335,7 @@ registerClientAction({
 
 const SENT = [
   ['For advice checks', 'Your draft; the client’s first name, plan, goal; injuries and limitations from their intake; pain flags and notes from their last 4 check-ins; priorities and this week’s commitments; the next session; the last 8 messages; an active campaign.'],
-  ['For voice notes', 'The recording as made (audio can’t be redacted) and the first name, only when the client has allowed it in the app. Your own notes are covered by the switch below.'],
+  ['For voice notes', 'The recording as made (audio can’t be redacted) and the first name, only when the client has allowed it in the app. Your own notes are covered by the switch above.'],
   ['For briefs and drafts', 'First names, counts and short message excerpts.'],
   ['Always removed', 'E-mail addresses, phone numbers, links, postcodes and surnames.'],
   ['Never sent', 'Health samples (Apple Health, Health Connect), photos, invoices or money.'],
@@ -344,44 +344,39 @@ const SENT = [
 async function aiSection(box) {
   if (hashQuery().get('log') === '1') return reviewLog(box);
   let s;
-  try { s = await api('GET', '/api/ai/status'); } catch (err) { box.append(errorLine(err)); return; }
+  try { s = await api('GET', '/api/ai/status'); } catch (err) { fill(box, failed(err, refresh)); return; }
   const save = async (patch, label) => {
     try { s = { ...s, ...(await api('PUT', '/api/ai/settings', patch)) }; aiStatus(true); toast(label); draw(); } catch (err) { toast(err.message, { error: true }); }
   };
   const routeOn = await prefs.get('review.routeToApproval', false);
   const draw = () => {
-    const provider = s.provider === 'openrouter' ? ['OpenRouter', 'ok'] : s.provider === 'off' ? ['Off', 'data'] : ['Stub', 'attention'];
+    const provider = s.provider === 'openrouter' ? ['OpenRouter', 'ok'] : s.provider === 'off' ? ['Off', 'data'] : ['Not connected', 'attention'];
     const pct = (a, b) => (b ? Math.min(100, (a / b) * 100) : 0);
     fill(box,
-      h('section', { class: 'ai-set-hero' },
-        h('div', { class: 'ai-set-glyph' }, icon('auto_awesome', 26, { filled: true })),
-        h('div', { class: 'grow' },
-          h('div', { class: 'ui-eyebrow' }, 'Second opinion'),
-          h('h3', { class: 'ai-set-title' }, s.provider === 'openrouter' ? 'Your AI is ' : 'AI is running ', h('em', null, s.provider === 'openrouter' ? 'live' : s.provider === 'off' ? 'off' : 'on the stub')),
-          h('p', { class: 'small muted' }, s.reason || `Text: ${s.model}. ${s.audio ? 'Voice notes are transcribed.' : ''}`)),
-        h('span', { class: 'pill' }, h('span', { class: `dot bg-${provider[1]}`, 'aria-hidden': 'true' }), provider[0])),
-      h('section', { class: 'ai-set-grid' },
-        h('div', { class: 'ai-set-card' }, h('div', { class: 'ai-label' }, 'Today’s use'),
-          progressBar(pct(s.usedToday.calls, s.limits.dailyCalls), { label: `Checks, drafts and briefs · ${s.usedToday.calls} of ${s.limits.dailyCalls}` }),
-          progressBar(pct(s.usedToday.audioSeconds, s.limits.dailyAudioSeconds), { tone: 'data', label: `Voice minutes · ${Math.round(s.usedToday.audioSeconds / 60)} of ${Math.round(s.limits.dailyAudioSeconds / 60)}` }),
-          h('p', { class: 'tiny faint' }, `Per client: ${s.limits.clientDailyNotes} voice notes or ${Math.round(s.limits.clientDailyAudioSeconds / 60)} minutes a day. The stub is free and uncounted.`)),
-        h('div', { class: 'ai-set-card' }, h('div', { class: 'ai-label' }, 'Advice check'),
-          h('div', { class: 'ui-seg ai-mode', role: 'radiogroup', 'aria-label': 'Review mode' }, [['off', 'Off'], ['ask', 'When I ask'], ['always', 'Every send']].map(([v, label]) =>
-            h('button', { type: 'button', role: 'radio', class: s.reviewMode === v ? 'sel' : '', 'aria-checked': String(s.reviewMode === v), disabled: !s.enabled,
-              onclick: () => save({ reviewMode: v }, v === 'always' ? 'Every message is checked on Send' : v === 'ask' ? 'Check is in the composer' : 'Advice check off') }, label))),
-          h('p', { class: 'tiny faint' }, s.reviewMode === 'always' ? 'Messages, letters and scheduled sends are checked when you press Send. A stop needs a second click.'
-            : s.reviewMode === 'ask' ? 'Press Check in the composer when a message matters.' : 'No checks. Turn it back on any time.'))),
-      h('section', { class: 'ai-set-card ai-switches' },
+      h('section', { class: 'slab' },
+        h('div', { class: 'slab-head' }, h('h2', null, s.provider === 'openrouter' ? 'Live' : s.provider === 'off' ? 'Off' : 'Practice answers only'), pill(provider[0], provider[1])),
+        h('p', { class: 'muted' }, s.reason || `Text: ${s.model}. ${s.audio ? 'Voice notes are transcribed.' : ''}`),
+        h('div', { class: 'ai-meters' },
+          progressBar(pct(s.usedToday.calls, s.limits.dailyCalls), { label: `Checks, drafts and briefs today: ${s.usedToday.calls} of ${s.limits.dailyCalls}` }),
+          progressBar(pct(s.usedToday.audioSeconds, s.limits.dailyAudioSeconds), { tone: 'data', label: `Voice minutes today: ${Math.round(s.usedToday.audioSeconds / 60)} of ${Math.round(s.limits.dailyAudioSeconds / 60)}` })),
+        h('p', { class: 'muted' }, `Each client: up to ${s.limits.clientDailyNotes} voice notes or ${Math.round(s.limits.clientDailyAudioSeconds / 60)} minutes a day.`)),
+      h('section', { class: 'slab' }, h('h2', null, 'Check a message before it goes'),
+        h('p', { class: 'muted' }, s.reviewMode === 'always' ? 'Messages, letters and scheduled sends are checked when you press Send. A stop needs a second click.'
+          : s.reviewMode === 'ask' ? 'Press Check in the composer when a message matters.' : 'No checks. Turn it back on any time.'),
+        h('div', { class: 'ui-seg ai-mode', role: 'radiogroup', 'aria-label': 'Review mode' }, [['off', 'Off'], ['ask', 'When I ask'], ['always', 'Every send']].map(([v, label]) =>
+          h('button', { type: 'button', role: 'radio', class: s.reviewMode === v ? 'sel' : '', 'aria-checked': String(s.reviewMode === v), disabled: !s.enabled,
+            onclick: () => save({ reviewMode: v }, v === 'always' ? 'Every message is checked on Send' : v === 'ask' ? 'Check is in the composer' : 'Advice check off') }, label)))),
+      h('section', { class: 'slab set-switches' }, h('h2', null, 'What it may do'),
         switchRow('AI on', s.enabled, v => save({ enabled: v }, v ? 'AI on' : 'AI off'), { detail: 'Off means no checks, drafts, briefs or transcripts. Nothing is sent anywhere.' }),
         switchRow('Transcribe voice notes', s.transcribe, v => save({ transcribe: v }, 'Saved'), { detail: 'Yours, and clients’ who have allowed it in the app.' }),
         switchRow('Analyse clients’ voice notes', s.analyse, v => save({ analyse: v }, 'Saved'), { detail: 'Summary, mood, topics, action items and flags. Seen only by you.' }),
         switchRow('Drafts and briefs', s.drafts, v => save({ drafts: v }, 'Saved'), { detail: 'The Draft button, AI drafts in the Inbox, and client briefs.' }),
         switchRow('Route sends for approval', routeOn, async v => { await prefs.set('review.routeToApproval', v); toast(v ? 'Sends wait in the Inbox for approval' : 'Approval routing off'); },
           { detail: 'Reserved for an assistant coach: Send parks the draft in your Inbox instead.' })),
-      h('section', { class: 'ai-set-card ai-sent' }, h('div', { class: 'ai-label' }, icon('shield', 14), 'What is sent to the AI'),
+      h('section', { class: 'slab ai-sent' }, h('h2', null, 'What is sent to it'),
         h('dl', null, SENT.map(([k, v]) => [h('dt', null, k), h('dd', null, v)])),
-        h('p', { class: 'tiny faint' }, 'Requests go to OpenRouter with data collection denied and zero data retention. Reviews are kept 180 days; transcripts 12 months after coaching ends.')),
-      h('div', { class: 'ai-set-foot' }, link('/account/ai?log=1', { class: 'btn' }, icon('timeline', 16), 'Review log')));
+        h('p', { class: 'muted' }, 'Requests go to OpenRouter with data collection denied and zero data retention. Reviews are kept 180 days; transcripts 12 months after coaching ends.')),
+      link('/account/ai?log=1', { class: 'pick set-go' }, h('span', { class: 'grow' }, h('span', { class: 'strong' }, 'Review log'), h('span', { class: 'muted' }, 'Every check and draft, and what you did with it.')), icon('chevron_right', 20)));
   };
   draw();
 }
@@ -404,7 +399,7 @@ async function reviewLog(box) {
         r.issues?.length ? h('ul', { class: 'ai-issues' }, r.issues.map(i => h('li', { class: 'ai-issue' }, h('span', { class: `ai-kind ai-k-${i.kind}` }, KIND[i.kind] || i.kind), h('span', null, i.note)))) : null,
         r.rewrite && r.kind === 'review' ? diffView(r.draft, r.rewrite) : null,
         h('div', { class: 'tiny faint' }, r.provider === 'stub' ? 'AI · stub' : r.provider === 'none' ? 'No AI' : `AI · ${r.model || r.provider}`)))));
-  } catch (err) { fill(list, errorLine(err)); }
+  } catch (err) { fill(list, failed(err, refresh)); }
 }
 
 registerSettingsSection({ id: 'ai', label: 'AI', icon: 'auto_awesome', order: 60, render: aiSection });

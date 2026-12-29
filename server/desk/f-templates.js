@@ -6,7 +6,8 @@
  * preview is exactly what the client would get.
  */
 import {
-  api, busy, clients as loadClients, confirmBox, fill, getToken, go, h, icon, registerCommand, registerComposerTool, registerNav, registerSlash, route, setCrumbs, toast,
+  api, busy, clients as loadClients, confirmBox, failed, fill, getToken, go, h, icon, registerCommand,
+  registerComposerTool, registerNav, registerSlash, route, setCrumbs, toast,
 } from './core.js';
 import { emptyHero, pageHead, popover, skeleton, slideOver } from './ui.js';
 
@@ -86,7 +87,8 @@ registerComposerTool({
         else if (e.key === 'Enter' && rows[at]) { e.preventDefault(); pick(rows[at]); }
       });
       box.append(search, list);
-      templates().then(t => { all = [...t].sort((x, y) => y.uses - x.uses); draw(); }).catch(err => fill(list, h('p', { class: 'error' }, err.message)));
+      const load = () => templates().then(t => { all = [...t].sort((x, y) => y.uses - x.uses); draw(); }).catch(err => fill(list, failed(err, load)));
+      load();
       requestAnimationFrame(() => search.focus());
     }, { className: 'mt-pop', label: 'Templates' });
   },
@@ -171,7 +173,7 @@ route('/templates', async (el, _p, view) => {
   const search = h('input', { type: 'search', placeholder: 'Search templates', 'aria-label': 'Search templates' });
   const listBox = h('div', { class: 'mt-list' }, skeleton('lines', { rows: 6 }));
   const edBox = h('div', { class: 'mt-editor' }, skeleton('card', { rows: 5 }));
-  fill(el, pageHead({ eyebrow: 'Engage', title: 'Templates', accent: 'one keystroke away', sub: 'Type / in any composer and a personalised message drops in.', actions: [newBtn] }),
+  fill(el, pageHead({ eyebrow: 'Engage', title: 'Templates', sub: 'Type / in any composer and a personalised message drops in.', actions: [newBtn] }),
     h('div', { class: 'mt-layout' }, h('aside', { class: 'mt-side' }, h('span', { class: 'mt-search' }, icon('search', 16), search), listBox), edBox));
 
   const [list, vars, people] = await Promise.all([templates(true), api('GET', '/api/templates/variables').then(r => r.variables), loadClients().catch(() => [])]);
@@ -213,7 +215,7 @@ route('/templates', async (el, _p, view) => {
     drawList();
     if (narrow()) {
       const t = id ? all.find(x => x.id === id) : null;
-      slideOver(t ? t.name : 'New template', (body, close) => { editor(body, t, { ...handlers, onSaved: s => { handlers.onSaved(s); close(); }, onDeleted: () => { handlers.onDeleted(); close(); }, close }); }, { wide: true, className: 'mt-slide' });
+      slideOver(t ? t.name : 'New template', (body, close) => { editor(body, t, { ...handlers, onSaved: s => { handlers.onSaved(s); close(); }, onDeleted: () => { handlers.onDeleted(); close(); }, close }); }, { wide: true, guard: true, className: 'mt-slide' });
     } else drawEditor();
   }
   search.addEventListener('input', drawList);

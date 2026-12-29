@@ -1,6 +1,7 @@
 import { recordPlan } from './account.mjs';
 import { setUpClient } from './auth.mjs';
-import { WELCOME_MESSAGE, exerciseId } from './catalogue.mjs';
+import { exerciseId } from './catalogue.mjs';
+import { coachSettings } from './settings.mjs';
 import { FORM_TEMPLATES } from './forms.mjs';
 import { ICON_KEY_SF } from './daily.mjs';
 import { newId, nowIso, tx } from './store.mjs';
@@ -638,7 +639,7 @@ export function addTestExtras(db, coachId, today = londonDay()) {
     // welcome message goes back to the day each client joined.
     for (const p of PEOPLE) {
       db.prepare("UPDATE messages SET at=?, read_at=? WHERE client_id=? AND from_role='coach' AND text=?")
-        .run(person[p.name].created_at, person[p.name].created_at, person[p.name].id, WELCOME_MESSAGE);
+        .run(person[p.name].created_at, person[p.name].created_at, person[p.name].id, coachSettings(db, coachId).welcomeMessage);
     }
     const msg = (name, role, text, at, read = true) => db.prepare('INSERT INTO messages (id, client_id, from_id, from_role, text, at, read_at) VALUES (?,?,?,?,?,?,?)')
       .run(newId('m'), person[name].id, role === 'coach' ? coachId : person[name].id, role, text, at, read ? at : null);

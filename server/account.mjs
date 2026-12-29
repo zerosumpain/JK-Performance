@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { clientFor, requireCoach } from './access.mjs';
 import { exchangeAppleCode, revokeApple } from './apple.mjs';
 import { codeMatches, endSession, upsertAppleUser, verifyAppleToken } from './auth.mjs';
 import { finishSignIn } from './second.mjs';
@@ -6,14 +7,17 @@ import { credits } from './bookings.mjs';
 import { emit } from './events.mjs';
 import { fail, num, oneOf, raw, str } from './http.mjs';
 import { hooks } from './registry.mjs';
-import { PLAN_IDS, isPerSession, planOf } from './plans.mjs';
+import { isPerSession, planName, planOf, wantedPlan } from './plans.mjs';
+import { addTerm, clientPrice, endTerms, lastPaidTerm, termDays, waitingTerm } from './planterms.mjs';
+import { leadPrice, money, priceText } from './prices.mjs';
 import { nextMonthFirst, parseDaysText, parseSchedule, saveSchedule, sessionPlanOut } from './sessionplan.mjs';
 import { erasePhotos } from './progress.mjs';
 import { eraseMedia, mediaForExport } from './media.mjs';
+import { notify } from './push.mjs';
 import { coachSettings, featuresOf, preferencesOf, replyLineFor } from './settings.mjs';
-import { createDraftGoal, hash, nowIso, tx } from './store.mjs';
-import { cancelForDeletion, currentSubscription, renewsOnOf, subscriptionOut } from './stripe.mjs';
-import { londonDay, monthBounds } from './time.mjs';
+import { afterCommit, createDraftGoal, hash, nowIso, tx } from './store.mjs';
+import { cancelForDeletion, currentSubscription, liveSubscription, renewsOnOf, subscriptionOut } from './stripe.mjs';
+import { londonDay } from './time.mjs';
 
 /** The client's coach as the apps show them: portrait and signature (media ids, with fetch paths) and the reply lines. */
 function coachOut(db, client, coach) {
@@ -37,7 +41,8 @@ export function meOut(db, user) {
     membership: user.role === 'client'
       ? {
         plan: plan.id, planName: plan.name, since: user.plan_since,
-        renewsOn: plan.id === 'none' ? null : renewsOnOf(sub) ?? monthBounds(londonDay()).next,
+        // What they pay in words and numbers (prices.mjs), when it renews, and when a one-payment plan ends by itself.
+        ...payingOut(db, user, plan, sub),
         ...credits(db, user), subscription: subscriptionOut(sub),
         // Per session (docs/design/stripe.md): the schedule, this and next month, a pending change; and a plan switch due on the 1st.
         sessionPlan: sessionPlanOut(db, user), switch: switchOut(db, user),
@@ -56,12 +61,26 @@ export function meOut(db, user) {
   };
 }
 
+/**
+ * `{price, renewsOn, endsOn, paidAhead}`. `renewsOn` is when a card is next charged, so only a card subscription has one; `endsOn` when
+ * the plan stops by itself: a one-payment plan, or a membership that was cancelled (which keeps its `renewsOn` too: older apps read the
+ * day from there). `paidAhead` is a plan bought to start later, and while there is one the membership can't be kept or changed.
+ */
+function payingOut(db, user, plan, sub) {
+  const price = clientPrice(db, user), subscribed = renewsOnOf(sub), next = waitingTerm(db, user.id);
+  const paidAhead = next && { plan: next.plan, planName: planName(db, user.coach_id, next.plan), startsOn: next.starts_on, endsOn: next.ends_on };
+  if (subscribed && plan.id !== 'none') return { price, renewsOn: subscribed, endsOn: sub.cancel_at_period_end ? subscribed : null, paidAhead };
+  return { price, renewsOn: null, endsOn: price?.every === 'once' ? lastPaidTerm(db, user.id)?.ends_on ?? null : null, paidAhead };
+}
+
 /** Me's `membership.switch`: a flat ↔ Per session change waiting for the 1st (payments.mjs), or null. */
 function switchOut(db, user) {
   const s = db.prepare('SELECT * FROM plan_switches WHERE user_id=?').get(user.id);
   if (!s) return null;
   const days = parseDaysText(s.days);
-  return { plan: s.to_plan, planName: planOf(db, { ...user, plan: s.to_plan }).name, interval: s.interval, from: s.starts_on,
+  return { plan: s.to_plan, planName: planName(db, user.coach_id, s.to_plan), interval: s.interval, from: s.starts_on,
+    // What they agreed to pay from then, whatever the plan costs by that day.
+    pence: s.pence ?? null, priceText: s.pence ? (s.days ? `${money(s.pence)} a session` : priceText({ every: s.interval, pence: s.pence })) : null,
     ...(s.days ? { perWeek: days.length, days } : {}) };
 }
 
@@ -226,6 +245,7 @@ function exportMe(_req, ctx) {
   const out = {
     exportedAt: nowIso(),
     account: meOut(db, user),
+    planTerms: all('SELECT plan, every, pence, starts_on, ends_on, created_at FROM plan_terms WHERE user_id=? ORDER BY id', user.id),
     membershipHistory: all('SELECT plan, at FROM membership_events WHERE user_id=? ORDER BY at', user.id),
     workouts: all('SELECT * FROM workouts WHERE client_id=? ORDER BY date', user.id).map(w => ({
       ...w,
@@ -282,25 +302,80 @@ function featureExports(db, user) {
   return out;
 }
 
-/** Testing only: pick a plan with no payment. Refused once real payments are on (then it is Stripe, payments.mjs). */
+/**
+ * Testing only: pick a plan with no payment. Refused once real payments are on (then it is Stripe, payments.mjs).
+ * `interval` chooses among the plan's prices (its lead price without one); a one-payment plan runs its time and ends.
+ */
 function setMembership(_req, ctx) {
   if (ctx.config.payments) fail(403, 'Plans are paid for by card: subscribe in Membership');
   if (ctx.user.role !== 'client') fail(403, 'Clients only');
-  const plan = oneOf(ctx.body.plan, 'plan', PLAN_IDS);
-  const target = planOf(ctx.db, { ...ctx.user, plan });
+  const target = wantedPlan(ctx.db, ctx.user.coach_id, ctx.body.plan), plan = target.id;
+  const price = ctx.body.interval === undefined || !target.prices.length ? leadPrice(target.prices)
+    : target.prices.find(p => p.every === ctx.body.interval) ?? fail(400, 'That plan isn\'t sold that way');
   // Per session takes the schedule; on it already, a new schedule applies from the 1st of next month.
   const schedule = isPerSession(target) ? parseSchedule(ctx.body.perWeek, ctx.body.days, target.maxPerWeek) : null;
   if (schedule) {
     const already = isPerSession(planOf(ctx.db, ctx.user));
     tx(ctx.db, () => saveSchedule(ctx.db, ctx.user.id, already ? { days: schedule.days, pendingFrom: nextMonthFirst(londonDay()) } : { days: schedule.days, startedOn: londonDay() }));
   }
+  if (price && (plan !== ctx.user.plan || price.every !== (clientPrice(ctx.db, ctx.user)?.every ?? null))) {
+    tx(ctx.db, () => {
+      endTerms(ctx.db, ctx.user.id);
+      addTerm(ctx.db, { userId: ctx.user.id, plan, every: price.every, lasts: price.lasts ?? null, ...termDays(ctx.db, ctx.user.id, price) });
+    });
+  }
   if (plan !== ctx.user.plan) {
     tx(ctx.db, () => {
+      if (!price) endTerms(ctx.db, ctx.user.id);
       recordPlan(ctx.db, ctx.user.id, plan);
       emit(ctx.db, 'membership.changed', { coachId: ctx.user.coach_id, clientId: ctx.user.id, summary: `Plan: ${planOf(ctx.db, { ...ctx.user, plan }).name}`, from: ctx.user.plan, to: plan });
     });
   }
   return meOut(ctx.db, ctx.db.prepare('SELECT * FROM users WHERE id=?').get(ctx.user.id));
+}
+
+/**
+ * PUT /api/coach/clients/:id/plan `{plan, interval?, perWeek?, days?}`: the coach puts a client on a plan, on sale or not, at today's
+ * price, which they then keep. No money moves: it is for people who pay another way, and the only way onto a plan charged for as they go.
+ * Someone paying by card changes it themselves (Stripe holds their price), so that is a 409.
+ */
+function putClientPlan(_req, ctx) {
+  requireCoach(ctx);
+  const { db, config, body: b } = ctx, client = clientFor(ctx, ctx.params.id), first = client.name.split(' ')[0], today = londonDay();
+  if (liveSubscription(db, client.id)) fail(409, `${first} pays by card, so they change or cancel it in the app, under Plans and prices`);
+  const target = wantedPlan(db, ctx.user.id, b.plan), perSession = isPerSession(target);
+  const price = !target.prices.length ? null : b.interval === undefined ? leadPrice(target.prices) : target.prices.find(p => p.every === b.interval) ?? fail(400, 'That plan isn\'t sold that way');
+  const schedule = perSession ? parseSchedule(b.perWeek, b.days, target.maxPerWeek) : null;
+  const same = target.id === client.plan, now = clientPrice(db, client);
+  if (same && !schedule && price?.every !== 'once' && (now?.every ?? null) === (price?.every ?? null) && (now?.pence ?? null) === (price?.pence ?? null)) fail(409, `${first} is already on ${target.name}`);
+  tx(db, () => {
+    if (schedule) saveSchedule(db, client.id, same ? { days: schedule.days, pendingFrom: nextMonthFirst(today) } : { days: schedule.days, startedOn: today, sessionPence: target.sessionPence });
+    // The same one-payment plan again follows on from what they have; anything else starts today and ends what was left.
+    if (!(same && price?.every === 'once')) endTerms(db, client.id);
+    // On the per session plan the term says who put them on it, so nothing still heard about an old card subscription undoes it.
+    if (perSession && !same) addTerm(db, { userId: client.id, plan: target.id, every: 'session', pence: target.sessionPence });
+    if (price) addTerm(db, { userId: client.id, plan: target.id, every: price.every, pence: price.every === 'adhoc' ? null : price.pence, lasts: price.lasts ?? null, ...termDays(db, client.id, price) });
+    if (same) return;
+    recordPlan(db, client.id, target.id);
+    emit(db, 'membership.changed', { coachId: ctx.user.id, clientId: client.id, summary: `Plan: ${target.name}`, from: client.plan, to: target.id });
+    afterCommit(() => notify(db, config, client.id, { title: target.id === 'none' ? 'Your plan has ended' : `You are on ${target.name}`, body: target.id === 'none' ? `${ctx.user.name} ended it.` : `${ctx.user.name} set it up. See what is in it in Plans and prices.`, kind: 'membership' }));
+  });
+  return meOut(db, db.prepare('SELECT * FROM users WHERE id=?').get(client.id)).membership;
+}
+
+/**
+ * DELETE /api/coach/clients/:id/paid-ahead: the coach takes off a one-payment plan that was bought to start later, once it has been
+ * refunded or was never wanted. No money moves. What they are on now stays, and a card membership can be kept or changed again.
+ */
+function dropPaidAhead(_req, ctx) {
+  requireCoach(ctx);
+  const { db, config } = ctx, client = clientFor(ctx, ctx.params.id), next = waitingTerm(db, client.id);
+  if (!next) fail(404, 'There is no plan waiting to start');
+  tx(db, () => {
+    db.prepare('UPDATE plan_terms SET starts_on=?1, ends_on=?1 WHERE user_id=?2 AND starts_on>?1 AND ends_on>starts_on').run(londonDay(), client.id);
+    afterCommit(() => notify(db, config, client.id, { title: `${planName(db, client.coach_id, next.plan)} won't start`, body: `${ctx.user.name} took it off. Ask them if that isn't what you agreed.`, kind: 'membership' }));
+  });
+  return meOut(db, db.prepare('SELECT * FROM users WHERE id=?').get(client.id)).membership;
 }
 
 export function recordPlan(db, userId, plan, at = nowIso()) {
@@ -324,5 +399,7 @@ export function accountRoutes(r) {
   r.add('DELETE', '/api/me', deleteMe);
   r.add('GET', '/api/me/export', exportMe);
   r.add('POST', '/api/me/membership', setMembership);
+  r.add('PUT', '/api/coach/clients/:id/plan', putClientPlan);
+  r.add('DELETE', '/api/coach/clients/:id/paid-ahead', dropPaidAhead);
   r.add('PUT', '/api/me/onboarding', putOnboarding);
 }

@@ -50,7 +50,7 @@ export const DESK_GLYPHS = [...new Set(`
   expand_less expand_more favorite filter_alt fitness_center flag format_list_bulleted format_quote forum
   front_hand gpp_maybe graphic_eq grid_view group groups handshake healing heart_broken help hourglass_empty
   how_to_reg hub image inbox indeterminate_check_box inventory_2 key keyboard keyboard_command_key label
-  left_panel_close left_panel_open light_mode lightbulb link link_off local_fire_department lock logout loyalty mail
+  language left_panel_close left_panel_open light_mode lightbulb link link_off local_fire_department lock logout loyalty mail
   map menu_book mic military_tech monitor_heart monitoring more_horiz north_east notifications notifications_active
   open_in_new pause pause_circle payments percent person person_add person_search photo_camera photo_library
   pill play_arrow play_circle print psychology receipt_long redeem redo reply request_quote restaurant rocket_launch

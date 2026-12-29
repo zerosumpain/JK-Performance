@@ -15,6 +15,7 @@ import { sendMessage } from '../messages.mjs';
 import { notifyCoach } from '../notifications.mjs';
 import { notify } from '../push.mjs';
 import { allFacts } from '../registry.mjs';
+import { bookingName, typesFor, wantedType } from '../sessiontypes.mjs';
 import { newId, nowIso, tx } from '../store.mjs';
 import { addDays, daysBetween, londonClock, londonDay, londonToUtc, weekday } from '../time.mjs';
 
@@ -580,8 +581,10 @@ const timeOffOut = t => ({
   startDay: londonDay(new Date(t.start)), endDay: londonDay(new Date(Date.parse(t.end) - (t.all_day ? 1 : 0))),
 });
 const holdOut = h => ({ id: h.id, kind: h.kind, title: h.title, start: h.start, end: h.end, leadId: h.lead_id ?? null, createdAt: h.created_at });
-const waitOut = (w, name = null) => ({
-  id: w.id, clientId: w.client_id, client: name ? { id: w.client_id, name, initials: initials(name) } : null, kind: w.kind, fromDay: w.from_day, toDay: w.to_day,
+/** The type someone waits for; null when they wait for any session of a kind, or just any, or have a new coach since, whose types are others. */
+const waitType = (db, w) => (w.type_id ? typesFor(db, db.prepare('SELECT coach_id FROM users WHERE id=?').get(w.client_id)?.coach_id, { gone: true }).find(t => t.id === w.type_id) ?? null : null);
+const waitOut = (db, w, name = null) => ({
+  id: w.id, clientId: w.client_id, client: name ? { id: w.client_id, name, initials: initials(name) } : null, kind: w.kind, typeId: waitType(db, w)?.id ?? null, typeName: waitType(db, w)?.name ?? null, fromDay: w.from_day, toDay: w.to_day,
   prefer: w.prefer, note: w.note, status: w.status, offeredStart: w.offered_start, matchStart: w.match_start ?? null, createdAt: w.created_at, updatedAt: w.updated_at,
 });
 
@@ -775,9 +778,9 @@ function listTimeOff(_req, ctx) {
 
 /** Bookings inside [lo, hi): what time off would clash with. */
 function bookingsInside(db, coachId, lo, hi) {
-  return db.prepare(`SELECT b.id, b.kind, b.start, b.end, b.title, u.name client_name FROM bookings b LEFT JOIN users u ON u.id=b.client_id
+  return db.prepare(`SELECT b.id, b.kind, b.type_name, b.start, b.end, b.title, u.name client_name FROM bookings b LEFT JOIN users u ON u.id=b.client_id
     WHERE b.coach_id=? AND b.cancelled_at IS NULL AND b.end>? AND b.start<? ORDER BY b.start`).all(coachId, lo, hi)
-    .map(b => ({ bookingId: b.id, start: b.start, end: b.end, kind: b.kind, title: b.kind === 'group' ? b.title : `${b.client_name ?? 'Client'} ${b.kind === 'video' ? 'video' : '1:1'}` }));
+    .map(b => ({ bookingId: b.id, start: b.start, end: b.end, kind: b.kind, title: b.kind === 'group' ? b.title : `${b.client_name ?? 'Client'} ${b.type_name ?? (b.kind === 'video' ? 'video' : '1:1')}` }));
 }
 
 function addTimeOff(_req, ctx) {
@@ -990,17 +993,17 @@ function convertHold(_req, ctx) {
   const h = ownRow(ctx, 'calendar_holds', ctx.params.id);
   if (h.kind !== 'trial') fail(400, 'Only a trial hold can become a booking');
   const client = clientFor(ctx, ctx.body.clientId);
-  const kind = ctx.body.kind === undefined ? 'inperson' : oneOf(ctx.body.kind, 'kind', ['inperson', 'video']);
+  const type = wantedType(ctx.db, ctx.user.id, { kind: 'inperson', ...ctx.body }, ['inperson', 'video']), kind = type.kind;
   assertNoBooking(ctx.db, ctx.user.id, h.start, h.end);
-  const location = kind === 'video' ? 'Video call' : rulesOf(ctx.db, ctx.user.id).find(r => r.kind === 'inperson')?.location || 'Studio 2';
+  const location = kind === 'video' ? 'Video call' : type.place || rulesOf(ctx.db, ctx.user.id).find(r => r.kind === 'inperson')?.location || '';
   const id = tx(ctx.db, () => {
-    const bid = insertBooking(ctx.db, { coachId: ctx.user.id, client, kind, start: h.start, end: h.end, location, usesCredit: false, byRole: 'coach' });
+    const bid = insertBooking(ctx.db, { coachId: ctx.user.id, client, type, start: h.start, end: h.end, location, usesCredit: false, byRole: 'coach' });
     ctx.db.prepare('DELETE FROM calendar_holds WHERE id=?').run(h.id);
     return bid;
   });
   const b = ctx.db.prepare('SELECT * FROM bookings WHERE id=?').get(id);
   notify(ctx.db, ctx.config, client.id, { title: `${ctx.user.name} booked you in`, body: `Trial session · ${shortWhen(b.start)}`, kind: 'booking', id });
-  return { booking: { id: b.id, kind: b.kind, start: b.start, end: b.end, location: b.location, title: b.title, client: { id: client.id, name: client.name } } };
+  return { booking: { id: b.id, kind: b.kind, typeId: type.id, typeName: type.name, start: b.start, end: b.end, location: b.location, title: b.title, client: { id: client.id, name: client.name } } };
 }
 
 // MARK: - Slot finder (F21)
@@ -1015,9 +1018,9 @@ const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
  * Score every free slot for a client (or for a hold, with no client) and
  * return the best eight with reasons. Deterministic: ties go to the sooner slot.
  */
-export function findSlots(db, coachId, { client = null, kind = null, minutes = null, from, to, prefer = 'any', now = new Date() }) {
+export function findSlots(db, coachId, { client = null, kind = null, typeId = null, minutes = null, from, to, prefer = 'any', now = new Date() }) {
   const prefs = calendarPrefs(db, coachId);
-  const slots = slotsFor(db, coachId, from, to, kind, { now });
+  const slots = slotsFor(db, coachId, from, to, typeId, { now }).filter(s => !kind || s.kind === kind);
   const intervals = busyIntervals(db, coachId, londonToUtc(from).toISOString(), londonToUtc(addDays(to, 1)).toISOString(), { prefs });
   let usual = null;
   let likes = null;
@@ -1066,7 +1069,7 @@ export function findSlots(db, coachId, { client = null, kind = null, minutes = n
     const ahead = Math.max(0, daysBetween(londonDay(now), d));
     score -= ahead;
     if (!reasons.length) reasons.push(ahead === 0 ? 'Free today' : ahead === 1 ? 'Free tomorrow' : 'Free');
-    out.push({ start: s.start, end: new Date(endMs).toISOString(), kind: s.kind, location: s.location, score, reasons });
+    out.push({ start: s.start, end: new Date(endMs).toISOString(), kind: s.kind, typeId: s.typeId, typeName: s.typeName, location: s.location, score, reasons });
   }
   return out.sort((a, b) => b.score - a.score || a.start.localeCompare(b.start)).slice(0, 8);
 }
@@ -1090,7 +1093,7 @@ function find(_req, ctx) {
     if (stage === 'paused') warning = `${firstName(client.name)} is paused`;
     else if (stage === 'churned' || stage === 'alumni') warning = `${firstName(client.name)}'s coaching has ended`;
   }
-  return { suggestions: findSlots(ctx.db, ctx.user.id, { client, kind, minutes, from: from < today ? today : from, to, prefer }), warning };
+  return { suggestions: findSlots(ctx.db, ctx.user.id, { client, kind, typeId: q.typeId ? wantedType(ctx.db, ctx.user.id, { typeId: q.typeId }, ['inperson', 'video']).id : null, minutes, from: from < today ? today : from, to, prefer }), warning };
 }
 
 // MARK: - Waitlist (F21)
@@ -1102,7 +1105,7 @@ function listWaitlist(_req, ctx) {
   // The client's current coach sees their entries (a client moved to another coach takes the entry with them).
   const rows = ctx.db.prepare(`SELECT w.*, u.name FROM waitlist w JOIN users u ON u.id=w.client_id AND u.role='client' AND u.coach_id=?
     WHERE w.status IN ('waiting','offered') ORDER BY w.created_at`).all(ctx.user.id);
-  return { items: rows.map(r => waitOut(r, r.name)) };
+  return { items: rows.map(r => waitOut(ctx.db, r, r.name)) };
 }
 
 function joinWaitlist(_req, ctx) {
@@ -1110,7 +1113,9 @@ function joinWaitlist(_req, ctx) {
   const client = clientFor(ctx, ctx.user.role === 'coach' ? ctx.body.clientId : undefined);
   if (!client.coach_id) fail(409, 'You do not have a coach yet');
   const b = ctx.body;
-  const kind = oneOf(b.kind ?? 'any', 'kind', WAIT_KINDS);
+  // By session type, or by kind (an app that only knows those), or any.
+  const type = b.typeId ? wantedType(ctx.db, client.coach_id, b, ['inperson', 'video']) : null;
+  const kind = type?.kind ?? oneOf(b.kind ?? 'any', 'kind', WAIT_KINDS);
   const fromDay = dayArg(b.fromDay, 'fromDay'), toDay = dayArg(b.toDay, 'toDay');
   if (toDay < fromDay) fail(400, 'toDay is before fromDay');
   if (daysBetween(fromDay, toDay) > 92) fail(400, 'At most 92 days at a time');
@@ -1120,9 +1125,9 @@ function joinWaitlist(_req, ctx) {
   if (ctx.db.prepare("SELECT COUNT(*) n FROM waitlist WHERE client_id=? AND status IN ('waiting','offered')").get(client.id).n >= 5) fail(409, 'Already on the waitlist five times');
   const id = newId('wl');
   const at = nowIso();
-  ctx.db.prepare('INSERT INTO waitlist (id, coach_id, client_id, kind, from_day, to_day, prefer, note, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)')
-    .run(id, client.coach_id, client.id, kind, fromDay, toDay, prefer, note, at, at);
-  return { item: waitOut(ctx.db.prepare('SELECT * FROM waitlist WHERE id=?').get(id), client.name) };
+  ctx.db.prepare('INSERT INTO waitlist (id, coach_id, client_id, kind, type_id, from_day, to_day, prefer, note, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+    .run(id, client.coach_id, client.id, kind, type?.id ?? null, fromDay, toDay, prefer, note, at, at);
+  return { item: waitOut(ctx.db, ctx.db.prepare('SELECT * FROM waitlist WHERE id=?').get(id), client.name) };
 }
 
 /** A waitlist row the caller may act on: the coach's (client still theirs), or the client's own. */
@@ -1136,7 +1141,7 @@ function waitRow(ctx) {
   return w;
 }
 
-const KIND_NAME = { inperson: 'in-person 1:1', video: 'video call', any: 'session' };
+const KIND_NAME = { inperson: 'a session in person', video: 'a session by video' };
 
 function offerSlot(_req, ctx) {
   requireCoach(ctx);
@@ -1145,16 +1150,16 @@ function offerSlot(_req, ctx) {
   const start = instant(ctx.body.start, 'start');
   if (Date.parse(start) <= Date.now()) fail(400, 'That time has passed');
   const client = ctx.db.prepare('SELECT * FROM users WHERE id=?').get(w.client_id);
-  const when = shortWhen(start);
+  const when = shortWhen(start), type = waitType(ctx.db, w);
   const text = ctx.body.text === undefined || ctx.body.text === null || ctx.body.text === ''
-    ? `Hi ${firstName(client.name)}, a ${KIND_NAME[w.kind]} slot has opened on ${when.replace(/ (\d\d:\d\d)$/, ' at $1')}. Book it in the app if it suits you. First come, first served.`
+    ? `Hi ${firstName(client.name)}, a time${type ? ` for ${type.name}` : w.kind === 'any' ? '' : ` for ${KIND_NAME[w.kind]}`} has opened on ${when.replace(/ (\d\d:\d\d)$/, ' at $1')}. Book it in the app if it suits you. First come, first served.`
     : str(ctx.body.text, 'text', { max: 2000 });
   const out = tx(ctx.db, () => {
     const sent = sendMessage(ctx.db, ctx.config, { coachId: ctx.user.id, clientId: w.client_id, text, via: 'coachAction' });
     ctx.db.prepare("UPDATE waitlist SET status='offered', offered_start=?, coach_id=?, updated_at=? WHERE id=?").run(start, ctx.user.id, nowIso(), w.id);
     return sent;
   });
-  return { item: waitOut(ctx.db.prepare('SELECT * FROM waitlist WHERE id=?').get(w.id), client.name), messageId: out.message?.id ?? null };
+  return { item: waitOut(ctx.db, ctx.db.prepare('SELECT * FROM waitlist WHERE id=?').get(w.id), client.name), messageId: out.message?.id ?? null };
 }
 
 function leaveWaitlist(_req, ctx) {
@@ -1164,11 +1169,12 @@ function leaveWaitlist(_req, ctx) {
   return { ok: true };
 }
 
-/** Does a waitlist entry want this freed slot? */
-function wants(w, start, kind) {
+/** Does a waitlist entry want this freed slot? Someone waiting for one type wants that type, or a time when it can be booked too. */
+function wants(db, coachId, w, start, kind, typeId) {
   const d = new Date(start), dy = londonDay(d);
   if (dy < w.from_day || dy > w.to_day) return false;
-  if (w.kind !== 'any' && w.kind !== kind) return false;
+  const type = waitType(db, w);
+  if (type ? type.id !== (typeId ?? kind) && !slotsFor(db, coachId, dy, dy, type.id).some(s => s.start === start && s.open) : w.kind !== 'any' && w.kind !== kind) return false;
   return w.prefer === 'any' || periodOf(londonClock(d)) === w.prefer;
 }
 
@@ -1178,7 +1184,7 @@ function onCancelled(db, config, ev) {
   if (!ev.coachId || !['inperson', 'video'].includes(p.kind) || !p.start || Date.parse(p.start) <= Date.now()) return;
   const rows = db.prepare(`SELECT w.*, u.name FROM waitlist w JOIN users u ON u.id=w.client_id AND u.coach_id=?
     WHERE w.status='waiting' AND w.client_id IS NOT ?`).all(ev.coachId, ev.clientId);
-  const matched = rows.filter(w => wants(w, p.start, p.kind));
+  const matched = rows.filter(w => wants(db, ev.coachId, w, p.start, p.kind, p.typeId));
   if (!matched.length) return;
   for (const w of matched) {
     db.prepare('UPDATE waitlist SET match_start=?, match_kind=?, updated_at=? WHERE id=?').run(p.start, p.kind, nowIso(), w.id);
@@ -1229,7 +1235,7 @@ export function sendReminders(db, config, now = new Date()) {
           return n > 0;
         });
         if (!claimed || person.notifications_on === 0) continue;
-        const what = b.kind === 'group' ? b.title : `${b.kind === 'video' ? 'Video call' : '1:1'} with ${firstName(b.coach_name)}`;
+        const what = b.kind === 'group' ? b.title : `${bookingName(b)} with ${firstName(b.coach_name)}`;
         const t = londonClock(new Date(b.start));
         const lead = hours === 24 ? (londonDay(new Date(b.start)) === addDays(londonDay(now), 1) ? `Tomorrow ${t}` : `${shortWhen(b.start)}`) : `In 2 hours · ${t}`;
         notify(db, config, person.id, { title: 'Session reminder', body: `${lead} · ${what}`, kind: 'booking', id: b.id });
@@ -1247,7 +1253,7 @@ function inboxItems(db, coach) {
     WHERE w.status='waiting' AND w.match_start>?`).all(coach.id, nowIso());
   const out = [];
   for (const w of rows) {
-    const end = new Date(Date.parse(w.match_start) + 60 * MIN).toISOString();
+    const end = new Date(Date.parse(w.match_start) + (waitType(db, w)?.minutes ?? 60) * MIN).toISOString();
     if (freeCheck(db, coach.id, w.match_start, end, w.match_kind ?? 'inperson')) continue; // taken again since
     out.push({
       key: `waitlist:${w.id}:${w.match_start}`, kind: 'waitlist', clientId: w.client_id,
@@ -1442,6 +1448,7 @@ export const feature = {
         hours INTEGER NOT NULL, sent_at TEXT NOT NULL, PRIMARY KEY (booking_id, client_id, hours));`);
     addColumn('bookings', 'series_id', 'TEXT');
     addColumn('busy_blocks', 'ext_key', 'TEXT');
+    addColumn('waitlist', 'type_id', 'TEXT'); // the session type waited for; NULL for any of `kind`
     db.exec('CREATE INDEX IF NOT EXISTS bookings_series ON bookings(series_id) WHERE series_id IS NOT NULL');
   },
 

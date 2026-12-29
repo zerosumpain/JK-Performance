@@ -1,8 +1,9 @@
 import { CATEGORIES } from './catalogue.mjs';
-import { canSee, clientFor, requireCoach, requireMember } from './access.mjs';
+import { canSee, clientFor, coachIdOf, requireCoach, requireMember } from './access.mjs';
 import { day, fail, num, oneOf, str } from './http.mjs';
 import { emit } from './events.mjs';
 import { newId, nowIso, tx } from './store.mjs';
+import { meetingUrl as webLink } from './settings.mjs';
 import { addDays, londonDay } from './time.mjs';
 
 /** How a session felt, as the words the apps show (no numbers on client screens). */
@@ -10,23 +11,59 @@ export const FEEL_WORDS = { 1: 'Easy', 2: 'Steady', 3: 'Hard', 4: 'Very hard', 5
 
 // MARK: - Exercises
 
-const exerciseOut = r => ({ id: r.id, name: r.name, equipment: r.equipment, pattern: r.pattern, category: r.category, videoUrl: r.video_url ?? null });
+/**
+ * The library everyone starts with, plus the coach's own. One of theirs can be renamed, and taken out of the library;
+ * workouts and programmes that have it keep it (hidden_at only stops it being offered).
+ */
+const exerciseOut = r => ({ id: r.id, name: r.name, equipment: r.equipment, pattern: r.pattern, category: r.category, videoUrl: r.video_url ?? null, own: !!r.created_by });
+const libraryOf = (db, coachId) => db.prepare('SELECT * FROM exercises WHERE hidden_at IS NULL AND (created_by IS NULL OR created_by=?) ORDER BY name COLLATE NOCASE').all(coachId ?? '');
 
-function listExercises(_req, { db, query }) {
-  let rows = db.prepare('SELECT * FROM exercises ORDER BY name').all();
+function listExercises(_req, { db, query, user }) {
+  let rows = libraryOf(db, coachIdOf(user));
   if (query.category && query.category !== 'All') rows = rows.filter(r => r.category === query.category);
   if (query.q) rows = rows.filter(r => r.name.toLowerCase().includes(String(query.q).toLowerCase()));
-  return { exercises: rows.map(exerciseOut) };
+  return { exercises: rows.map(exerciseOut), categories: kindsFor(db, coachIdOf(user)) };
 }
+
+/** The kinds of exercise there are: the first six, then any the coach has added by using them. */
+const kindsFor = (db, coachId) => [...new Set([...CATEGORIES, ...libraryOf(db, coachId).map(e => e.category)])];
+/** A kind as it is already written, whatever the capitals; else a new one. */
+const kindOf = (name, ctx) => kindsFor(ctx.db, ctx.user.id).find(k => k.toLowerCase() === name.toLowerCase()) ?? name;
 
 function createExercise(_req, ctx) {
   requireCoach(ctx);
-  const b = ctx.body;
-  const id = newId('ex');
-  ctx.db.prepare('INSERT INTO exercises (id, name, equipment, pattern, category, video_url, created_by) VALUES (?,?,?,?,?,?,?)').run(
-    id, str(b.name, 'name', { max: 80 }), str(b.equipment, 'equipment', { max: 40 }), str(b.pattern, 'pattern', { max: 40 }),
-    oneOf(b.category, 'category', CATEGORIES), str(b.videoUrl, 'videoUrl', { max: 500, optional: true }), ctx.user.id);
+  const id = newId('ex'), f = exerciseFields(ctx, null);
+  ctx.db.prepare('INSERT INTO exercises (id, name, equipment, pattern, category, video_url, created_by) VALUES (?,?,?,?,?,?,?)')
+    .run(id, f.name, f.equipment, f.pattern, f.category, f.videoUrl, ctx.user.id);
   return exerciseOut(ctx.db.prepare('SELECT * FROM exercises WHERE id=?').get(id));
+}
+
+/** What an exercise is; the kit and the movement may be left out. A name once each in what this coach picks from. */
+function exerciseFields(ctx, cur) {
+  const b = ctx.body, name = str(b.name ?? cur?.name, 'name', { max: 80 });
+  const same = libraryOf(ctx.db, ctx.user.id).find(e => e.id !== cur?.id && e.name.toLowerCase() === name.toLowerCase());
+  if (same) fail(409, `${same.name} is already in the library`);
+  return {
+    name, equipment: str(b.equipment ?? cur?.equipment ?? '', 'equipment', { max: 40, min: 0 }), pattern: str(b.pattern ?? cur?.pattern ?? '', 'pattern', { max: 40, min: 0 }),
+    category: kindOf(str(b.category ?? cur?.category, 'category', { max: 24 }), ctx), videoUrl: b.videoUrl === undefined ? cur?.video_url ?? null : webLink(b.videoUrl, 'The video'),
+  };
+}
+
+/** One of the coach's own; the ones everyone starts with stay as they are. */
+function ownExercise(ctx) {
+  requireCoach(ctx);
+  return ctx.db.prepare('SELECT * FROM exercises WHERE id=? AND created_by=? AND hidden_at IS NULL').get(ctx.params.id, ctx.user.id) ?? fail(404, 'Not found');
+}
+
+function updateExercise(_req, ctx) {
+  const e = ownExercise(ctx), f = exerciseFields(ctx, e);
+  ctx.db.prepare('UPDATE exercises SET name=?, equipment=?, pattern=?, category=?, video_url=? WHERE id=?').run(f.name, f.equipment, f.pattern, f.category, f.videoUrl, e.id);
+  return exerciseOut(ctx.db.prepare('SELECT * FROM exercises WHERE id=?').get(e.id));
+}
+
+function deleteExercise(_req, ctx) {
+  ctx.db.prepare('UPDATE exercises SET hidden_at=? WHERE id=?').run(nowIso(), ownExercise(ctx).id);
+  return { ok: true };
 }
 
 // MARK: - Loads
@@ -102,11 +139,12 @@ function editableWorkout(ctx, id) {
   return w;
 }
 
-function cleanItems(db, items) {
+/** `coachId` is whose library they come from; an item that is already on the workout keeps its exercise whatever became of it. */
+function cleanItems(db, items, coachId) {
   if (!Array.isArray(items) || items.length > 40) fail(400, 'items must be a list of up to 40');
   return items.map((it, i) => {
     const exerciseId = str(it.exerciseId, `items[${i}].exerciseId`, { max: 80 });
-    if (!db.prepare('SELECT 1 FROM exercises WHERE id=?').get(exerciseId)) fail(400, `items[${i}].exerciseId is not in the library`);
+    if (!db.prepare('SELECT 1 FROM exercises WHERE id=? AND (created_by IS NULL OR created_by=? OR EXISTS (SELECT 1 FROM workout_items WHERE id=? AND exercise_id=exercises.id))').get(exerciseId, coachId ?? '', typeof it.id === 'string' ? it.id : null)) fail(400, `items[${i}].exerciseId is not in the library`);
     return {
       id: typeof it.id === 'string' && it.id ? it.id : null, exerciseId,
       sets: num(it.sets, `items[${i}].sets`, { min: 1, max: 20, int: true }),
@@ -172,7 +210,7 @@ function createWorkout(_req, ctx) {
   requireMember(ctx);
   const client = clientFor(ctx, ctx.body.clientId);
   const f = workoutFields(ctx.body);
-  const items = cleanItems(ctx.db, ctx.body.items ?? []);
+  const items = cleanItems(ctx.db, ctx.body.items ?? [], coachIdOf(ctx.user));
   const id = newId('w');
   const byCoach = ctx.user.role === 'coach';
   tx(ctx.db, () => {
@@ -187,7 +225,7 @@ function updateWorkout(_req, ctx) {
   requireMember(ctx);
   const w = editableWorkout(ctx, ctx.params.id);
   const f = workoutFields(ctx.body);
-  const items = cleanItems(ctx.db, ctx.body.items ?? []);
+  const items = cleanItems(ctx.db, ctx.body.items ?? [], coachIdOf(ctx.user));
   tx(ctx.db, () => {
     ctx.db.prepare('UPDATE workouts SET date=?, title=?, starts_at=?, location=?, notes=?, edited_at=?, edited_by=? WHERE id=?')
       .run(f.date, f.title, f.startsAt, f.location, f.notes, nowIso(), ctx.user.role, w.id);
@@ -260,26 +298,47 @@ function completeWorkout(_req, ctx) {
 
 // MARK: - Programs
 
+/** Everything that gives this programme by itself, by name: automatic steps, automations and campaigns (their tables come with a feature). */
+function programUses(db, p) {
+  const has = name => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name), like = `%${JSON.stringify(p.id)}%`;
+  return [
+    ...(has('autoflows') ? db.prepare('SELECT name FROM autoflows WHERE coach_id=? AND steps LIKE ?').all(p.coach_id, like) : []),
+    ...(has('automations') ? db.prepare('SELECT name FROM automations WHERE coach_id=? AND steps LIKE ?').all(p.coach_id, like) : []),
+    ...(has('campaign_activities') ? db.prepare('SELECT DISTINCT c.name FROM campaign_activities a JOIN campaigns c ON c.id=a.campaign_id WHERE c.coach_id=? AND a.link_ref=?').all(p.coach_id, p.id) : []),
+  ].map(r => r.name);
+}
+
+/** How many days a week it trains: counted from its busiest week, or what the coach said while it has no workouts. */
+function daysPerWeek(workouts, said) {
+  const weeks = new Map();
+  for (const w of workouts) { const n = Math.floor(w.dayOffset / 7); weeks.set(n, (weeks.get(n) ?? new Set()).add(w.dayOffset)); }
+  return weeks.size ? Math.max(...[...weeks.values()].map(d => d.size)) : said;
+}
+
 function programOut(db, p) {
   const body = JSON.parse(p.body);
   const clientCount = db.prepare('SELECT COUNT(DISTINCT client_id) n FROM workouts WHERE program_id=?').get(p.id).n;
   // Items are stored by exercise id; the reply carries the exercise itself, as a workout's items do.
   const byId = db.prepare('SELECT * FROM exercises WHERE id=?');
   const workouts = body.workouts.map(w => ({ ...w, items: w.items.map(i => { const e = byId.get(i.exerciseId); return { ...i, tempo: i.tempo ?? null, exercise: e ? exerciseOut(e) : null }; }) }));
-  return { id: p.id, name: p.name, detail: p.detail, daysPerWeek: p.days_per_week, weeks: p.weeks, workouts, clientCount, updatedAt: p.updated_at };
+  return { id: p.id, name: p.name, detail: p.detail, daysPerWeek: daysPerWeek(workouts, p.days_per_week), weeks: weeksOf(workouts, p.weeks), workouts, clientCount, usedBy: programUses(db, p), updatedAt: p.updated_at };
 }
 
-function programFields(db, b) {
-  if (!Array.isArray(b.workouts) || b.workouts.length > 200) fail(400, 'workouts must be a list of up to 200');
+/** The longest programme there is: two years with a workout every day. */
+const MAX_WEEKS = 104, MAX_WORKOUTS = MAX_WEEKS * 7;
+/** As long as the coach says, and never shorter than its last workout. */
+const weeksOf = (workouts, said) => Math.max(said, ...workouts.map(w => Math.floor(w.dayOffset / 7) + 1));
+function programFields(db, b, coachId) {
+  if (!Array.isArray(b.workouts) || b.workouts.length > MAX_WORKOUTS) fail(400, `workouts must be a list of up to ${MAX_WORKOUTS}`);
   const workouts = b.workouts.map((w, i) => ({
-    dayOffset: num(w.dayOffset, `workouts[${i}].dayOffset`, { min: 0, max: 400, int: true }),
+    dayOffset: num(w.dayOffset, `workouts[${i}].dayOffset`, { min: 0, max: MAX_WORKOUTS - 1, int: true }),
     title: str(w.title, `workouts[${i}].title`, { max: 80 }),
-    items: cleanItems(db, w.items ?? []).map(({ id: _id, ...rest }) => rest),
+    items: cleanItems(db, w.items ?? [], coachId).map(({ id: _id, ...rest }) => rest),
   }));
   return {
     name: str(b.name, 'name', { max: 80 }), detail: str(b.detail ?? '', 'detail', { max: 200, min: 0 }),
     daysPerWeek: num(b.daysPerWeek ?? 3, 'daysPerWeek', { min: 1, max: 7, int: true }),
-    weeks: num(b.weeks ?? 4, 'weeks', { min: 1, max: 52, int: true }), workouts,
+    weeks: weeksOf(workouts, num(b.weeks ?? 4, 'weeks', { min: 1, max: MAX_WEEKS, int: true })), workouts,
   };
 }
 
@@ -297,7 +356,7 @@ function listPrograms(_req, ctx) {
 
 function createProgram(_req, ctx) {
   requireCoach(ctx);
-  const f = programFields(ctx.db, ctx.body);
+  const f = programFields(ctx.db, ctx.body, ctx.user.id);
   const id = newId('p');
   ctx.db.prepare('INSERT INTO programs (id, coach_id, name, detail, days_per_week, weeks, body, updated_at) VALUES (?,?,?,?,?,?,?,?)')
     .run(id, ctx.user.id, f.name, f.detail, f.daysPerWeek, f.weeks, JSON.stringify({ workouts: f.workouts }), nowIso());
@@ -306,7 +365,7 @@ function createProgram(_req, ctx) {
 
 function updateProgram(_req, ctx) {
   const p = ownProgram(ctx);
-  const f = programFields(ctx.db, ctx.body);
+  const f = programFields(ctx.db, ctx.body, ctx.user.id);
   ctx.db.prepare('UPDATE programs SET name=?, detail=?, days_per_week=?, weeks=?, body=?, updated_at=? WHERE id=?')
     .run(f.name, f.detail, f.daysPerWeek, f.weeks, JSON.stringify({ workouts: f.workouts }), nowIso(), p.id);
   return programOut(ctx.db, ctx.db.prepare('SELECT * FROM programs WHERE id=?').get(p.id));
@@ -320,7 +379,8 @@ function deleteProgram(_req, ctx) {
 
 /**
  * Lay a program onto a client's calendar from `start`. By default the workouts
- * are drafts the coach checks and publishes; an autoflow publishes them.
+ * are drafts the coach checks and publishes; an autoflow publishes them, and so
+ * does a coach who asks for it when giving the program.
  */
 export function layProgram(db, program, clientId, start, coachId, { publish = false } = {}) {
   const { workouts } = JSON.parse(program.body);
@@ -339,12 +399,15 @@ export function layProgram(db, program, clientId, start, coachId, { publish = fa
 function assignProgram(_req, ctx) {
   const p = ownProgram(ctx);
   const client = clientFor(ctx, ctx.body.clientId);
-  return { created: layProgram(ctx.db, p, client.id, day(ctx.body.startDate, 'startDate'), ctx.user.id) };
+  // Drafts unless the coach says the client should see them at once.
+  return { created: layProgram(ctx.db, p, client.id, day(ctx.body.startDate, 'startDate'), ctx.user.id, { publish: ctx.body.publish === true }) };
 }
 
 export function trainingRoutes(r) {
   r.add('GET', '/api/exercises', listExercises);
   r.add('POST', '/api/exercises', createExercise);
+  r.add('PUT', '/api/exercises/:id', updateExercise);
+  r.add('DELETE', '/api/exercises/:id', deleteExercise);
   r.add('GET', '/api/workouts', listWorkouts);
   r.add('POST', '/api/workouts', createWorkout);
   r.add('GET', '/api/workouts/:id', getWorkout);

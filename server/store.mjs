@@ -191,7 +191,8 @@ export function openStore(path) {
   parSchema(db);
   foundationSchema(db);
   stripeSchema(db);
-  if (path !== ':memory:') backupBeforeMigration(db, path);
+  if (path !== ':memory:') { backupBeforeMigration(db, path); backupBeforeMigration(db, path, OWN_PLANS); }
+  ownPlansSchema(db);
   migrateAtelier(db);
   return db;
 }
@@ -344,15 +345,90 @@ function stripeSchema(db) {
     CREATE INDEX IF NOT EXISTS users_stripe_customer ON users(stripe_customer_id) WHERE stripe_customer_id IS NOT NULL;`);
   addColumn(db, 'stripe_subscriptions', 'item_id', 'TEXT');
   addColumn(db, 'stripe_subscriptions', 'quantity', 'INTEGER');
+  addColumn(db, 'plan_switches', 'price_id', 'TEXT');           // the price they agreed to when they chose: what the 1st charges
+  addColumn(db, 'plan_switches', 'pence', 'INTEGER');
+  addColumn(db, 'users', 'stripe_checkout_id', 'TEXT');         // the payment page for a plan that is still open, so there is never a second
+}
+
+/**
+ * Plans, prices and session types that belong to the coach (LOCK-IN stage): any
+ * number of plans, any frequency, their own kinds of session. Columns are
+ * added; the two Stripe tables whose CHECK allowed only month and year are
+ * rebuilt without it (prices.mjs decides what a frequency is). Safe to run again.
+ */
+function ownPlansSchema(db) {
+  addColumn(db, 'plan_settings', 'position', 'INTEGER');        // NULL: where the first list has it
+  addColumn(db, 'plan_settings', 'prices', 'TEXT');             // JSON list (prices.mjs); NULL: monthly_pence and annual_pence
+  addColumn(db, 'plan_settings', 'credits_per', 'TEXT');        // week, month (NULL) or plan
+  addColumn(db, 'plan_settings', 'credit_types', 'TEXT');       // JSON list of session type ids; NULL: any 1:1
+  addColumn(db, 'plan_settings', 'lines', 'TEXT');              // JSON list, the coach's own words
+  addColumn(db, 'plan_settings', 'deleted_at', 'TEXT');         // a deleted plan keeps its row: its id is never used again, its name stays in history
+  addColumn(db, 'plan_price_events', 'prices', 'TEXT');
+  dropIntervalCheck(db, 'stripe_subscriptions');
+  dropIntervalCheck(db, 'stripe_prices');
+  addColumn(db, 'stripe_prices', 'product_name', 'TEXT');       // what Stripe calls the plan on its pages and receipts
+  db.exec(`CREATE TABLE IF NOT EXISTS plan_terms (
+      id INTEGER PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      plan TEXT NOT NULL, every TEXT NOT NULL, pence INTEGER,
+      starts_on TEXT NOT NULL, ends_on TEXT, lasts TEXT, ref TEXT, warned_at TEXT, created_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS plan_terms_user ON plan_terms(user_id, starts_on);
+    CREATE INDEX IF NOT EXISTS plan_terms_ref ON plan_terms(ref) WHERE ref IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS session_types (
+      coach_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, id TEXT NOT NULL,
+      name TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('inperson','video','group')), minutes INTEGER NOT NULL,
+      place TEXT NOT NULL DEFAULT '', price_pence INTEGER, description TEXT NOT NULL DEFAULT '',
+      position INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1, deleted_at TEXT, updated_at TEXT NOT NULL,
+      PRIMARY KEY (coach_id, id));`);
+  addColumn(db, 'exercises', 'hidden_at', 'TEXT');              // taken out of the coach's library; what has it keeps it
+  addColumn(db, 'bookings', 'type_id', 'TEXT');                 // NULL: from before types, the standard one of its kind
+  addColumn(db, 'bookings', 'type_name', 'TEXT');               // what it was called when it was booked
+  // A place in a group session that a plan's allowance paid for. It goes when they leave in time, or with the session.
+  db.exec(`CREATE TABLE IF NOT EXISTS class_credits (
+      booking_id TEXT NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, PRIMARY KEY (booking_id, user_id));
+    CREATE INDEX IF NOT EXISTS class_credits_user ON class_credits(user_id);`);
+  if (db.prepare('SELECT 1 FROM meta WHERE key=?').get(OWN_PLANS)) return;
+  tx(db, () => {
+    // What each card subscription pays, where our price row says it: the business numbers read it from here.
+    db.prepare(`INSERT INTO plan_terms (user_id, plan, every, pence, starts_on, ref, created_at)
+      SELECT s.user_id, s.plan, s.interval, p.amount_pence, substr(s.created_at,1,10), s.id, s.created_at
+      FROM stripe_subscriptions s JOIN stripe_prices p ON p.price_id=s.price_id WHERE s.plan NOT IN ('none','session')`).run();
+    db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(OWN_PLANS, nowIso());
+  });
+}
+const OWN_PLANS = 'own_plans_v1';
+
+/**
+ * Rebuild `table` without its `CHECK (interval IN (…))` (SQLite cannot alter one), in one transaction: every column and row is
+ * copied, the indexes are made again, and the count and foreign keys are checked before it commits. Does nothing the second time.
+ */
+export function dropIntervalCheck(db, table) {
+  const sql = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name=?").get(table)?.sql, CHECK = /\s*CHECK\s*\(\s*interval\s+IN\s*\([^)]*\)\s*\)/i;
+  if (!sql || !CHECK.test(sql)) return false;
+  const others = db.prepare("SELECT name, sql FROM sqlite_master WHERE type='table' AND name<>? AND sql LIKE ?").all(table, `%REFERENCES ${table}(%`);
+  if (others.length) throw new Error(`${others[0].name} points at ${table}: it can't be rebuilt in place`);
+  const indexes = db.prepare("SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name=? AND sql IS NOT NULL").all(table).map(r => r.sql);
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name).join(', ');
+  const count = name => db.prepare(`SELECT COUNT(*) n FROM ${name}`).get().n;
+  tx(db, () => {
+    const before = count(table);
+    db.exec(sql.replace(CHECK, '').replace(new RegExp(`^CREATE TABLE\\s+"?${table}"?`, 'i'), `CREATE TABLE ${table}_new`));
+    db.exec(`INSERT INTO ${table}_new (${cols}) SELECT ${cols} FROM ${table}`);
+    if (count(`${table}_new`) !== before) throw new Error(`${table}: rows went missing in the copy`);
+    db.exec(`DROP TABLE ${table}; ALTER TABLE ${table}_new RENAME TO ${table}`);
+    for (const i of indexes) db.exec(i);
+    if (db.prepare(`PRAGMA foreign_key_check(${table})`).all().length) throw new Error(`${table}: a row points at nothing after the copy`);
+  });
+  return true;
 }
 
 const MIGRATION = 'atelier_v1';
 
-/** A copy of the database file before the one-time Atelier migration touches existing rows. */
-function backupBeforeMigration(db, path) {
-  if (db.prepare('SELECT 1 FROM meta WHERE key=?').get(MIGRATION)) return;
+/** A copy of the database file before a one-time migration (its `meta` key) touches existing rows. */
+function backupBeforeMigration(db, path, name = MIGRATION) {
+  if (db.prepare('SELECT 1 FROM meta WHERE key=?').get(name)) return;
   if (!db.prepare('SELECT 1 FROM users LIMIT 1').get()) return;
-  const file = `${path}.pre-${MIGRATION}-${Date.now()}.bak`;
+  const file = `${path}.pre-${name}-${Date.now()}.bak`;
   db.exec(`VACUUM INTO '${file.replaceAll("'", "''")}'`);
   try { chmodSync(file, 0o600); } catch { /* best effort */ }
 }

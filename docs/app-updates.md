@@ -49,6 +49,20 @@ scripts/app-emulator.sh setup|start|adb|shot|stop       # a real Android phone, 
 
 `JK_API_URL` points a build or update at another server. A plain-http address also allows http in that build only.
 
+## How it looks and what it says
+
+The look is cast iron, the same as the website and the studio: iron slabs on black, one slab of steel a screen for the one thing that matters, a
+loaded bar for the week, a plan or a weight. Colours, type and sizes are in `app/src/ui/theme.ts`, the parts in `app/src/ui/kit.tsx`.
+
+- **What Today is about** is worked out in `app/src/lib/today.ts` (tested, no screen needed): the workout, else a session with JK, else what is
+  next for their plan. "Rest day" is only for someone with a programme to rest from.
+- **Money words** are in `app/src/lib/plans.ts`, from the server's prices. A phone never sells a plan without live sessions (`mayBuy`).
+- **When something is** is always written by `whenAt` (`app/src/lib/days.ts`), and a session's name is `calledOf`.
+- **The website shows four screens of the app** (`server/site/app-*.avif` and `.webp`, 640 × 1385). Retake them when the app's look changes,
+  with the demo client and no photo of the trainer: the repo is public.
+- On an iPhone, pages that come up from below are the full screen (`UP` in `app/src/app/_layout.tsx`): the keyboard covers the button at the
+  foot of Apple's shorter sheet.
+
 ## Rules worth knowing
 
 - **Trainers and clients see different screens.** The client screens only work for a client; a trainer lands on `(coach)/day.tsx`.

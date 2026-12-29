@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { fail } from './http.mjs';
 import { isPerSession, plansFor } from './plans.mjs';
+import { frequency, fromStripe, RECURRING, stripeRecurring } from './prices.mjs';
 import { nowIso } from './store.mjs';
 import { londonDay } from './time.mjs';
 
@@ -19,7 +20,8 @@ import { londonDay } from './time.mjs';
 // Pinned so the objects the server fetches have one shape whatever the account's default version is.
 // Webhook payloads follow the endpoint's own version, so the webhook re-fetches what it acts on.
 export const STRIPE_VERSION = '2024-06-20';
-export const INTERVALS = ['month', 'year'];
+/** How often a subscription can be charged: prices.mjs's frequencies that repeat (`interval` in our tables and routes). */
+export const INTERVALS = RECURRING;
 export const PLATFORMS = ['ios', 'android', 'web'];
 /** Statuses that keep the subscription's plan; `canceled`, `unpaid`, `incomplete_expired` and `paused` mean no plan. */
 export const LIVE = ['active', 'trialing', 'past_due'];
@@ -142,8 +144,9 @@ export async function ensureCustomer(db, config, user) {
 }
 
 /**
- * The Stripe Price for a coach's plan at today's amount and an interval, made
- * lazily: one Product per (coach, plan), one Price per amount and interval
+ * The Stripe Price for a coach's plan at today's amount for a frequency
+ * (`interval`: prices.mjs's id, or 'once' for a one-payment plan, whose Price
+ * does not recur), made lazily: one Product per (coach, plan), one Price per amount and interval
  * (lookup_key `jk_<coachId>_<plan>_<interval>_<pence>`). A coach's price change
  * makes a new Price at the next checkout; existing subscribers keep theirs.
  */
@@ -151,12 +154,13 @@ export async function ensurePrice(db, config, coachId, planId, interval) {
   const plan = plansFor(db, coachId).find(p => p.id === planId);
   // Per session: a monthly Price of one session; the subscription's quantity is the month's sessions.
   const perSession = isPerSession(plan);
-  if (perSession && interval !== 'month') fail(400, 'The Per session plan is monthly only');
-  const amount = perSession ? plan.sessionPence : interval === 'year' ? plan?.annualPence : plan?.monthlyPence;
+  if (perSession && interval !== 'month') fail(400, `${plan.name} is paid for once a month`);
+  const amount = perSession ? plan.sessionPence : plan?.prices.find(p => p.every === interval && p.every !== 'adhoc')?.pence;
   if (!coachId) fail(409, 'You need a coach before you can subscribe');
-  if (!plan || planId === 'none' || !(amount > 0)) fail(400, 'That plan has no price to pay');
+  if (!plan || planId === 'none' || !(amount > 0)) fail(400, plan?.prices.some(p => p.every !== 'adhoc') ? 'That plan isn\'t sold that way any more. Choose again in Plans and prices' : 'That plan has no price to pay');
   const owner = coachId;
   const known = db.prepare('SELECT * FROM stripe_prices WHERE coach_id=? AND plan=? AND interval=? AND amount_pence=?').get(owner, planId, interval, amount);
+  await nameProduct(db, config, owner, plan);
   if (known) return { priceId: known.price_id, amountPence: amount, plan };
   const lookupKey = `jk_${owner}_${planId}_${interval}_${amount}`;
   const found = await stripeApi(config, 'GET', '/prices', { lookup_keys: [lookupKey], active: true, limit: 1 });
@@ -164,18 +168,27 @@ export async function ensurePrice(db, config, coachId, planId, interval) {
   if (!price) {
     let productId = db.prepare('SELECT product_id FROM stripe_prices WHERE coach_id=? AND plan=? LIMIT 1').get(owner, planId)?.product_id;
     if (!productId) {
-      const product = await stripeApi(config, 'POST', '/products', { name: `${plan.name} membership`, metadata: { coachId: owner, plan: planId } }, { idempotencyKey: `jk-product-${owner}-${planId}` });
+      const product = await stripeApi(config, 'POST', '/products', { name: productName(plan), metadata: { coachId: owner, plan: planId } }, { idempotencyKey: `jk-product-${owner}-${planId}` });
       productId = product.id;
     }
     price = await stripeApi(config, 'POST', '/prices', {
-      product: productId, currency: 'gbp', unit_amount: amount, recurring: { interval }, lookup_key: lookupKey,
-      nickname: perSession ? `${plan.name} · per session` : `${plan.name} · ${interval === 'year' ? 'annual' : 'monthly'}`, metadata: { coachId: owner, plan: planId, interval },
+      product: productId, currency: 'gbp', unit_amount: amount, ...(interval === 'once' ? {} : { recurring: stripeRecurring(interval) }), lookup_key: lookupKey,
+      nickname: `${plan.name} · ${perSession ? 'per session' : frequency(interval).label.toLowerCase()}`, metadata: { coachId: owner, plan: planId, interval },
     }, { idempotencyKey: `jk-price-${lookupKey}` });
   }
   const productId = typeof price.product === 'string' ? price.product : price.product?.id;
-  db.prepare('INSERT OR IGNORE INTO stripe_prices (coach_id, plan, interval, amount_pence, price_id, product_id, created_at) VALUES (?,?,?,?,?,?,?)')
-    .run(owner, planId, interval, amount, price.id, productId, nowIso());
+  db.prepare('INSERT OR IGNORE INTO stripe_prices (coach_id, plan, interval, amount_pence, price_id, product_id, product_name, created_at) VALUES (?,?,?,?,?,?,?,?)')
+    .run(owner, planId, interval, amount, price.id, productId, productName(plan), nowIso());
   return { priceId: price.id, amountPence: amount, plan };
+}
+
+const productName = plan => `${plan.name} membership`;
+/** A plan renamed since its Stripe Product was made: Checkout, the portal and receipts show the new name from now on. */
+async function nameProduct(db, config, coachId, plan) {
+  const row = db.prepare('SELECT product_id, product_name FROM stripe_prices WHERE coach_id=? AND plan=? LIMIT 1').get(coachId, plan.id), name = productName(plan);
+  if (!row || row.product_name === name) return;
+  await stripeApi(config, 'POST', `/products/${encodeURIComponent(row.product_id)}`, { name });
+  db.prepare('UPDATE stripe_prices SET product_name=? WHERE coach_id=? AND plan=?').run(name, coachId, plan.id);
 }
 
 /**
@@ -216,7 +229,7 @@ export function planOfSubscription(db, sub) {
   const row = price?.id ? db.prepare('SELECT plan, interval FROM stripe_prices WHERE price_id=?').get(price.id) : null;
   return {
     plan: row?.plan ?? price?.metadata?.plan ?? sub.metadata?.plan ?? null,
-    interval: row?.interval ?? (INTERVALS.includes(price?.recurring?.interval) ? price.recurring.interval : sub.metadata?.interval) ?? 'month',
+    interval: row?.interval ?? fromStripe(price?.recurring) ?? (INTERVALS.includes(sub.metadata?.interval) ? sub.metadata.interval : 'month'),
     priceId: price?.id ?? null,
   };
 }

@@ -1,8 +1,9 @@
 import { createPublicKey, timingSafeEqual, verify } from 'node:crypto';
 import { startJoinFlows } from './autoflows.mjs';
-import { DEFAULT_HABITS, DEFAULT_TARGETS, WELCOME_MESSAGE } from './catalogue.mjs';
+import { DEFAULT_HABITS, DEFAULT_TARGETS } from './catalogue.mjs';
 import { emit } from './events.mjs';
 import { fail } from './http.mjs';
+import { coachSettings } from './settings.mjs';
 import { hash, newId, nowIso, secret, tx } from './store.mjs';
 
 const SESSION_DAYS = 180;
@@ -79,15 +80,19 @@ export function primaryCoachId(db, config) {
   return db.prepare("SELECT id FROM users WHERE role='coach' AND is_demo=0 ORDER BY created_at LIMIT 1").get()?.id ?? null;
 }
 
-/** A new client's starting kit: default habits, nutrition targets, the welcome message. */
+/** Whose public page this server shows: the main coach's; the demo coach's only while there is no real one (a local preview). */
+export const siteCoachId = (db, config) => primaryCoachId(db, config) ?? db.prepare("SELECT id FROM users WHERE role='coach' AND is_demo=1 ORDER BY created_at LIMIT 1").get()?.id ?? null;
+
+/** A new client's starting kit: default habits, nutrition targets, and the coach's welcome message unless they switched it off. */
 export function setUpClient(db, clientId, coachId) {
   const insert = db.prepare('INSERT INTO habits (id, client_id, name, kind, target, unit, icon, health_kind, position, created_at, icon_key, introduced_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');
   DEFAULT_HABITS.forEach((h, i) => insert.run(newId('h'), clientId, h.name, h.kind, h.target, h.unit, h.icon, h.healthKind, i, nowIso(), h.iconKey, nowIso()));
   db.prepare('INSERT OR IGNORE INTO nutrition_targets (client_id, kcal, protein, carbs, fat) VALUES (?,?,?,?,?)')
     .run(clientId, DEFAULT_TARGETS.kcal, DEFAULT_TARGETS.protein, DEFAULT_TARGETS.carbs, DEFAULT_TARGETS.fat);
-  if (coachId) {
+  const welcome = coachId && coachSettings(db, coachId).welcomeMessage;
+  if (welcome) {
     db.prepare("INSERT INTO messages (id, client_id, from_id, from_role, text, at) VALUES (?,?,?,'coach',?,?)")
-      .run(newId('m'), clientId, coachId, WELCOME_MESSAGE, nowIso());
+      .run(newId('m'), clientId, coachId, welcome, nowIso());
   }
 }
 

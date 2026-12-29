@@ -5,7 +5,7 @@
  *
  * Every piece of data goes on the page through h() (textContent).
  */
-import { api, avatar, busy, button, confirmBox, fill, h, icon, registerSettingsSection, toast } from './core.js';
+import { api, avatar, busy, button, confirmBox, failed, fill, h, icon, registerSettingsSection, toast } from './core.js';
 import { askCode } from './second.js';
 import { emptyHero, menu, skeleton } from './ui.js';
 
@@ -25,24 +25,24 @@ async function coachesSection(box) {
     } catch (err) {
       fill(listBox, err.status === 403
         ? emptyHero({ icon: 'lock', title: 'The main coach looks after this.', line: err.message })
-        : h('p', { class: 'error', role: 'alert' }, err.message));
+        : failed(err, draw));
       add.disabled = true; email.disabled = true;
       return;
     }
+    add.disabled = false; email.disabled = false;
     const pending = team.emails.filter(e => !e.joined);
     fill(listBox,
-      h('h3', { class: 'team-h' }, 'Coaches'),
       ...team.coaches.map(c => h('div', { class: 'team-row' },
         avatar(c.name, 32, { coach: true }),
-        h('div', { class: 'grow' }, h('div', { class: 'strong' }, c.name, c.you ? h('span', { class: 'muted' }, ' · you') : null), h('div', { class: 'small muted' }, c.email ?? '')),
-        h('span', { class: 'small muted t-num' }, plural(c.clients, 'client')),
+        h('div', { class: 'grow' }, h('div', { class: 'strong' }, c.name, c.you ? h('span', { class: 'muted' }, ', you') : null), h('div', { class: 'muted' }, c.email ?? '')),
+        h('span', { class: 'muted' }, plural(c.clients, 'client')),
         c.you ? null : h('button', { type: 'button', class: 'ui-icon-btn small', 'aria-label': `More for ${c.name}`, 'aria-haspopup': 'menu', onclick: e => menu(e.currentTarget, [
           { label: 'Hand everything over', icon: 'groups', onclick: () => handOver(c) }, { label: 'Remove', icon: 'delete', danger: true, onclick: () => remove(c) }], { label: c.name }) }, icon('more_horiz', 18)))),
       pending.length ? h('h3', { class: 'team-h' }, 'Waiting to sign in') : null,
       ...pending.map(e => h('div', { class: 'team-row' },
         h('span', { class: 'team-icon' }, icon('mail', 18)),
         h('div', { class: 'grow' }, h('div', { class: 'strong' }, e.email),
-          h('div', { class: 'small muted' }, e.source === 'server' ? 'Set on the server' : 'Becomes a coach the first time they sign in with this email')),
+          h('div', { class: 'muted' }, e.source === 'server' ? 'Set on the server' : 'Becomes a coach the first time they sign in with this email')),
         e.source === 'settings' ? h('button', { type: 'button', class: 'ui-icon-btn small', 'aria-label': `Remove ${e.email}`, onclick: async () => {
           if (!await confirmBox(`Remove ${e.email}?`, { ok: 'Remove', danger: true, detail: 'They won’t become a coach if they sign in with it.' })) return;
           await busy(null, status, async () => { await api('DELETE', `/api/coach/team/${enc(e.email)}`); toast('Removed'); await draw(); });
@@ -80,10 +80,9 @@ async function coachesSection(box) {
   email.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); add.click(); } });
 
   box.append(
-    h('h2', { class: 'team-title' }, 'Coaches'),
     h('p', { class: 'muted' }, 'Add the email of someone who coaches with you. When they sign in with it, in the app or here, they become a coach with their own clients and prices, and can’t see yours. New sign-ups still come to you.'),
     h('form', { class: 'team-add', onsubmit: e => { e.preventDefault(); add.click(); } }, email, add),
-    h('p', { class: 'small muted' }, 'With Apple they must choose “Share My Email”, not “Hide My Email”. Google works with that exact address.'),
+    h('p', null, 'With Apple they must choose “Share My Email”, not “Hide My Email”. Google works with that exact address.'),
     status, listBox);
   await draw();
 }

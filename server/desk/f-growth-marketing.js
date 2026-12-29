@@ -13,8 +13,8 @@
  * All data reaches the page through h() (textContent).
  */
 import {
-  api, avatar, busy, button, clients, errorLine, field, fill, firstName, fmtDay, fmtRelative, go, h, hasFeature, icon, link, live, londonParts,
-  registerCommand, registerNav, route, setCrumbs, sheet, toast,
+  api, avatar, busy, button, clients, failed, field, fill, firstName, fmtDay, fmtRelative, go, h, hasFeature, icon,
+  link, live, londonParts, registerCommand, registerNav, route, setCrumbs, sheet, toast,
 } from './core.js';
 import { dataTable, emptyHero, pageHead, segmentedNav, skeleton, slideOver, tabs, tile } from './ui.js';
 import { barChart } from './charts.js';
@@ -37,7 +37,7 @@ route('/marketing/:tab?', async (el, params, view) => {
   setCrumbs([{ label: 'Marketing', path: '/marketing' }, ...(tab === TABS[0][0] ? [] : [{ label: TABS.find(t => t[0] === tab)[1] }])]);
   const sub = h('p', { class: 'ui-head-sub' }, ' ');
   const head = pageHead({
-    eyebrow: 'Clients · Growth', title: 'Marketing', accent: { sources: 'that pays', followups: 'that follows up', testimonials: 'in their words', offers: 'out in the open' }[tab],
+    title: 'Marketing',
     actions: [link('/pipeline', { class: 'btn' }, icon('view_kanban', 18), 'Pipeline')],
   });
   head.querySelector('.ui-head-text').append(sub);
@@ -49,7 +49,7 @@ route('/marketing/:tab?', async (el, params, view) => {
       else if (tab === 'followups') await followupsTab(body, sub, view, draw);
       else if (tab === 'testimonials') await testimonialsTab(body, sub, view, draw);
       else await offersTab(body, sub, view);
-    } catch (err) { if (view.fresh()) fill(body, errorLine(err)); }
+    } catch (err) { if (view.fresh()) fill(body, failed(err, draw)); }
   };
   await draw();
   if (tab === 'followups') {
@@ -101,17 +101,18 @@ async function sourcesTab(body, sub, view) {
 }
 
 function sourceTable(title, rows, icons = false) {
-  const pct = v => (v === null ? h('span', { class: 'faint' }, '—') : h('span', { class: 'mk-pct' }, h('span', { class: 'mk-pct-bar', style: { '--pct': `${v}%` } }), h('b', { class: 't-num' }, `${v}%`)));
+  const pct = v => (v === null ? h('span', { class: 'faint' }, '–') : h('span', { class: 'mk-pct' }, h('span', { class: 'mk-pct-bar', style: { '--pct': `${v}%` } }), h('b', { class: 't-num' }, `${v}%`)));
   return h('section', { class: 'mk-section' }, h('h2', { class: 'mk-h' }, title), dataTable({
     label: title, rows, rowKey: r => r.source, filter: false, initialSort: { key: 'won', dir: -1 },
     columns: [
-      { key: 'label', label: icons ? 'Source' : title.replace('By ', '').replace(/^\w/, c => c.toUpperCase()), sort: true, render: r => h('span', { class: 'mk-src' }, icons ? icon(sourceIcon(r.source), 16) : null, r.label) },
+      { key: 'label', phone: 'main', label: icons ? 'Source' : title.replace('By ', '').replace(/^\w/, c => c.toUpperCase()), sort: true, render: r => h('span', { class: 'mk-src' }, icons ? icon(sourceIcon(r.source), 16) : null, r.label) },
+      { key: 'both', phone: 'sub', only: 'phone', label: 'Leads', render: r => `${r.won} won from ${r.leads}` },
       { key: 'leads', label: 'Leads', align: 'right', sort: true, render: r => h('span', { class: 't-num' }, String(r.leads)) },
       { key: 'won', label: 'Won', align: 'right', sort: true, render: r => h('b', { class: 't-num' }, String(r.won)) },
-      { key: 'conversionPct', label: 'Conversion', sort: r => r.conversionPct ?? -1, render: r => pct(r.conversionPct) },
-      { key: 'medianDaysToWin', label: 'Days to win', align: 'right', sort: r => r.medianDaysToWin ?? 1e9, render: r => h('span', { class: 't-num' }, r.medianDaysToWin === null ? '—' : String(r.medianDaysToWin)) },
-      { key: 'avgLtvPence', label: 'Avg LTV', align: 'right', sort: r => r.avgLtvPence ?? -1, render: r => h('span', { class: 't-num' }, r.avgLtvPence === null ? '—' : money(r.avgLtvPence)) },
-      { key: 'revenue12Pence', label: 'Revenue, 12 mo', align: 'right', sort: r => r.revenue12Pence ?? -1, render: r => h('span', { class: 't-num' }, r.revenue12Pence === null ? '—' : money(r.revenue12Pence)) },
+      { key: 'conversionPct', phone: 'end', label: 'Conversion', sort: r => r.conversionPct ?? -1, render: r => pct(r.conversionPct) },
+      { key: 'medianDaysToWin', label: 'Days to win', align: 'right', sort: r => r.medianDaysToWin ?? 1e9, render: r => h('span', { class: 't-num' }, r.medianDaysToWin === null ? '–' : String(r.medianDaysToWin)) },
+      { key: 'avgLtvPence', label: 'Avg LTV', align: 'right', sort: r => r.avgLtvPence ?? -1, render: r => h('span', { class: 't-num' }, r.avgLtvPence === null ? '–' : money(r.avgLtvPence)) },
+      { key: 'revenue12Pence', phone: 'end2', label: 'Revenue, 12 mo', align: 'right', sort: r => r.revenue12Pence ?? -1, render: r => h('span', { class: 't-num' }, r.revenue12Pence === null ? '–' : money(r.revenue12Pence)) },
     ],
   }).el);
 }
@@ -180,7 +181,7 @@ function templateSheet(t, variables) {
       toast('Template saved');
     }), { kind: 'primary' });
     const del = t ? button('Delete', e => busy(e.currentTarget, status, async () => { await api('DELETE', `/api/marketing/followups/templates/${enc(t.id)}`); close(true); toast('Template deleted'); }), { kind: 'danger' }) : null;
-    return h('div', { class: 'row end' }, del, h('span', { class: 'grow' }), button('Cancel', () => close(false)), save);
+    return h('div', { class: 'row end' }, del, h('span', { class: 'grow' }), button('Cancel', () => close.leave()), save);
   }, { wide: true });
 }
 
@@ -242,12 +243,13 @@ function testimonialCard(t, redraw) {
 /** The client's recent messages as pickable rows. */
 function messagePicker(t, onPick, { label = 'Use a message from this thread' } = {}) {
   const box = h('div', { class: 'mk-msgs' }, skeleton('lines', { rows: 3 }));
-  api('GET', `/api/marketing/testimonials/${enc(t.id)}/messages`).then(({ messages }) => {
+  const load = () => api('GET', `/api/marketing/testimonials/${enc(t.id)}/messages`).then(({ messages }) => {
     fill(box, messages.length ? [h('div', { class: 'mk-msgs-label' }, label), ...messages.slice(0, 12).map(m => h('button', { type: 'button', class: 'mk-msg', onclick: e => {
       for (const b of box.querySelectorAll('.mk-msg')) b.classList.toggle('on', b === e.currentTarget);
       onPick(m);
     } }, h('span', { class: 'mk-msg-text' }, m.text), h('span', { class: 'tiny faint' }, fmtRelative(m.at))))] : h('p', { class: 'small muted' }, `No messages from ${firstName(t.client.name)} yet.`));
-  }).catch(err => fill(box, errorLine(err)));
+  }).catch(err => fill(box, failed(err, load)));
+  load();
   return box;
 }
 
@@ -257,7 +259,7 @@ function quoteSheet(t, redraw) {
     const attribution = h('input', { type: 'text', maxlength: '80', value: t.attribution || firstName(t.client.name), placeholder: 'Priya, marathon runner' });
     const status = h('div');
     body.append(messagePicker(t, m => { quote.value = m.text; }), field('Quote', quote, 'Trim it to the part worth sharing; check the wording with them.'), field('Attribution', attribution), status);
-    return h('div', { class: 'row end' }, button('Cancel', () => close()), button('Save', e => busy(e.currentTarget, status, async () => {
+    return h('div', { class: 'row end' }, button('Cancel', () => close.leave()), button('Save', e => busy(e.currentTarget, status, async () => {
       await api('PATCH', `/api/marketing/testimonials/${enc(t.id)}`, { quote: quote.value, attribution: attribution.value });
       close(); toast('Saved'); redraw();
     }), { kind: 'primary' }));
@@ -278,7 +280,7 @@ function approveSheet(t, redraw) {
       messagePicker(t, m => { evidence = m.id; showEvidence(m); }, { label: 'Which message is their yes?' }), evidenceLine,
       h('label', { class: 'mk-consent' }, consent, h('span', null, h('b', null, `${firstName(t.client.name)} said yes to sharing this`), h('span', { class: 'small muted' }, 'Only tick this with their explicit permission. The message above is kept as the record.'))),
       status);
-    return h('div', { class: 'row end' }, button('Cancel', () => close()), button('Save', e => busy(e.currentTarget, status, async () => {
+    return h('div', { class: 'row end' }, button('Cancel', () => close.leave()), button('Save', e => busy(e.currentTarget, status, async () => {
       const payload = { quote: quote.value, attribution: attribution.value };
       if (evidence) payload.evidenceMessageId = evidence;
       payload.consentPublish = consent.checked;
@@ -305,16 +307,17 @@ function askComposer(client, surveyId, redraw) {
     body.append(h('div', { class: 'mk-ask-who' }, avatar(client.name, 40), h('div', null, h('b', null, client.name), h('div', { class: 'small muted' }, 'This goes to their thread in the app, from you.'))),
       c.el, h('p', { class: 'tiny faint' }, 'When they reply, open Testimonials and pick their words from the thread.'));
     requestAnimationFrame(() => c.focus());
-  });
+  }, { guard: true });
 }
 
 function pickClientThenAsk(redraw) {
   return sheet('Who would you like to ask?', (body, close) => {
     const list = h('div', { class: 'ld-pick' }, skeleton('lines', { rows: 4 }));
     body.append(list);
-    clients().then(all => fill(list, all.map(c => h('button', { type: 'button', class: 'ld-pick-row', onclick: () => { close(); askComposer(c, null, redraw); } },
-      avatar(c.name, 32), h('span', { class: 'grow' }, h('b', null, c.name)), icon('chevron_right', 18))))).catch(err => fill(list, errorLine(err)));
-    return h('div', { class: 'row end' }, button('Cancel', () => close()));
+    const load = () => clients().then(all => fill(list, all.map(c => h('button', { type: 'button', class: 'ld-pick-row', onclick: () => { close(); askComposer(c, null, redraw); } },
+      avatar(c.name, 32), h('span', { class: 'grow' }, h('b', null, c.name)), icon('chevron_right', 18))))).catch(err => fill(list, failed(err, load)));
+    load();
+    return h('div', { class: 'row end' }, button('Cancel', () => close.leave()));
   });
 }
 

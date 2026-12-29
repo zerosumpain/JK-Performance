@@ -9,13 +9,15 @@
  * itself two seconds after the coach stops typing.
  */
 import {
-  addDays, api, avatar, busy, button, clients, errorLine, fill, firstName, go, h, icon, initials, link, londonParts, parseDay, q, registerClientTab,
-  registerNav, registerPanel, registerWidget, route, setCrumbs, toast, todayLondon,
+  addDays, api, avatar, busy, clients, errorLine, failed, fill, firstName, go, h, icon, initials, link, londonParts,
+  parseDay, pill, q, registerClientTab, registerNav, registerPanel, registerWidget, route, setCrumbs, toast,
+  todayLondon, refresh,
 } from './core.js';
-import { emptyHero, pageHead, scoreRing, segmentedNav, skeleton, slideOver } from './ui.js';
-import { ATTENDANCE, attendanceOf, longDay, shortDay, spanOf, whenOf, whoOf } from './f-calendar-lib.js';
+import { emptyHero, factRow, pageHead, segmentedNav, skeleton, slideOver } from './ui.js';
+import { ATTENDANCE, attendanceOf, longDay, shortDay, spanOf, whoOf } from './f-calendar-lib.js';
 import { findBookingNear, openFinder } from './f-calendar.js';
 
+const whatWas = b => (b.kind === 'group' ? b.title : b.typeName && b.typeName !== '1:1' ? b.typeName : b.kind === 'video' ? 'Video call' : '1:1 session');
 const enc = encodeURIComponent;
 const DAY_RE = /^\d{4}-\d\d-\d\d$/;
 const MOODS = [[1, 'Rough'], [2, 'Low'], [3, 'Steady'], [4, 'Good'], [5, 'Great']];
@@ -26,18 +28,19 @@ registerNav({ id: 'diary', label: 'Diary', icon: 'edit_note', group: 'schedule',
 
 /** Notes and attendance for one session: one tab per person on it. */
 export function openNotes(b, { onSaved = null } = {}) {
-  slideOver(`Notes · ${whoOf(b)}`, (body, close, { setTitle }) => {
+  slideOver(whoOf(b), (body, close, { setTitle }) => {
     body.append(skeleton('card', { rows: 4 }));
-    api('GET', `/api/sessions/${enc(b.id)}/notes`).then(out => {
-      setTitle(`${shortDay(londonParts(out.booking.start).day)} · ${whoOf(b)}`);
-      if (!out.notes.length) { fill(body, emptyHero({ icon: 'groups', title: 'Nobody on it.', line: 'Notes are kept per client, and nobody is booked on this session.' })); return; }
+    const load = () => api('GET', `/api/sessions/${enc(b.id)}/notes`).then(out => {
+      setTitle(whoOf(b));
+      if (!out.notes.length) { fill(body, emptyHero({ title: 'Nobody on it', line: 'Notes are kept per client, and nobody is booked on this session.' })); return; }
       let current = out.notes[0].clientId;
       const pane = h('div');
       const pick = out.notes.length > 1 ? segmentedNav(out.notes.map(n => [n.clientId, firstName(n.client.name)]), current, v => { current = v; drawPane(); }, { label: 'Attendee' }) : null;
       const drawPane = () => fill(pane, noteForm(out.booking, out.notes.find(n => n.clientId === current), onSaved));
-      fill(body, h('div', { class: 'dy-notes-when' }, icon('schedule', 16), `${longDay(londonParts(out.booking.start).day)} · ${spanOf(out.booking.start, out.booking.end)}`), pick, pane);
+      fill(body, h('div', { class: 'dy-notes-when' }, `${longDay(londonParts(out.booking.start).day)}, ${spanOf(out.booking.start, out.booking.end)}`), pick, pane);
       drawPane();
-    }).catch(err => fill(body, errorLine(err)));
+    }).catch(err => fill(body, failed(err, load)));
+    load();
   }, { wide: true, className: 'dy-panel', deepLink: `notes:${b.id}` });
 }
 registerPanel('notes', id => {
@@ -53,7 +56,7 @@ function noteForm(booking, note, onSaved) {
   const save = (patch, { quiet = false } = {}) => {
     Object.assign(st, patch);
     saving = saving.then(async () => {
-      fill(status, icon('sync', 14), 'Saving…');
+      fill(status, 'Saving');
       try {
         const out = await api('PUT', `/api/sessions/${enc(booking.id)}/notes`, { clientId: note.clientId, ...patch });
         Object.assign(note, out.note);
@@ -70,7 +73,7 @@ function noteForm(booking, note, onSaved) {
     type: 'button', role: 'radio', class: `dy-att-btn tone-${tone}` + (st.attendance === id ? ' on' : ''), 'aria-checked': String(st.attendance === id),
     disabled: !started && id !== 'lateCancel', title: !started && id !== 'lateCancel' ? 'After the session starts' : null,
     onclick: () => { st.attendance = st.attendance === id ? null : id; drawAtt(); save({ attendance: st.attendance }); },
-  }, icon(glyph, 16), label)));
+  }, icon(glyph, 22), label)));
   drawAtt();
   const area = (key, label, hint, rows = 2, cls = '') => {
     const t = h('textarea', { rows: String(rows), class: `dy-field ${cls}`, placeholder: hint, oninput: e => later({ [key]: e.target.value }) });
@@ -83,22 +86,22 @@ function noteForm(booking, note, onSaved) {
     await api('POST', `/api/sessions/${enc(booking.id)}/notes/share`, { clientId: note.clientId });
     note.sharedMessageId = 'sent';
     toast(`Recap sent to ${firstName(note.client.name)}`);
-    fill(shared, icon('done_all', 14), 'Recap shared');
-  }) }, icon('send', 16), 'Share recap with client');
-  const shared = h('span', { class: 'tiny muted dy-shared' }, note.sharedMessageId ? [icon('done_all', 14), 'Recap shared'] : null);
+    fill(shared, icon('done_all', 20), 'Recap shared');
+  }) }, `Send ${firstName(note.client.name)} the recap`);
+  const shared = h('span', { class: 'muted dy-shared' }, note.sharedMessageId ? [icon('done_all', 20), 'Recap shared'] : null);
   return h('div', { class: 'dy-form' },
-    h('div', { class: 'dy-who' }, avatar(initials(note.client.name), 40), h('div', { class: 'grow' }, h('div', { class: 'strong' }, note.client.name), h('div', { class: 'tiny muted' }, `${booking.kind === 'group' ? booking.title : 'Session'} · ${whenOf(booking.start)}`)),
-      link(`/clients/${enc(note.clientId)}/sessions`, { class: 'btn small' }, 'Sessions')),
-    h('div', { class: 'dy-label' }, 'Attendance'), att,
+    h('div', { class: 'dy-who' }, avatar(initials(note.client.name), 48), h('div', { class: 'grow' }, h('div', { class: 'strong' }, note.client.name), h('div', { class: 'muted' }, whatWas(booking))),
+      link(`/clients/${enc(note.clientId)}/sessions`, { class: 'btn small' }, 'All sessions')),
+    h('div', { class: 'dy-label' }, 'Did they come?'), att,
     h('div', { class: 'dy-grid' },
       area('focus', 'Focus', 'What the session was about'),
       area('wins', 'Wins', 'What went well'),
       area('did', 'What we did', 'Exercises, loads, drills', 4),
       area('next', 'Next time', 'What to build on')),
-    h('div', { class: 'dy-private' }, area('privateNote', 'Private note', 'Only you see this in the desk', 2),
-      h('p', { class: 'tiny faint m0' }, icon('lock', 12), ' Private: not shown in the app (but included if the client asks for their data).')),
+    h('div', { class: 'dy-private' }, area('privateNote', 'Private note', 'Only you see this', 2),
+      h('p', { class: 'muted' }, 'Never shown in the app. It is included if the client asks for their data.')),
     h('div', { class: 'dy-form-foot' }, status, h('span', { class: 'grow' }), shared, share,
-      h('p', { class: 'tiny faint dy-share-hint' }, 'The recap sends Focus, Wins and Next time as one message. Never what you did in detail or the private note.')));
+      h('p', { class: 'muted dy-share-hint' }, 'The recap sends Focus, Wins and Next time as one message. Never what you did in detail or the private note.')));
 }
 
 // MARK: - /diary/:day?
@@ -110,11 +113,11 @@ route('/diary/:day?', async (el, { day }, view) => {
   const date = parseDay(d);
   const rel = d === today ? 'Today' : d === addDays(today, -1) ? 'Yesterday' : d === addDays(today, 1) ? 'Tomorrow' : null;
   const nav = h('div', { class: 'dy-nav' },
-    link(`/diary/${addDays(d, -1)}`, { class: 'ui-icon-btn', 'aria-label': 'Previous day', title: 'Previous day ([)' }, icon('chevron_left', 20)),
-    d === today ? null : link('/diary', { class: 'btn small', title: 'Today (t)' }, 'Today'),
-    link(`/diary/${addDays(d, 1)}`, { class: 'ui-icon-btn', 'aria-label': 'Next day', title: 'Next day (])' }, icon('chevron_right', 20)),
+    link(`/diary/${addDays(d, -1)}`, { class: 'icon-btn', 'aria-label': 'Previous day', title: 'Previous day ([)' }, icon('chevron_left', 20)),
+    d === today ? null : link('/diary', { class: 'btn', title: 'Today (t)' }, 'Today'),
+    link(`/diary/${addDays(d, 1)}`, { class: 'icon-btn', 'aria-label': 'Next day', title: 'Next day (])' }, icon('chevron_right', 20)),
     h('input', { type: 'date', class: 'dy-date', value: d, 'aria-label': 'Go to a day', onchange: e => { if (DAY_RE.test(e.target.value)) go(`/diary/${e.target.value}`); } }));
-  const head = pageHead({ eyebrow: rel ? `${rel} · ${longDay(d).split(' ')[0]}` : longDay(d).split(' ')[0], title: `${date.getUTCDate()} ${longDay(d).split(' ')[2]}`, accent: rel === 'Today' ? 'today' : null, sub: 'Your day, and your own notes on it.', actions: [nav] });
+  const head = pageHead({ title: 'Diary', sub: `${rel ? `${rel}, ` : ''}${longDay(d)}. Your day, and your own notes on it.`, actions: [nav] });
   const agendaBox = h('section', { class: 'dy-agenda', 'aria-label': 'Agenda' }, skeleton('table', { rows: 4 }));
   const journalBox = h('section', { class: 'dy-journal', 'aria-label': 'Journal' }, skeleton('card', { rows: 5 }));
   el.append(head, h('div', { class: 'dy-cols' }, agendaBox, journalBox));
@@ -132,7 +135,7 @@ route('/diary/:day?', async (el, { day }, view) => {
   let data;
   try {
     data = await api('GET', `/api/diary/${d}`);
-  } catch (err) { if (view.fresh()) { fill(agendaBox, errorLine(err)); journalBox.replaceChildren(); } return; }
+  } catch (err) { if (view.fresh()) { fill(agendaBox, failed(err, refresh)); journalBox.replaceChildren(); } return; }
   if (!view.fresh()) return;
   drawAgenda(agendaBox, d, data.agenda, () => api('GET', `/api/diary/${d}`).then(x => { if (view.fresh()) drawAgenda(agendaBox, d, x.agenda); }));
   drawJournal(journalBox, d, data.entry, view);
@@ -148,10 +151,10 @@ function drawAgenda(box, d, agenda, reload) {
   const past = sessions.filter(s => Date.parse(s.end ?? s.at) < Date.now()).length;
   fill(box,
     h('header', { class: 'dy-sec-head' }, h('h2', null, 'Agenda'),
-      h('span', { class: 'tiny muted' }, sessions.length ? `${sessions.length} session${sessions.length === 1 ? '' : 's'}${past ? ` · ${marked} of ${past} marked` : ''}` : 'No sessions')),
-    allDay.length ? h('div', { class: 'dy-allday' }, allDay.map(a => h('div', { class: `dy-chip tone-${a.tone || 'data'}` }, icon(a.icon || 'event', 14), a.title, a.detail ? h('span', { class: 'faint' }, ` · ${a.detail}`) : null))) : null,
+      h('span', { class: 'tiny muted' }, sessions.length ? `${sessions.length} session${sessions.length === 1 ? '' : 's'}${past ? `, ${marked} of ${past} marked` : ''}` : 'No sessions')),
+    allDay.length ? h('div', { class: 'dy-allday' }, allDay.map(a => h('div', { class: `dy-chip tone-${a.tone || 'data'}` }, icon(a.icon || 'event', 18), a.title, a.detail ? h('span', { class: 'faint' }, a.detail) : null))) : null,
     timed.length ? h('ol', { class: 'dy-rail' }, timed.map(a => agendaItem(a, reload)))
-      : emptyHero({ icon: 'calendar_month', title: 'Nothing booked.', line: d >= todayLondon() ? 'A clear day. Good for programming, or for a walk.' : 'A quiet day.', action: { label: 'Open the calendar', path: `/schedule?day=${d}` } }));
+      : emptyHero({ title: 'Nothing booked', line: d >= todayLondon() ? 'A clear day.' : 'A quiet day.', action: { label: 'Open the calendar', path: `/schedule?day=${d}` } }));
 }
 
 function agendaItem(a, reload) {
@@ -177,22 +180,22 @@ function agendaItem(a, reload) {
           try { await api('PUT', `/api/sessions/${enc(a.bookingId)}/notes`, { clientId: person.id, attendance: next }); toast(next ? `${firstName(person.name)}: ${label.toLowerCase()}` : 'Attendance cleared'); }
           catch (err) { draw(cur); toast(err.message, { error: true }); }
         },
-      }, icon(glyph, 15))));
+      }, icon(glyph, 20))));
       draw(person.attendance);
       extra = att;
     } else if (a.bookingKind === 'group') {
       const n = a.people.filter(p => p.attendance).length;
-      extra = h('span', { class: 'tiny muted' }, `${n}/${a.people.length} marked`);
+      extra = h('span', { class: 'muted' }, `${n} of ${a.people.length} marked`);
     }
-    main.push(a.noteFocus ? h('div', { class: 'dy-item-note' }, icon('sticky_note_2', 13), a.noteFocus) : null);
+    main.push(a.noteFocus ? h('div', { class: 'dy-item-note' }, a.noteFocus) : null);
     main.push(h('div', { class: 'dy-item-actions' },
-      h('button', { type: 'button', class: 'btn small', onclick: () => openNotes(booking, { onSaved: () => reload?.() }) }, icon('edit_note', 15), ended ? 'Notes' : 'Plan'),
+      h('button', { type: 'button', class: 'btn small', onclick: () => openNotes(booking, { onSaved: () => reload?.() }) }, ended ? 'Notes' : 'Plan it'),
       a.path ? link(a.path, { class: 'btn small' }, a.bookingKind === 'group' ? 'Class' : 'Client') : null));
   }
   const body = a.path && a.kind !== 'session' ? link(a.path, { class: 'dy-item-main' }, main) : h('div', { class: 'dy-item-main' }, main);
   return h('li', { class: `dy-item k-${a.kind}${a.tone && a.tone !== 'data' ? ` tone-${a.tone}` : ''}` },
     h('div', { class: 'dy-time' }, h('span', { class: 't-num' }, t), a.end ? h('span', { class: 'dy-time-end' }, londonParts(a.end).time) : null),
-    h('span', { class: 'dy-node', 'aria-hidden': 'true' }, icon(a.icon || 'event', 14)),
+    h('span', { class: 'dy-node', 'aria-hidden': 'true' }, icon(a.icon || 'event', 22)),
     h('div', { class: 'dy-card' }, h('div', { class: 'dy-kind' }, kindWord), body, extra));
 }
 
@@ -206,7 +209,7 @@ function drawJournal(box, d, entry, view) {
     dirty = false;
     const body = { body: st.body, mood: st.mood, tags: st.tags };
     inflight = inflight.then(async () => {
-      fill(status, icon('sync', 14), 'Saving…');
+      fill(status, 'Saving');
       try { await api('PUT', `/api/diary/${d}`, body); fill(status, icon('check', 14), 'Saved'); words.textContent = wordCount(); strip?.refresh(); }
       catch (err) { dirty = true; fill(status, icon('error', 14), err.message); }
     });
@@ -215,14 +218,14 @@ function drawJournal(box, d, entry, view) {
   const touch = () => { dirty = true; fill(status, 'Writing…'); clearTimeout(timer); timer = setTimeout(save, 2000); };
   view.onLeave(() => { if (dirty) save(); });
   const wordCount = () => { const n = (st.body.trim().match(/\S+/g) ?? []).length; return n ? `${n} word${n === 1 ? '' : 's'}` : ''; };
-  const words = h('span', { class: 'tiny faint' }, wordCount());
+  const words = h('span', { class: 'dy-save' }, wordCount());
   const text = h('textarea', { class: 'dy-paper', 'aria-label': 'Journal', placeholder: 'How did today go? What did you notice, in them and in you?', oninput: e => { st.body = e.target.value; touch(); }, onblur: () => save() });
   text.value = st.body;
   const moods = h('div', { class: 'dy-moods', role: 'radiogroup', 'aria-label': 'Mood' });
   const drawMoods = () => fill(moods, MOODS.map(([v, label]) => h('button', {
     type: 'button', role: 'radio', class: `dy-mood m${v}` + (st.mood === v ? ' on' : ''), 'aria-checked': String(st.mood === v), 'aria-label': `Mood: ${label}`, title: label,
     onclick: () => { st.mood = st.mood === v ? null : v; drawMoods(); dirty = true; save(); },
-  }, h('span', { class: 'dy-mood-dot' }))), h('span', { class: 'tiny muted dy-mood-word' }, st.mood ? MOODS[st.mood - 1][1] : 'Mood'));
+  }, h('span', { class: 'dy-mood-dot' }))), h('span', { class: 'muted dy-mood-word' }, st.mood ? MOODS[st.mood - 1][1] : 'Mood'));
   drawMoods();
   const tags = h('div', { class: 'dy-tags' });
   const tagIn = h('input', { class: 'dy-tag-in', maxlength: '24', placeholder: st.tags.length ? 'Add a tag' : 'Tags: training, admin…', 'aria-label': 'Add a tag',
@@ -239,8 +242,7 @@ function drawJournal(box, d, entry, view) {
   const stripBox = h('div', { class: 'dy-history' });
   const strip = heatStrip(stripBox, d);
   fill(box,
-    h('header', { class: 'dy-sec-head' }, h('h2', null, 'Journal'), h('span', { class: 'row gap4' }, words, status)),
-    h('div', { class: 'dy-sheet' }, h('div', { class: 'dy-sheet-date' }, longDay(d)), text, h('div', { class: 'dy-sheet-foot' }, moods)),
+    h('div', { class: 'dy-sheet' }, h('div', { class: 'dy-sheet-date' }, h('h2', null, 'Your notes'), h('span', { class: 'row gap4' }, words, status)), text, h('div', { class: 'dy-sheet-foot' }, moods)),
     tags,
     stripBox);
 }
@@ -259,14 +261,14 @@ function heatStrip(box, current) {
     for (let x = startMonday; x <= end; x = addDays(x, 1)) {
       const e = by.get(x);
       const lvl = !e ? 0 : e.words >= 120 ? 4 : e.words >= 60 ? 3 : e.words >= 25 ? 2 : 1;
-      cells.push(link(`/diary/${x}`, { class: `dy-cell h${lvl}` + (x === current ? ' cur' : '') + (x > today ? ' future' : ''), title: `${shortDay(x)}${e ? ` · ${e.words} words${e.mood ? ` · mood ${e.mood}` : ''}` : ''}`, 'aria-label': `${longDay(x)}${e ? `, ${e.words} words` : ', nothing written'}` }));
+      cells.push(link(`/diary/${x}`, { class: `dy-cell h${lvl}` + (x === current ? ' cur' : '') + (x > today ? ' future' : ''), title: `${shortDay(x)}${e ? `, ${e.words} words${e.mood ? `, mood ${e.mood}` : ''}` : ''}`, 'aria-label': `${longDay(x)}${e ? `, ${e.words} words` : ', nothing written'}` }));
     }
     const written = days.filter(x => x.words > 0).length;
     let streak = 0;
     for (let x = today; by.get(x)?.words; x = addDays(x, -1)) streak++;
-    fill(box, h('div', { class: 'dy-sec-head' }, h('h3', null, 'History'), h('span', { class: 'tiny muted' }, `${written} days written in ${WEEKS} weeks${streak > 1 ? ` · ${streak}-day streak` : ''}`)),
+    fill(box, h('div', { class: 'dy-sec-head' }, h('h2', null, 'What you have written'), h('span', { class: 'tiny muted' }, `${written} days written in ${WEEKS} weeks${streak > 1 ? `, ${streak} days in a row` : ''}`)),
       h('div', { class: 'dy-heat', role: 'list' }, cells),
-      h('div', { class: 'dy-heat-key tiny faint' }, 'Less', [0, 1, 2, 3, 4].map(l => h('span', { class: `dy-cell h${l}`, 'aria-hidden': 'true' })), 'More'));
+      h('div', { class: 'dy-heat-key' }, 'Less', [0, 1, 2, 3, 4].map(l => h('span', { class: `dy-cell h${l}`, 'aria-hidden': 'true' })), 'More'));
   };
   refresh();
   return { refresh };
@@ -285,7 +287,7 @@ registerWidget({
     body.append(
       h('div', { class: 'dy-w-top' },
         h('div', null, h('span', { class: 't-number' }, String(sessions.length)), h('span', { class: 'small muted' }, ` session${sessions.length === 1 ? '' : 's'} today`)),
-        toMark ? h('span', { class: 'cal-state tone-attention' }, icon('checklist', 14), `${toMark} to mark`) : null),
+        toMark ? pill(`${toMark} to mark`, 'attention') : null),
       timed.length ? h('ul', { class: 'dy-w-list' }, timed.map(a => h('li', null, h('span', { class: 't-num tiny' }, londonParts(a.at).time), icon(a.icon || 'event', 14), h('span', { class: 'clamp1 small' }, a.title))))
         : h('p', { class: 'small faint' }, 'Nothing else on today.'),
       h('div', { class: 'dy-w-foot' }, out.entry?.body ? h('span', { class: 'small muted clamp1 dy-w-quote' }, `“${out.entry.body.slice(0, 90)}”`) : h('span', { class: 'small faint' }, 'Nothing written yet today.'),
@@ -309,27 +311,27 @@ async function sessionsTab(box, { client: given, view }) {
       api('GET', `/api/coach/clients/${enc(id)}/attendance`),
       api('GET', `/api/bookings?${q({ clientId: id, from: today, to: addDays(today, 60) })}`).then(x => x.bookings.filter(b => Date.parse(b.end) >= Date.now())),
     ]);
-  } catch (err) { if (view?.fresh?.() !== false) fill(box, errorLine(err)); return; }
+  } catch (err) { if (view?.fresh?.() !== false) fill(box, failed(err, () => sessionsTab(box, { client: given, view }))); return; }
   if (view && !view.fresh()) return;
   const reload = () => sessionsTab(box, { client, view });
   let showAll = false;
   const first = firstName(client.name);
-  const stat = (n, label, tone) => h('div', { class: 'dy-stat' }, h('span', { class: `t-number${tone ? ` tone-${tone}` : ''}` }, String(n)), h('span', { class: 'tiny muted' }, label));
   const rate = att.rate;
-  fill(box, h('div', { class: 'dy-cl' },
-    h('section', { class: 'dy-cl-hero' },
-      scoreRing(rate, { size: 88, label: 'Attendance', band: rate === null ? { word: 'No sessions yet', tone: 'data' } : rate >= 90 ? { word: 'Reliable', tone: 'ok' } : rate >= 75 ? { word: 'Mostly there', tone: 'attention' } : { word: 'Slipping', tone: 'urgent' } }),
-      h('div', { class: 'dy-cl-stats' },
-        h('div', { class: 'dy-cl-caption' }, `Attendance, last 6 months`),
-        h('div', { class: 'dy-stats' }, stat(att.attended, 'attended'), stat(att.late, 'late', att.late ? 'attention' : null), stat(att.noShow, 'no-shows', att.noShow ? 'urgent' : null), stat(att.lateCancel, 'late cancels', att.lateCancel ? 'attention' : null))),
-      h('div', { class: 'dy-cl-actions' },
-        h('button', { type: 'button', class: 'btn primary', onclick: () => openFinder({ client }) }, icon('travel_explore', 18), `Find a slot for ${first}`))),
-    h('div', { class: 'dy-cl-cols' },
-      h('section', null, h('div', { class: 'cal-eyebrow' }, 'Upcoming'),
-        upcoming.length ? h('div', { class: 'dy-cl-list' }, upcoming.slice(0, 8).map(b => sessionCard(b, null, reload)))
-          : h('p', { class: 'small faint' }, `Nothing booked. Use “Find a slot” to book ${first} in.`)),
-      h('section', null, h('div', { class: 'cal-eyebrow' }, 'Past sessions'),
-        att.sessions.length ? pastList() : h('p', { class: 'small faint' }, 'No past sessions in the last six months.')))));
+  const slab = (title, ...body) => h('section', { class: 'slab' }, h('div', { class: 'slab-head' }, h('h2', null, title)), body);
+  fill(box,
+    h('section', { class: 'slab dy-turn' },
+      h('div', null, h('h2', null, 'Turning up'),
+        rate === null ? h('p', { class: 'muted' }, 'No sessions yet, so nothing to count.') : [
+          h('div', { class: 'num dy-rate' }, `${rate}%`),
+          h('p', null, pill(...(rate >= 90 ? ['Reliable', 'ok'] : rate >= 75 ? ['Mostly there', 'attention'] : ['Slipping', 'urgent'])), h('span', { class: 'muted' }, 'over the last 6 months'))]),
+      h('div', { class: 'dy-turn-side' },
+        factRow([{ label: 'Came', value: String(att.attended) }, { label: 'Late', value: String(att.late), tone: att.late ? 'attention' : null },
+          { label: 'Missed', value: String(att.noShow), tone: att.noShow ? 'urgent' : null }, { label: 'Cancelled late', value: String(att.lateCancel), tone: att.lateCancel ? 'attention' : null }]),
+        h('button', { type: 'button', class: 'btn', onclick: () => openFinder({ client }) }, `Find a time for ${first}`))),
+    h('div', { class: 'stacks even dy-lists' },
+      h('div', null, slab('Coming up', upcoming.length ? h('div', { class: 'dy-cl-list' }, upcoming.slice(0, 8).map(b => sessionCard(b, null, reload)))
+        : h('p', { class: 'muted m0' }, 'Nothing booked.'))),
+      h('div', null, slab('Been and gone', att.sessions.length ? pastList() : h('p', { class: 'muted m0' }, 'No sessions in the last six months.')))));
   function pastList() {
     const list = h('div', { class: 'dy-cl-list' });
     const draw = () => fill(list, (showAll ? att.sessions : att.sessions.slice(0, 8)).map(s => sessionCard({ id: s.bookingId, kind: s.kind, start: s.start, end: s.end, title: s.title, client }, s, reload)),
@@ -343,11 +345,12 @@ function sessionCard(b, s, reload) {
   const p = londonParts(b.start);
   const a = s ? attendanceOf(s.attendance) : null;
   return h('button', { type: 'button', class: 'dy-sess', onclick: () => openNotes({ ...b, client: b.client }, { onSaved: () => reload() }) },
-    h('div', { class: 'dy-sess-date' }, h('span', { class: 'dy-sess-d' }, String(parseDay(p.day).getUTCDate())), h('span', { class: 'tiny' }, shortDay(p.day).split(' ')[2])),
-    h('div', { class: 'grow' },
-      h('div', { class: 'small strong' }, `${shortDay(p.day).split(' ')[0]} · ${b.kind === 'group' ? b.title : b.kind === 'video' ? 'Video call' : '1:1'} · ${spanOf(b.start, b.end)}`),
-      s?.note?.focus ? h('div', { class: 'tiny muted clamp1' }, s.note.focus) : s ? h('div', { class: 'tiny faint' }, 'No notes yet') : h('div', { class: 'tiny faint' }, b.location || 'Booked')),
-    s ? (a ? h('span', { class: `cal-state tone-${a[3]}` }, icon(a[2], 14), a[1]) : h('span', { class: 'cal-state tone-data' }, icon('check', 14), 'Counted')) : null,
-    s?.shared ? h('span', { class: 'dy-sess-shared', title: 'Recap shared' }, icon('done_all', 14)) : null,
-    icon('chevron_right', 18));
+    h('span', { class: 'dy-sess-date' }, h('span', { class: 'dy-sess-d' }, String(parseDay(p.day).getUTCDate())), h('span', null, shortDay(p.day).split(' ')[2])),
+    h('span', { class: 'grow' },
+      h('span', { class: 'dy-sess-what' }, whatWas(b)),
+      h('span', { class: 'dy-sess-sub' }, `${shortDay(p.day).split(' ')[0]}, ${spanOf(b.start, b.end)}`),
+      s?.note?.focus ? h('span', { class: 'dy-sess-sub clamp1' }, s.note.focus) : s ? null : b.location ? h('span', { class: 'dy-sess-sub clamp1' }, b.location) : null),
+    s?.shared ? h('span', { class: 'dy-sess-shared', title: 'Recap shared' }, icon('done_all', 20)) : null,
+    s ? (a ? pill(a[1], a[3]) : pill('Counted', 'data')) : null,
+    icon('chevron_right', 20));
 }

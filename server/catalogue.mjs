@@ -55,7 +55,8 @@ export const DEFAULT_HABITS = [
 
 export const DEFAULT_TARGETS = { kcal: 2500, protein: 170, carbs: 260, fat: 80 };
 
-export const WELCOME_MESSAGE = "Welcome to JK Performance. Tell me a bit about your training so far and what you want from the next 12 weeks, and I'll build your first block.";
+/** What a new client reads first, until the coach writes their own or switches it off (Settings › Coaching). It names no length, plan or way of coaching. */
+export const WELCOME_MESSAGE = 'Welcome. Tell me a bit about where you are now and what you want from this.';
 
 export const GUIDES = {
   featured: {

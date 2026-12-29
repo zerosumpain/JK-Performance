@@ -1,9 +1,13 @@
 import { clientFor, initials, ownRow, requestNow, requireCoach } from '../access.mjs';
+import { siteCoachId } from '../auth.mjs';
 import { emit } from '../events.mjs';
 import { fail, num, oneOf, raw, str } from '../http.mjs';
 import { notifyCoach } from '../notifications.mjs';
+import { allPlansFor, isPerSession, nowPence, plansFor } from '../plans.mjs';
+import { leadPrice, monthlyOf, PRICE_IDS, priceText, worthAMonth } from '../prices.mjs';
 import { limit } from '../ratelimit.mjs';
 import { hooks } from '../registry.mjs';
+import { bar, csp, enquiryForm as drawForm, esc, gbp as money, mailto, shortPage } from '../sitekit.mjs';
 import { coachPref, newId, nowIso, tx } from '../store.mjs';
 import { addDays, daysBetween, londonDay, londonToUtc } from '../time.mjs';
 
@@ -14,8 +18,9 @@ import { addDays, daysBetween, londonDay, londonToUtc } from '../time.mjs';
  * the person signs up in the app (client.joined, matched by e-mail) the lead
  * becomes a client automatically.
  *
- * The public page /enquire/<slug> is server-rendered HTML with no script, its
- * own strict CSP and its own stylesheet (/enquire.css). It is rate-limited,
+ * The public page /enquire/<slug> is server-rendered HTML with no script and
+ * a strict CSP, in the site's look (sitekit.mjs); the home page carries the
+ * same form. It is rate-limited,
  * honeypotted and consent-gated; leads that never become clients are deleted
  * 12 months after they were last touched (the promise printed on the form).
  *
@@ -117,7 +122,7 @@ export function logActivity(db, lead, kind, text, at = nowIso()) {
 }
 
 const formUrl = (config, slug) => `${String(config.publicUrl || '').replace(/\/$/, '')}/enquire/${slug}`;
-const formOut = f => ({ id: f.id, slug: f.slug, title: f.title, intro: f.intro, fields: parse(f.fields, []), active: !!f.active, exists: true, updatedAt: f.updated_at });
+const formOut = f => ({ id: f.id, slug: f.slug, title: f.title, intro: introOf(f), fields: parse(f.fields, []), active: !!f.active, exists: true, updatedAt: f.updated_at });
 
 // MARK: - Input checks
 
@@ -308,12 +313,16 @@ function deleteLead(_req, ctx) {
 
 // MARK: - The enquiry form settings
 
-const DEFAULT_FORM = { title: 'Train with JK', intro: 'Tell me a little about you and what you want from coaching. I read every enquiry myself and reply within a day.', fields: ['goal', 'experience', 'times'] };
+const DEFAULT_FORM = { title: 'Train with JK', intro: 'Tell me a little about you and what you want from coaching. I read every enquiry myself.', fields: ['goal', 'experience', 'times'] };
+const DEFAULT_SLUG = 'train-with-jk';
+/** The standard words used to promise a reply within a day, which no trainer had said. A form saved with them unchanged gets today's. */
+const OLD_INTRO = 'Tell me a little about you and what you want from coaching. I read every enquiry myself and reply within a day.';
+const introOf = f => (f.intro === OLD_INTRO ? DEFAULT_FORM.intro : f.intro);
 
 function getForm(_req, ctx) {
   requireCoach(ctx);
   const f = ctx.db.prepare('SELECT * FROM lead_forms WHERE coach_id=?').get(ctx.user.id);
-  if (!f) return { form: { slug: 'train-with-jk', ...DEFAULT_FORM, active: true, exists: false }, url: null };
+  if (!f) return { form: { slug: DEFAULT_SLUG, ...DEFAULT_FORM, active: true, exists: false }, url: null };
   return { form: formOut(f), url: formUrl(ctx.config, f.slug) };
 }
 
@@ -356,62 +365,39 @@ function funnel(_req, ctx) {
 
 // MARK: - The public enquiry page (no JS, its own CSP)
 
-const CSP = "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
-const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const money = p => `£${(p / 100).toLocaleString('en-GB', { minimumFractionDigits: p % 100 ? 2 : 0, maximumFractionDigits: 2 })}`;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const shortDay = d => { const [y, m, dd] = d.split('-').map(Number); return `${dd} ${MONTHS[m - 1]} ${y}`; };
 export const CONSENT_TEXT = "JK may contact me about coaching. My details are kept for up to 12 months if I don't become a client.";
 
 const EXPERIENCE = [['new', 'New to training'], ['some', 'Some experience'], ['regular', 'I train regularly'], ['athlete', 'Competitive athlete']];
 const TIMES = [['early', 'Early mornings'], ['daytime', 'Daytime'], ['evening', 'Evenings'], ['weekend', 'Weekends']];
-const BUDGET = [['under80', 'Up to £80 a month', 8000], ['80to150', '£80 to £150 a month', 12000], ['over150', '£150 or more a month', 18000], ['unsure', 'Not sure yet', 0]];
-export const ANSWER_LABELS = { experience: Object.fromEntries(EXPERIENCE), times: Object.fromEntries(TIMES), budget: Object.fromEntries(BUDGET.map(([k, l]) => [k, l])) };
+/** The amounts the form had before they came from the coach's own prices: an open page may still send one. */
+const OLD_BUDGET = [['under80', 'Up to £80 a month', 8000], ['80to150', '£80 to £150 a month', 12000], ['over150', '£150 or more a month', 18000]];
+const UNSURE = ['unsure', 'Not sure yet', 0];
 
-export const ENQUIRE_CSS = `:root{color-scheme:dark;--bg:#000;--card:#121212;--edge:#222;--line:#333;--text:#f2f2f2;--muted:#c8c8c8;--faint:#888;--accent:#D9D9D9;
---btn-top:#f4f4f4;--btn-bottom:#bdbdbd;--btn-text:#000;--error:#E8816F;--error-wash:rgba(232,129,111,.12);--focus:#D9D9D9}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--text);font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
-main{max-width:640px;margin:0 auto;padding:48px 20px 80px}
-.mark{display:inline-grid;place-items:center;width:56px;height:56px;border:1px solid #999;border-radius:12px;font-weight:600;font-size:22px}
-h1{font-size:32px;line-height:1.15;margin:20px 0 6px;letter-spacing:-.01em}
-.eyebrow{font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:var(--faint);margin:24px 0 0}
-.offer .eyebrow{margin:0}
-p,li{color:var(--muted)}a{color:var(--text)}
-.card{background:var(--card);border:1px solid var(--edge);border-radius:14px;padding:18px 20px;margin:16px 0}
-.offer{border-color:var(--accent)}
-.offer .eyebrow{color:var(--accent)}
-.offer h2{margin:4px 0 2px;font-size:22px}
-.offer .meta{display:flex;flex-wrap:wrap;gap:6px 16px;margin:8px 0 0;font-size:14px;color:var(--muted)}
-.offer .meta b{color:var(--text);font-weight:600}
-form{display:grid;gap:16px}
-label{display:grid;gap:6px;font-weight:600;font-size:15px}
-label .hint{font-weight:400;color:var(--faint);font-size:13px}
-input[type=text],input[type=email],input[type=tel],select,textarea{width:100%;font:inherit;color:var(--text);background:#000;border:1px solid var(--line);border-radius:10px;padding:11px 12px}
-textarea{min-height:96px;resize:vertical}
-input:focus,select:focus,textarea:focus,button:focus{outline:2px solid var(--focus);outline-offset:2px}
-fieldset{border:0;margin:0;padding:0;display:grid;gap:8px}
-legend{font-weight:600;font-size:15px;margin-bottom:6px}
-.choices{display:flex;flex-wrap:wrap;gap:8px}
-.choice{display:inline-flex;align-items:center;gap:8px;font-weight:400;border:1px solid var(--line);border-radius:999px;padding:6px 14px 6px 10px}
-.consent{display:flex;gap:10px;align-items:flex-start;font-weight:400;font-size:14px;color:var(--muted)}
-.consent input{margin-top:4px;width:18px;height:18px;flex:none}
-.hp{position:absolute;left:-10000px;width:1px;height:1px;overflow:hidden}
-.btn{justify-self:start;font:inherit;font-weight:600;border:0;cursor:pointer;padding:12px 24px;border-radius:12px;background:linear-gradient(var(--btn-top),var(--btn-bottom));color:var(--btn-text)}
-.errors{border:1px solid var(--error);background:var(--error-wash);border-radius:12px;padding:10px 14px;color:var(--text)}
-.errors ul{margin:4px 0 0;padding-left:20px}
-.note{font-size:13px;color:var(--faint)}
-.banner{font-size:13px;color:var(--text);border:1px dashed var(--accent);border-radius:10px;padding:8px 12px}
-footer{margin-top:48px;font-size:13px;color:var(--faint)}`;
+/** A budget answer from its own key ('0-8000', '8000-12000', '12000-'), whatever the prices are by now: [key, words, pence a month], or null. */
+function budgetOf(key) {
+  const [, from, to] = /^(\d{1,7})-(\d{0,7})$/.exec(key ?? '') ?? [], a = Number(from), b = Number(to);
+  if (from === undefined || (!a && !b)) return [...OLD_BUDGET, UNSURE].find(([k]) => k === key) ?? null;
+  return [key, !a ? `Up to ${money(b)} a month` : !b ? `${money(a)} or more a month` : `${money(a)} to ${money(b)} a month`, !a ? b : !b ? Math.round(a * 1.2) : Math.round((a + b) / 2)];
+}
+/** The choices of budget: two or three bands that fall between the coach's own prices, as money a month. None when no plan repeats: the question is then left out. */
+function budgetsFor(db, coachId) {
+  const costs = [...new Set(plansFor(db, coachId).filter(p => p.listed && p.prices.length).map(p => { const lead = leadPrice(p.prices); return monthlyOf(lead.pence, lead.every); }).filter(Boolean))].sort((a, b) => a - b);
+  if (!costs.length) return [];
+  const round = (x, step) => Math.round(x / step) * step;
+  const between = i => { const gap = costs[i] - costs[i - 1]; return round((costs[i] + costs[i - 1]) / 2, gap >= 2000 ? 1000 : gap >= 1000 ? 500 : 100); };
+  const cuts = costs.length === 1 ? [Math.ceil(costs[0] / 1000) * 1000] : [...new Set([Math.ceil(costs.length / 3), costs.length - Math.floor(costs.length / 3) || 1].map(i => between(Math.min(i, costs.length - 1))))];
+  return [...[0, ...cuts].map((from, i) => budgetOf(`${from}-${cuts[i] ?? ''}`)), UNSURE];
+}
 
-const page = (status, title, body) => raw(status, {
-  'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': CSP,
+const page = (status, title, body, tone = '') => raw(status, {
+  'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': csp(),
   'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin',
-}, `<!doctype html><html lang="en-GB"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${esc(title)} · JK Performance</title><link rel="stylesheet" href="/enquire.css"></head><body><main><div class="mark">JK</div>${body}
-<footer>JK Performance · <a href="/privacy">Privacy</a> · <a href="/support">Support</a></footer></main></body></html>`);
+}, shortPage({ title, body, tone }));
 
-const notice = (status, eyebrow, title, line) => page(status, title, `<p class="eyebrow">${esc(eyebrow)}</p><h1>${esc(title)}</h1><p>${esc(line)}</p>`);
+/** One thing to say, over a bar: bare, or loaded when an enquiry has just arrived. */
+const notice = (status, title, line, plates = [], more = '') => page(status, title, `<h1>${esc(title)}</h1><p>${esc(line)}${more}</p><p><a class="btn" href="/"><span>Back to the site</span></a></p>${bar(plates)}`);
 
 /** The coach's live, public campaign with this id (through WP4's publicOffers hook), or null. Ended ones are ignored. */
 function publicOffer(db, coachId, campaignId, today) {
@@ -427,49 +413,74 @@ function publicOffer(db, coachId, campaignId, today) {
 
 function offerBlock(o) {
   const when = o.startsOn ? (o.endsOn ? `${shortDay(o.startsOn)} to ${shortDay(o.endsOn)}` : `From ${shortDay(o.startsOn)}`) : o.lengthDays ? `${o.lengthDays} days, starting when you join` : null;
-  return `<section class="card offer" aria-label="Offer"><p class="eyebrow">Register interest</p><h2>${esc(o.name)}</h2>
-${o.tagline ? `<p>${esc(o.tagline)}</p>` : ''}<p class="meta">${when ? `<span><b>Dates</b> ${esc(when)}</span>` : ''}<span><b>Fee</b> ${o.feePence ? esc(money(o.feePence)) : 'Free'}</span>${
-  Number.isFinite(o.placesLeft) && o.placesLeft !== null ? `<span><b>Places left</b> ${esc(o.placesLeft)}</span>` : ''}</p></section>`;
+  const facts = [when && ['Dates', when], ['Fee', o.feePence ? money(o.feePence) : 'Free'], Number.isFinite(o.placesLeft) && ['Places left', o.placesLeft]].filter(Boolean);
+  return `<section class="offer" aria-label="Offer"><p class="tag">Register interest</p><h2 class="cast">${esc(o.name)}</h2>${o.tagline ? `<p>${esc(o.tagline)}</p>` : ''}
+<dl>${facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl></section>`;
 }
 
-function formPage(status, { form, coach, offer, values = {}, errors = [], ref = '', campaign = '' }) {
-  const fields = parse(form.fields, []);
-  const v = k => esc(values[k] ?? '');
-  const sel = (name, opts, label) => `<label>${label}<select name="${name}"><option value="">Choose…</option>${opts.map(([k, l]) => `<option value="${k}"${values[name] === k ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>`;
-  const picked = new Set(values.times ?? []);
-  const parts = [
-    errors.length ? `<div class="errors" role="alert"><b>Please check the form</b><ul>${errors.map(e => `<li>${esc(e)}</li>`).join('')}</ul></div>` : '',
-    `<label>Your name<input type="text" name="name" required maxlength="80" autocomplete="name" value="${v('name')}"></label>`,
-    `<label>E-mail<input type="email" name="email" required maxlength="190" autocomplete="email" value="${v('email')}"></label>`,
-    `<label><span>Phone <span class="hint">Optional</span></span><input type="tel" name="phone" maxlength="24" autocomplete="tel" value="${v('phone')}"></label>`,
-    fields.includes('goal') ? `<label>What would you like to achieve?<textarea name="goal" maxlength="1000">${v('goal')}</textarea></label>` : '',
-    fields.includes('experience') ? sel('experience', EXPERIENCE, 'Your training so far') : '',
-    fields.includes('times') ? `<fieldset><legend>When suits you to train?</legend><div class="choices">${TIMES.map(([k, l]) => `<label class="choice"><input type="checkbox" name="times" value="${k}"${picked.has(k) ? ' checked' : ''}> ${esc(l)}</label>`).join('')}</div></fieldset>` : '',
-    fields.includes('budget') ? sel('budget', BUDGET.map(([k, l]) => [k, l]), 'Budget') : '',
-    `<div class="hp" aria-hidden="true"><label>Website<input type="text" name="website" tabindex="-1" autocomplete="off"></label></div>`,
-    ref ? `<input type="hidden" name="ref" value="${esc(ref)}">` : '',
-    campaign ? `<input type="hidden" name="campaign" value="${esc(campaign)}">` : '',
-    `<label class="consent"><input type="checkbox" name="consent" value="yes" required${values.consent ? ' checked' : ''}> <span>${esc(CONSENT_TEXT)}</span></label>`,
-    `<button class="btn" type="submit">Send enquiry</button>`,
-    ref ? '<p class="note">Referred by a friend? Your referral code is included, so they get the credit.</p>' : '',
-  ];
-  const demo = coach.is_demo ? '<p class="banner">This is the demo studio’s enquiry page. It shows the form but does not accept enquiries.</p>' : '';
-  return page(status, form.title, `<p class="eyebrow">Coaching enquiry</p><h1>${esc(form.title)}</h1>${form.intro ? `<p>${esc(form.intro)}</p>` : ''}${demo}
-${offer ? offerBlock(offer) : ''}<form class="card" method="post" action="/enquire/${esc(form.slug)}" novalidate>${parts.join('\n')}</form>`);
+/** What the page needs to draw a form: what it asks, and the choices. */
+const shapeOf = (f, { interests, budget }) => ({ slug: f.slug, title: f.title, intro: introOf(f), fields: parse(f.fields, []), interests, experience: EXPERIENCE, times: TIMES, budget, consent: CONSENT_TEXT });
+
+/** `errors`: [field, what to do about it]. */
+/** What a link from the price list chose, said above the form; a kind word when it has gone since the link was made. */
+function choseLine({ interests }, { interest, term }) {
+  if (!interest) return '';
+  const [, name, , costs] = interests.find(([k]) => k === interest) ?? [];
+  if (!name) return '<p class="picked">What you chose isn’t on sale any more. Pick something else below, or leave it at “Not sure yet”.</p>';
+  const cost = costs[term] ?? Object.values(costs)[0];
+  return `<p class="picked">You were looking at <b>${esc(name)}</b>${cost ? `, ${esc(cost)}` : ''}. You can change that below.</p>`;
+}
+function formPage(status, { form, coach, offer, choices, values = {}, errors = [], ref = '', campaign = '' }) {
+  const wrong = errors.length ? `<div class="errors" id="form-errors" role="alert"><b>Please check the form</b><ul>${errors.map(([f, e]) => `<li><a href="#f-${f}">${esc(e)}</a></li>`).join('')}</ul></div>` : '';
+  return page(status, form.title, `<div><h1>${esc(form.title)}</h1>${introOf(form) ? `<p>${esc(introOf(form))}</p>` : ''}${
+    coach.is_demo ? '<p class="banner">This is the demo studio’s enquiry page. It shows the form but does not accept enquiries.</p>' : ''}${offer ? offerBlock(offer) : ''}</div>
+<div>${wrong}${status === 200 && !offer ? choseLine(choices, values) : ''}${drawForm(shapeOf(form, choices), { values, bad: errors.map(([f]) => f), ref, campaign, ask: !offer, check: false })}</div>`, 'enquire');
 }
 
-const formFor = (db, slug) => (typeof slug === 'string' && SLUG.test(slug) ? db.prepare('SELECT * FROM lead_forms WHERE slug=? AND active=1').get(slug) : null);
-const gone = () => notice(404, 'Enquiries', 'This page isn’t available', 'The enquiry page you followed is not open right now. Try again later, or contact the coach directly.');
+/** A coach's form: the one they saved, or the standard one until they do; null when they switched it off. */
+function formOfCoach(db, coachId) {
+  const f = db.prepare('SELECT * FROM lead_forms WHERE coach_id=?').get(coachId);
+  if (f) return f.active ? f : null;
+  if (db.prepare('SELECT 1 FROM lead_forms WHERE slug=?').get(DEFAULT_SLUG)) return null; // another coach uses the address
+  return { coach_id: coachId, slug: DEFAULT_SLUG, title: DEFAULT_FORM.title, intro: DEFAULT_FORM.intro, fields: JSON.stringify(DEFAULT_FORM.fields), active: 1 };
+}
+/** The form at an address. The standard address works for the public page's coach before they have saved a form of their own. */
+function formFor(db, config, slug) {
+  if (typeof slug !== 'string' || !SLUG.test(slug)) return null;
+  const f = db.prepare('SELECT * FROM lead_forms WHERE slug=?').get(slug);
+  if (f) return f.active ? f : null;
+  const coachId = slug === DEFAULT_SLUG ? siteCoachId(db, config) : null;
+  const own = coachId ? formOfCoach(db, coachId) : null;
+  return own?.slug === slug ? own : null;
+}
+/** What a plan costs at each frequency, in the words of the page's price list, the price it is known by first. "Ask me" is not a cost. */
+function costOf(p) {
+  if (isPerSession(p)) return { session: `${money(p.sessionPence)} a session` };
+  const lead = leadPrice(p.prices), said = [lead, ...p.prices.filter(x => x !== lead)].filter(x => x?.pence);
+  return Object.fromEntries(said.map(x => [x.every, priceText(x)]));
+}
+/** What someone can say they are interested in: the memberships and one-off packs on sale now. [value, label, pence a month, {frequency: what it costs}] */
+const interestsOf = (db, coachId) => [
+  ...plansFor(db, coachId).filter(p => p.id !== 'none' && p.listed !== false).map(p => [`plan:${p.id}`, p.name, p.prices.length ? worthAMonth(leadPrice(p.prices)) : 0, costOf(p)]),
+  ...hooks('shop').flatMap(([, fn]) => fn(db, coachId, { id: null, role: 'client', coach_id: coachId })).map(p => [`pack:${p.id}`, p.name, 0, { pack: money(nowPence(p)) }])];
+const choicesOf = (db, coachId) => ({ interests: interestsOf(db, coachId), budget: budgetsFor(db, coachId) });
+/** Hook: the public page's enquiry form, or null while it is switched off. */
+const enquiryForm = (db, coachId) => {
+  const f = formOfCoach(db, coachId);
+  return f && { ...shapeOf(f, choicesOf(db, coachId)), ownIntro: introOf(f) !== DEFAULT_FORM.intro,
+    demo: !!db.prepare('SELECT is_demo FROM users WHERE id=?').get(coachId)?.is_demo };
+};
+const gone = () => notice(404, 'This page isn’t available', 'The enquiry page you followed is not open right now. Try again later, or contact the coach directly.');
 const tidyRef = r => (typeof r === 'string' ? r.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 24) : '');
 
 function enquirePage(_req, ctx) {
-  const form = formFor(ctx.db, ctx.params.slug);
+  const form = formFor(ctx.db, ctx.config, ctx.params.slug);
   if (!form) return gone();
   const coach = ctx.db.prepare("SELECT * FROM users WHERE id=? AND role='coach'").get(form.coach_id);
   if (!coach) return gone();
   const today = londonDay(requestNow(ctx));
   const offer = publicOffer(ctx.db, coach.id, ctx.query.campaign, today);
-  return formPage(200, { form, coach, offer, ref: tidyRef(ctx.query.ref), campaign: offer ? offer.id : '' });
+  return formPage(200, { form, coach, offer, choices: choicesOf(ctx.db, coach.id), values: { interest: clip(ctx.query.interest, 64), term: TERMS.includes(ctx.query.term) ? ctx.query.term : '' }, ref: tidyRef(ctx.query.ref), campaign: offer ? offer.id : '' });
 }
 
 /** Does this code belong to one of the coach's referral codes (WP3's table, read only when it exists)? */
@@ -492,27 +503,39 @@ const PRIVATE = /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|::1$|fc|fd|::
 function clientIp(req) {
   const peer = String(req.socket?.remoteAddress ?? '');
   const forwarded = req.headers['cf-connecting-ip'];
-  return String(forwarded && PRIVATE.test(peer) ? forwarded : peer || 'unknown').slice(0, 64);
+  return oneHome(String(forwarded && PRIVATE.test(peer) ? forwarded : peer || 'unknown').slice(0, 64).toLowerCase());
+}
+/** One home or phone holds a whole IPv6 /64 and can send from any address in it, so that much counts as one. */
+function oneHome(ip) {
+  const v4 = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(ip)?.[1];
+  if (v4 || !ip.includes(':')) return v4 ?? ip;
+  const [head, tail] = ip.split('%')[0].split('::').map(s => s.split(':').filter(Boolean));
+  const groups = tail ? [...head, ...Array(Math.max(0, 8 - head.length - tail.length)).fill('0'), ...tail] : head;
+  return `${groups.slice(0, 4).map(g => g.replace(/^0+(?=.)/, '')).join(':')}::/64`;
 }
 
+/** What `term` can say: a frequency, or how something bought on its own is paid for. */
+const TERMS = [...PRICE_IDS, 'session', 'pack'];
+
 function enquireSubmit(req, ctx) {
-  const form = formFor(ctx.db, ctx.params.slug);
+  const form = formFor(ctx.db, ctx.config, ctx.params.slug);
   if (!form) return gone();
   const coach = ctx.db.prepare("SELECT * FROM users WHERE id=? AND role='coach'").get(form.coach_id);
   if (!coach) return gone();
-  if (coach.is_demo) return notice(403, 'Demo', 'This is a demo page', 'The demo studio shows the enquiry form but does not take enquiries. Nothing you typed was kept.');
+  if (coach.is_demo) return notice(403, 'This is a demo page', 'The demo studio shows the enquiry form but does not take enquiries. Nothing you typed was kept.');
   const ip = clientIp(req);
-  // Per address, and an overall cap per form, so a flood (spoofed addresses included) can't fill the pipeline.
-  if (!limit(`enquire:${form.slug}:${ip}`, { max: 5, perMs: 3_600_000 }) || !limit(`enquire:${form.slug}`, { max: 30, perMs: 3_600_000 })) {
-    return notice(429, 'Enquiries', 'Too many enquiries', 'We’ve had several enquiries from this connection in the last hour. Please try again a little later.');
+  // Every post counts against its address. The overall cap, below, counts only enquiries about to be kept, so junk can't close the form to everyone else.
+  const orWrite = ctx.config.supportEmail ? ` Or email me at ${mailto(ctx.config)}.` : '';
+  if (!limit(`enquire:${form.slug}:${ip}`, { max: 5, perMs: 3_600_000 })) {
+    return notice(429, 'Give it an hour.', 'The form has been sent several times from your connection, so it’s resting. Your last enquiry was not sent. Please try again in an hour.', [], orWrite);
   }
   if (!String(req.headers['content-type'] ?? '').toLowerCase().startsWith('application/x-www-form-urlencoded')) {
-    return notice(415, 'Enquiries', 'That didn’t work', 'Please send the enquiry from the form on this page.');
+    return notice(415, 'That didn’t work', 'Please send the enquiry from the form on this page.');
   }
   const p = new URLSearchParams(ctx.rawBody ? ctx.rawBody.toString('utf8') : '');
   const now = requestNow(ctx);
   const today = londonDay(now);
-  const thanks = () => notice(200, 'Thank you', 'Thanks, JK will be in touch within a day', 'Your enquiry has arrived. Keep an eye on your inbox (and your spam folder, just in case).');
+  const thanks = () => notice(200, 'Thank you. I have it.', 'Your enquiry has arrived. I read every one myself and reply by email, so keep an eye on your inbox, and your spam folder just in case.', ['Your enquiry']);
   // A filled honeypot is a bot: thank it, keep nothing.
   if (clip(p.get('website'), 200)) return thanks();
   const fields = parse(form.fields, []);
@@ -521,20 +544,32 @@ function enquireSubmit(req, ctx) {
     goal: fields.includes('goal') ? clip(p.get('goal'), 1000) : '',
     experience: fields.includes('experience') && EXPERIENCE.some(([k]) => k === p.get('experience')) ? p.get('experience') : '',
     times: fields.includes('times') ? [...new Set(p.getAll('times').filter(t => TIMES.some(([k]) => k === t)))] : [],
-    budget: fields.includes('budget') && BUDGET.some(([k]) => k === p.get('budget')) ? p.get('budget') : '',
-    consent: p.get('consent') === 'yes',
+    budget: fields.includes('budget') && budgetOf(p.get('budget')) ? p.get('budget') : '',
+    consent: p.get('consent') === 'yes', interest: clip(p.get('interest'), 64), term: TERMS.includes(p.get('term')) ? p.get('term') : '',
   };
   const ref = tidyRef(p.get('ref'));
   const offer = publicOffer(ctx.db, coach.id, clip(p.get('campaign'), 64), today);
   const errors = [];
-  if (!values.name) errors.push('Tell us your name.');
-  if (!EMAIL.test(values.email)) errors.push('Add an e-mail address we can reply to.');
-  if (values.phone && !PHONE.test(values.phone)) errors.push('The phone number can hold digits, spaces and + ( ) - only.');
-  if (!values.consent) errors.push('Tick the box to say JK may contact you about coaching.');
-  if (errors.length) return formPage(400, { form, coach, offer, values, errors, ref, campaign: offer ? offer.id : '' });
+  if (!values.name) errors.push(['name', 'Tell me your name.']);
+  if (!EMAIL.test(values.email)) errors.push(['email', 'Add an email address I can reply to.']);
+  if (values.phone && !PHONE.test(values.phone)) errors.push(['phone', 'The phone number can hold digits, spaces and + ( ) - only.']);
+  if (!values.consent) errors.push(['consent', 'Tick the box to say JK may contact you about coaching.']);
+  if (errors.length) return formPage(400, { form, coach, offer, choices: choicesOf(ctx.db, coach.id), values, errors, ref, campaign: offer ? offer.id : '' });
+
+  // Spoofed addresses included, a flood can't fill the pipeline.
+  if (!limit(`enquire:${form.slug}`, { max: 30, perMs: 3_600_000 })) {
+    return notice(429, 'Too many at once.', 'A lot of enquiries have arrived in the last hour, so yours was not sent. Please try again a little later.', [], orWrite);
+  }
 
   const referral = referralCodeKnown(ctx.db, coach.id, ref);
-  const answers = Object.fromEntries(Object.entries({ goal: values.goal, experience: values.experience, times: values.times, budget: values.budget })
+  const interests = interestsOf(ctx.db, coach.id), interest = interests.find(([k]) => k === values.interest);
+  // `term`, how often they would pay, comes with a choice made in the price list: the answer then says the price they were looking at,
+  // which is the plan's own first price when it has none that often.
+  const costs = values.term ? interest?.[3] ?? {} : {}, term = costs[values.term] ? values.term : Object.keys(costs)[0], cost = costs[term];
+  // Taken off sale while the form was open: the coach still hears that something was chosen, by name when it has one.
+  const past = !interest && values.interest ? allPlansFor(ctx.db, coach.id).find(p => p.id !== 'none' && `plan:${p.id}` === values.interest)?.name : null;
+  const wants = interest ? (cost ? `${interest[1]}, ${cost}` : interest[1]) : past ? `${past}, not on sale now` : null, budget = budgetOf(values.budget);
+  const answers = Object.fromEntries(Object.entries({ interest: wants, term: cost ? term : '', goal: values.goal, experience: values.experience, times: values.times, budget: budget?.[1] })
     .filter(([, x]) => (Array.isArray(x) ? x.length : x)));
   tx(ctx.db, () => {
     const lead = createLead(ctx.db, coach.id, {
@@ -542,7 +577,7 @@ function enquireSubmit(req, ctx) {
       source: referral ? 'referral' : 'enquiryForm',
       sourceDetail: offer ? `campaign:${offer.name}`.slice(0, 120) : referral ? `code:${ref}` : '',
       referralCode: ref || null, campaignId: offer ? offer.id : null,
-      valuePence: BUDGET.find(([k]) => k === values.budget)?.[2] ?? 0,
+      valuePence: interest?.[2] || (budget?.[2] ?? 0),
       answers, consentAt: now.toISOString(),
     }, { activity: offer ? `Enquiry form: ${offer.name}` : referral ? `Enquiry form, referred with ${ref}` : 'Enquiry form', now });
     const prefsOn = coachPref(ctx.db, coach.id, 'notify.prefs', {});
@@ -553,7 +588,7 @@ function enquireSubmit(req, ctx) {
       notifyCoach(ctx.db, ctx.config, coach.id, recent > 3
         ? { kind: 'lead', title: 'New enquiries', body: `${recent} enquiries in the last hour. Open the pipeline to sort them.`, path: '/pipeline', icon: 'person_add', tone: 'attention',
           dedupe: `leadflood:${coach.id}:${now.toISOString().slice(0, 13)}`, now }
-        : { kind: 'lead', title: `New enquiry: ${values.name}`, body: offer ? `Interested in ${offer.name}` : values.goal ? values.goal.slice(0, 140) : SOURCE_LABEL[lead.source],
+        : { kind: 'lead', title: `New enquiry: ${values.name}`, body: offer || wants ? `Interested in ${offer?.name ?? wants}` : values.goal ? values.goal.slice(0, 140) : SOURCE_LABEL[lead.source],
           path: `/pipeline/${lead.id}`, icon: 'person_add', tone: 'attention', dedupe: `lead:${lead.id}`, now });
     }
   });
@@ -752,10 +787,10 @@ export const feature = {
     r.add('POST', '/api/leads/:id/move', moveLead);
     r.add('POST', '/api/leads/:id/activities', addActivity);
     r.add('POST', '/api/leads/:id/convert', convertLead);
-    r.add('GET', '/enquire.css', () => raw(200, { 'content-type': 'text/css; charset=utf-8', 'cache-control': 'public, max-age=3600', 'x-content-type-options': 'nosniff' }, ENQUIRE_CSS), { public: true });
     r.add('GET', '/enquire/:slug', enquirePage, { public: true });
     r.add('POST', '/enquire/:slug', enquireSubmit, { public: true, rawBody: 8192 });
   },
+  enquiryForm,
   clocks: [{ id: 'lead.purge', everyMs: 6 * 3_600_000, run: (db, _config, now) => purgeLeads(db, now) }],
   on: { 'client.joined': onClientJoined },
   emits: {

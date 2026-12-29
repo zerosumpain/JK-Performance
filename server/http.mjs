@@ -6,6 +6,10 @@
 export function fail(status, message) {
   throw Object.assign(new Error(message), { status });
 }
+/** The same, with more for the caller to show beside `error` (who is on the plan being deleted). */
+export function failWith(status, message, extra) {
+  throw Object.assign(new Error(message), { status, extra });
+}
 
 export const raw = (status, headers, body) => ({ __raw: true, status, headers, body });
 

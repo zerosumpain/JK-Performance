@@ -662,7 +662,11 @@ function saveCampaign(_req, ctx) {
       const guideId = optId(a.guideId, `${at}.guideId`);
       if (guideId && !guideOk(guideId)) fail(400, `${at}.guideId is not one of your guides`);
       let linkRef = optId(a.linkRef, `${at}.linkRef`);
-      if (linkRef && /^p_/.test(linkRef) && !db.prepare('SELECT 1 FROM programs WHERE id=? AND coach_id=?').get(linkRef, ctx.user.id)) fail(400, `${at}.linkRef is not one of your programs`);
+      if (linkRef && /^p_/.test(linkRef)) {
+        const owner = db.prepare('SELECT coach_id FROM programs WHERE id=?').get(linkRef)?.coach_id;
+        if (!owner) linkRef = null; // deleted since: the activity stays, without it
+        else if (owner !== ctx.user.id) fail(400, `${at}.linkRef is not one of your programs`);
+      }
       if (linkRef && /^ck_/.test(linkRef) && !kitKeys.has(linkRef)) fail(400, `${at}.linkRef is not kit of this campaign`);
       const blocks = a.blocks === undefined || a.blocks === null ? null : validateBlocks(a.blocks, { db, coachId: ctx.user.id, name: `${at}.blocks` });
       return { id: a.id ?? null, phaseId, day: intIn(a.day, `${at}.day`, 0, L - 1), title: str(a.title, `${at}.title`, { max: 120 }), kind: oneOf(a.kind ?? 'task', `${at}.kind`, KINDS),

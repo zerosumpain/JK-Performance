@@ -4,7 +4,8 @@
  * join, fee and code, the invitation preview) tabs.
  */
 import {
-  api, avatar, clients as loadClients, confirmBox, fill, fmtDay, fmtRelative, foundationApi, go, hasFeature, h, icon, link, ring, switchRow, toast,
+  api, avatar, clients as loadClients, confirmBox, errorLine, failed, fill, fmtDay, fmtRelative, foundationApi, go,
+  h, hasFeature, icon, link, ring, switchRow, toast,
 } from './core.js';
 import { composer } from './composer.js';
 import { enc, enrolPill, money, plural } from './f-campaigns-common.js';
@@ -19,13 +20,13 @@ function composeSheet(title, detail, initial, send) {
     const c = composer({ placeholder: 'Write to them…', initial, label: title, onSend: async ({ text }) => { await send(text); close(); } });
     body.append(h('p', { class: 'small muted' }, detail), c.el);
     requestAnimationFrame(() => c.focus());
-  });
+  }, { guard: true });
 }
 
 export async function renderBoard(box, ctx) {
   box.append(skeleton('card', { rows: 6 }));
   let b;
-  try { b = await api('GET', `/api/campaigns/${enc(ctx.id)}/board`); } catch (err) { fill(box, h('p', { class: 'error' }, err.message)); return; }
+  try { b = await api('GET', `/api/campaigns/${enc(ctx.id)}/board`); } catch (err) { fill(box, failed(err, () => { box.replaceChildren(); renderBoard(box, ctx); })); return; }
   if (!ctx.view.fresh()) return;
   const c = b.campaign;
   const active = b.clients.filter(r => ['active', 'paused', 'completed'].includes(r.enrolment.status));
@@ -75,7 +76,7 @@ export async function renderBoard(box, ctx) {
         h('td', null, r.behind ? h('span', { class: 'cg-pace bad' }, icon('flag', 14), `${r.pace}% · behind`) : e.status === 'paused' ? h('span', { class: 'cg-pace' }, icon('pause_circle', 14), 'Paused') : h('span', { class: 'cg-pace ok' }, icon('check', 14), `${r.pace}%`)),
         h('td', { class: 'r t-num' }, String(r.points)),
         h('td', { class: 'r t-num' }, money(r.spentPence)),
-        invoices.size ? h('td', null, inv ? link(`/billing/invoices/${enc(inv.id)}`, { class: 'cg-inv' }, icon('receipt_long', 14), inv.status ?? 'Invoice') : h('span', { class: 'faint' }, e.feePence ? '—' : 'No fee')) : null);
+        invoices.size ? h('td', null, inv ? link(`/billing/invoices/${enc(inv.id)}`, { class: 'cg-inv' }, icon('receipt_long', 14), inv.status ?? 'Invoice') : h('span', { class: 'faint' }, e.feePence ? '–' : 'No fee')) : null);
     }))));
   drawMatrix();
   if (c.feePence && await hasFeature('billing')) {
@@ -149,7 +150,7 @@ export async function renderEnrol(box, ctx) {
       try {
         const r = await api('POST', `/api/campaigns/${enc(ctx.id)}/invitation-preview`, { clientId: first, startOn: state.startOn || undefined, discountCode: state.code || undefined, discountPence: state.discountPence || undefined });
         fill(preview, r.text.split('\n').map(line => h('p', null, line.replace(/https?:\/\/\S+/, '[private plan link]'))));
-      } catch (err) { fill(preview, h('p', { class: 'error' }, err.message)); }
+      } catch (err) { fill(preview, errorLine(err)); }
     }, 250);
   };
   const count = () => (state.who === 'clients' ? state.ids.size : null);
@@ -229,8 +230,7 @@ export async function renderEnrol(box, ctx) {
         c.feePence ? switchRow('Raise an invoice when they accept', state.invoice, v => { state.invoice = v; }, { detail: 'Nothing is charged on invitation.' }) : null,
         hasPrograms ? switchRow('Lay the linked programs', state.lay, v => { state.lay = v; }, { detail: 'On acceptance, workout programs go on their calendar as drafts for you to publish.' }) : null)),
     h('aside', { class: 'cg-enrol-side' },
-      h('div', { class: 'cg-preview-label' }, icon('chat_bubble', 14), 'The invitation, as they get it'),
-      h('div', { class: 'cg-thread' }, h('div', { class: 'cg-thread-who' }, avatar('JK', 26, { coach: true }), h('span', null, 'Coach JK')), preview),
+      h('div', { class: 'cg-thread' }, h('div', { class: 'cg-preview-label' }, icon('chat_bubble', 16), 'The invitation, as they get it'), h('div', { class: 'cg-thread-who' }, avatar('JK', 26, { coach: true }), h('span', null, 'Coach JK')), preview),
       sendBtn)));
   drawWho(); drawPeople(); drawSend(); refreshPreview();
 }

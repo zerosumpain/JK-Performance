@@ -8,10 +8,11 @@
  */
 import { canRecord, recorder } from './f-voice.js';
 import {
-  DAYS, api, apiBlob, apiUpload, busy, button, card, clearDraft, confirmBox, emptyCard, errorLine, field, fill, fmtShort,
-  fmtTime, fmtWhen, h, icon, loading, londonParts, mondayOf, parseDay, q, readDraft, segmented, sheet, toast, todayLondon,
-  weekDots, writeDraft,
+  api, apiBlob, apiUpload, busy, button, card, clearDraft, confirmBox, DAYS, emptyCard, failed, fault, field, fill,
+  fmtShort, fmtTime, fmtWhen, h, icon, londonParts, mondayOf, parseDay, q, readDraft, segmented, sheet, toast,
+  todayLondon, weekDots, writeDraft,
 } from './core.js';
+import { skeleton } from './ui.js';
 
 const enc = encodeURIComponent;
 const weekdayOf = s => DAYS[parseDay(s).getUTCDay()];
@@ -19,11 +20,11 @@ const FIELDS = ['headline', 'keep', 'adjust', 'question'];
 const draftKey = (clientId, week, kind, id) => `jk.desk.letter.${clientId}.${kind === 'milestone' ? (id || 'new') : week}`;
 const MAX_SECONDS = 90;
 
-/** "Delivered · read", "Scheduled · Mon 23 Nov 07:00", "Draft". */
+/** "delivered, read", "Scheduled · Mon 23 Nov 07:00", "Draft". */
 export function letterState(r) {
   if (!r.id) return 'Not started';
   if (r.letterStatus === 'scheduled') return `Scheduled · ${r.deliverAt ? `${weekdayOf(londonParts(r.deliverAt).day)} ${fmtWhen(r.deliverAt)}` : 'Monday 07:00'}`;
-  if (r.letterStatus === 'published' || r.status === 'published') return `Delivered · ${r.answer ? 'answered' : r.readAt ? 'read' : 'not read yet'}`;
+  if (r.letterStatus === 'published' || r.status === 'published') return `delivered, ${r.answer ? 'answered' : r.readAt ? 'read' : 'not read yet'}`;
   return 'Draft';
 }
 
@@ -61,6 +62,8 @@ export function letterComposer(ctx, opts = {}) {
   const first = ctx.first();
   const flag = { changed: false };
   return sheet(`Letter to ${first}`, (body, close) => {
+    // The words are kept in this browser as they are typed; only a new recording would be lost.
+    close.changed = () => mediaId !== (report?.mediaId ?? null);
     let kind = opts.kind || 'weekly';
     let report = null, base = null, saving = false;
     let mediaId = null, mediaKind = null, mediaDuration = null, mediaUrl = null, localUrl = null;
@@ -68,7 +71,7 @@ export function letterComposer(ctx, opts = {}) {
     const urls = [];
 
     const kindBox = h('div');
-    const context = h('div', { class: 'lc-context' }, loading());
+    const context = h('div', { class: 'lc-context' }, skeleton('card', { rows: 4 }));
     const status = h('div');
     const restored = h('p', { class: 'small lc-restored' });
     const milestoneBox = h('div');
@@ -170,7 +173,7 @@ export function letterComposer(ctx, opts = {}) {
         capSec: MAX_SECONDS, fileAccept: 'audio/*,video/mp4,.m4a,.mp4',
         actions: (blob, secs, { type }) => h('button', { type: 'button', class: 'btn primary', onclick: async e => {
           const mime = blob instanceof File ? mimeOf(blob) : (type || blob.type || 'application/octet-stream').split(';')[0];
-          if (!mime) { fill(upStatus, errorLine('Choose an audio recording or an .mp4 video.')); return; }
+          if (!mime) { fault(upStatus, 'Choose an audio recording or an .mp4 video.'); return; }
           await busy(e.currentTarget, upStatus, () => take(blob, secs ?? null, mime));
         } }, icon('check', 18), 'Use this note'),
       });
@@ -179,7 +182,7 @@ export function letterComposer(ctx, opts = {}) {
         const chosen = file.files?.[0];
         if (!chosen) return;
         const mime = mimeOf(chosen);
-        if (!mime) { fill(upStatus, errorLine('Choose an audio recording or an .mp4 video.')); return; }
+        if (!mime) { fault(upStatus, 'Choose an audio recording or an .mp4 video.'); return; }
         await busy(file, upStatus, async () => take(chosen, await durationOf(chosen, mime), mime));
       });
       fill(mediaBox, field('Voice or video note', rec, `${prompt} Record up to 90 seconds.`),
@@ -229,7 +232,7 @@ export function letterComposer(ctx, opts = {}) {
 
     async function load(o) {
       report = null; base = null;
-      fill(context, loading()); fill(status); showRestored(false);
+      fill(context, skeleton('card', { rows: 4 })); fill(status); showRestored(false);
       for (const k of FIELDS) f[k].el.value = '';
       sync();
       try {
@@ -260,7 +263,7 @@ export function letterComposer(ctx, opts = {}) {
         showRestored(start !== base);
         drawKind(); drawMilestones(); drawMedia(); drawRhythm(); drawContext(r);
       } catch (err) {
-        fill(context, errorLine(err));
+        fill(context, failed(err, () => load(o)));
       }
       sync();
     }
@@ -289,7 +292,7 @@ export function letterComposer(ctx, opts = {}) {
         showRestored(false);
         fill(status, h('p', { class: 'ok' }, 'Draft saved.'));
       } catch (err) {
-        fill(status, errorLine(err));
+        fault(status, err);
       }
       saving = false; sync();
     }
@@ -302,7 +305,7 @@ export function letterComposer(ctx, opts = {}) {
         clearDraft(key());
         close(true);
       } catch (err) {
-        fill(status, errorLine(err));
+        fault(status, err);
       }
     }
 
@@ -327,7 +330,7 @@ export function letterComposer(ctx, opts = {}) {
 export async function lettersSection(box, ctx) {
   const list = h('div');
   fill(box, list);
-  fill(list, loading());
+  fill(list, skeleton('lines', { rows: 5 }));
   const again = () => lettersSection(box, ctx);
   const open = async opts => { await letterComposer(ctx, opts); if (ctx.view.fresh()) again(); };
   try {
@@ -336,19 +339,17 @@ export async function lettersSection(box, ctx) {
     const current = d.reports.find(r => r.week === d.suggestedWeek && r.kind !== 'milestone');
     fill(list,
       h('div', { class: 'row lc-write' },
-        h('button', { class: 'btn primary', type: 'button', onclick: () => open(current ? { id: current.id } : { week: d.suggestedWeek }) }, icon('letter', 20),
-          `${current ? 'Open' : 'Write'} the letter · week of ${fmtShort(d.suggestedWeek)}`),
-        button(h('span', { class: 'row gap4' }, icon('milestone', 18), 'Milestone letter'), () => open({ kind: 'milestone' }))),
+        button(`${current ? 'Open' : 'Write'} the letter for ${fmtShort(d.suggestedWeek)}`, () => open(current ? { id: current.id } : { week: d.suggestedWeek })),
+        button('Mark a milestone', () => open({ kind: 'milestone' }))),
       d.reports.length
-        ? card({ class: 'flush' }, d.reports.map(r => h('button', { class: 'lc-item', type: 'button', onclick: () => open({ id: r.id }) },
-          h('span', { class: r.kind === 'milestone' ? 'tone-accent' : 'muted' }, icon(r.kind === 'milestone' ? 'milestone' : 'letter', 20)),
+        ? h('div', { class: 'cl-rowlist' }, d.reports.map(r => h('button', { class: 'lc-item', type: 'button', onclick: () => open({ id: r.id }) },
           h('div', { class: 'grow' },
             h('div', { class: 'lc-item-head' }, r.headline || r.summary?.split('\n')[0] || 'Untitled'),
-            h('div', { class: 'small muted' }, [r.kind === 'milestone' ? 'Milestone' : `Week of ${fmtShort(r.week)}`, letterState(r), r.mediaId ? 'with a note' : null].filter(Boolean).join(' · ')),
-            r.answer ? h('div', { class: 'small lc-answer' }, h('span', { class: 'muted' }, 'Answer: '), r.answer) : null),
-          h('span', { class: 'muted' }, icon('chevron', 18)))))
+            h('div', { class: 'small muted' }, [r.kind === 'milestone' ? 'Milestone' : `Week of ${fmtShort(r.week)}`, letterState(r), r.mediaId ? 'with a note' : null].filter(Boolean).join(', ')),
+            r.answer ? h('div', { class: 'lc-answer' }, h('span', { class: 'muted' }, 'Answer: '), r.answer) : null),
+          icon('chevron', 20))))
         : emptyCard('letter', 'No letters yet.', 'The first one explains the day rule: a day counts once the minimum is met.'));
   } catch (err) {
-    if (ctx.view.fresh()) fill(list, errorLine(err), button('Try again', again, { small: true }));
+    if (ctx.view.fresh()) fill(list, failed(err, again));
   }
 }

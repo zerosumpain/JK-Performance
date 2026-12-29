@@ -1,0 +1,41 @@
+/* The Website page (f-website.js). */
+.ws-parts{background:var(--tile);border-radius:var(--r)}
+.ws-part{display:grid;grid-template-columns:minmax(0,300px) minmax(0,1fr) auto;align-items:center;gap:24px;width:100%;min-height:76px;padding:14px var(--pad);border:0;border-top:1px solid var(--hairline);background:none;color:var(--text);font:inherit;text-align:left;cursor:pointer}
+.ws-part:first-child{border-top:0}
+.ws-part:hover{background:var(--tile-hover)}
+.ws-part:focus-visible{box-shadow:inset 0 0 0 3px var(--text)}
+.ws-part-text{color:var(--text-secondary)}
+.ws-part>.icon{color:var(--text-secondary)}
+.ws-body{display:grid;gap:var(--gap)}
+.ws-photos .slab-head{margin:0;align-items:flex-start}
+.ws-photos .slab-head p{margin:6px 0 0}
+.ws-file{position:absolute;width:1px;height:1px;opacity:0}
+.ws-photos:has(.ws-file:focus-visible) label.btn{box-shadow:var(--focus)}
+label.btn{margin:0}
+.ws-grid{list-style:none;margin:20px 0 0;padding:0;display:grid;gap:20px var(--gap);grid-template-columns:repeat(auto-fill,minmax(200px,1fr))}
+.ws-grid li{display:grid;gap:var(--gap);justify-items:start}
+.ws-photo{width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:var(--r) var(--r) 0 0;background:var(--raised)}
+.ws-auto{display:grid;gap:var(--gap);grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
+.ws-links{margin-top:18px}
+/* The row's own buttons sit beside the name, so the fields under it have the full width */
+.ui-row-item:has(>.grow>.ws-service){position:relative}
+.ui-row-item:has(>.grow>.ws-service)>.ui-row-acts{position:absolute;top:14px;right:14px}
+.ws-service summary{padding-right:calc(100px + var(--gap))}
+/* A service, folded to its name and price until it is opened */
+.ws-service summary{display:flex;align-items:center;gap:12px;min-height:44px;cursor:pointer;list-style:none}
+.ws-service summary::-webkit-details-marker{display:none}
+.ws-service summary>span{display:grid;gap:2px;min-width:0;overflow-wrap:anywhere}
+.ws-service summary .icon{flex:none;color:var(--text-secondary);transition:transform var(--dur-fast) var(--press)}
+.ws-service[open] summary .icon{transform:rotate(90deg)}
+.ws-service.off summary>span{opacity:.62}
+.ws-service>.field:first-of-type{margin-top:14px}
+@media (max-width:820px){.ws-foot{flex-direction:column-reverse;align-items:stretch}.ws-foot .row{display:grid;grid-template-columns:1fr 1fr}}
+.ws-service .switch{padding:8px 0;min-height:52px}
+@media (max-width:820px){
+  .ws-body{margin:0 calc(var(--gutter)*-1)}
+  .ws-body .slab,.ws-parts{border-radius:0}
+  .ws-body>.muted{padding:0 var(--gutter)}
+  .ws-part{grid-template-columns:minmax(0,1fr) auto;gap:2px 16px;min-height:72px}
+  .ws-part>.ws-part-text{grid-row:2}
+  .ws-part>.icon{grid-area:1/2/3/3}
+}

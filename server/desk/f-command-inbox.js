@@ -5,11 +5,13 @@
  * notes open the thread (threadPane, with the composer and its tools); check-ins
  * and forms open a review view whose "Mark reviewed" calls the existing review
  * endpoints; anything a feature provides opens a card with that item's actions.
- * Done and snooze are optimistic, with Undo. Keys: j/k move, Enter opens,
+ * `/inbox?open=<key>` opens one item, and answering it goes back to where the
+ * link was. Done and snooze are optimistic, with Undo. Keys: j/k move, Enter opens,
  * e done, s snooze, r reply, x select. Below 1100 px one pane shows at a time.
  */
 import {
-  api, avatar, clients, fill, firstName, fmtDay, fmtRelative, go, h, icon, isSimple, link, refreshBadges, route, setCrumbs, toast,
+  api, avatar, clients, failed, fill, firstName, fmtDay, fmtRelative, go, h, icon, isSimple, link, pill,
+  refreshBadges, route, setCrumbs, toast,
 } from './core.js';
 import { invalidate, londonAt, londonNow, onRefresh } from './f-command-core.js';
 import { markAllDone } from './f-command.js';
@@ -25,8 +27,8 @@ const FILTERS = [
 ];
 const KIND_LABEL = { message: 'Message', voice: 'Voice note', checkin: 'Check-in', form: 'Form', flag: 'Flag', draft: 'Draft', lead: 'Lead', waitlist: 'Waitlist', testimonial: 'Testimonial' };
 const EMPTY = {
-  all: ['Inbox zero.', 'Go coach someone.'], snoozed: ['Nothing snoozed.', 'Press s on an item to bring it back later.'],
-  done: ['Nothing done yet.', 'Press e on an item to clear it. A new message reopens a thread.'], flag: ['No flags.', 'No pain or health flags waiting. Good.'],
+  all: ['Nothing waiting', 'You have dealt with everything people sent.'], snoozed: ['Nothing snoozed', 'Snooze an item and it comes back when you say.'],
+  done: ['Nothing done yet', 'What you mark done moves here. A new message brings a conversation back.'], flag: ['No flags', 'Nobody has reported pain or a health worry.'],
 };
 const typing = el => el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
 
@@ -53,22 +55,24 @@ route('/inbox/:filter?', async (el, params, view) => {
   clients().catch(() => null);
 
   let items = [], counts = null, cursor = null, opened = null;
+  let asked = view.query.get('open'); // the one item a link asked for
   const checked = new Set();
   const filterNav = h('nav', { class: 'cmd-ib-filters', 'aria-label': 'Inbox filters' });
   const bulk = h('div', { class: 'cmd-ib-bulk', hidden: true, role: 'region', 'aria-label': 'Selected items' });
-  const listEl = h('ul', { class: 'cmd-ib-list', role: 'listbox', 'aria-label': 'Inbox items', tabindex: '0' });
+  const listEl = h('ul', { class: 'cmd-ib-list', 'aria-label': 'Inbox items' });
   const listBox = h('div', { class: 'cmd-ib-listbox' }, bulk, h('div', { class: 'cmd-ib-scroll' }, listEl));
   const detail = h('section', { class: 'cmd-ib-detail', 'aria-label': 'Item' });
-  const layout = h('div', { class: 'cmd-ib' }, filterNav, splitView({ key: 'inbox', panes: [listBox, detail], initial: 400, min: 300, max: 560 }));
-  el.append(
-    pageHead({
-      eyebrow: 'Command', title: isSimple() ? 'Messages' : 'Inbox', accent: isSimple() ? null : filter === 'all' ? null : FILTERS.find(f => f[0] === filter)[1].toLowerCase(),
-      sub: isSimple() ? 'Everything waiting for you. Mark it done when you have dealt with it.' : 'Everything clients send you, in one list. Clear it, snooze it, or act on it.',
-      actions: [
-        isSimple() ? null : h('span', { class: 'cmd-ib-keys', 'aria-hidden': 'true' }, kbd('j'), kbd('k'), ' move ', kbd('e'), ' done ', kbd('s'), ' snooze ', kbd('r'), ' reply'),
-        h('button', { type: 'button', class: 'btn', onclick: () => markAllDone().catch(err => toast(err.message, { error: true })) }, icon('done_all', 18), 'Mark all done'),
-      ],
-    }),
+  const layout = h('div', { class: `cmd-ib${isSimple() ? ' simple' : ''}` }, filterNav, splitView({ key: 'inbox', panes: [listBox, detail], initial: 400, min: 300, max: 560 }));
+  const head = pageHead({
+    eyebrow: 'Command', title: isSimple() ? 'Messages' : 'Inbox',
+    sub: isSimple() ? null : 'Everything clients send you, in one list. Clear it, snooze it, or act on it.',
+    actions: [
+      isSimple() ? null : h('span', { class: 'cmd-ib-keys', 'aria-hidden': 'true' }, kbd('j'), kbd('k'), ' move ', kbd('e'), ' done ', kbd('s'), ' snooze ', kbd('r'), ' reply'),
+      h('button', { type: 'button', class: 'btn', onclick: () => markAllDone().catch(err => toast(err.message, { error: true })) }, icon('done_all', 18), 'Mark all done'),
+    ],
+  });
+  if (isSimple()) head.classList.add('msg-head');
+  el.append(head,
     ...(isSimple() ? [messageTabs('todo')] : []), layout);
 
   // Sub-views for the detail pane: a thread's polling stops when another item opens.
@@ -97,37 +101,47 @@ route('/inbox/:filter?', async (el, params, view) => {
   function rowEl(item) {
     const c = item.client;
     const sel = cursor === item.key;
-    const box = h('input', { type: 'checkbox', class: 'cmd-ib-check', 'aria-label': `Select ${item.title}`, checked: checked.has(item.key), tabindex: '-1',
-      onclick: e => { e.stopPropagation(); toggleCheck(item.key); } });
+    const box = h('input', { type: 'checkbox', class: 'cmd-ib-check', 'aria-label': `Select ${item.title}`, checked: checked.has(item.key),
+      onchange: () => toggleCheck(item.key) });
     const age = item.status === 'snoozed' ? `until ${fmtWhen(item.snoozeUntil)}` : fmtRelative(item.at);
     return h('li', {
       class: `cmd-ib-row ib-row-${item.tone}${sel ? ' sel' : ''}${opened === item.key ? ' open' : ''}${checked.has(item.key) ? ' checked' : ''}`,
-      role: 'option', 'aria-selected': String(sel), id: `ib-${cssId(item.key)}`, 'data-key': item.key,
-      onclick: () => { cursor = item.key; open(item); },
+      'data-key': item.key,
     },
-    box,
-    c ? avatar(c.initials || c.name, 36) : h('span', { class: 'avatar cmd-ib-noav' }, icon(item.icon || 'inbox', 18)),
+    h('label', { class: 'cmd-ib-pickone' }, box),
+    c ? avatar(c.initials || c.name, 44) : h('span', { class: 'avatar cmd-ib-noav' }, icon(item.icon || 'inbox', 18)),
     h('span', { class: 'cmd-ib-text' },
-      h('span', { class: 'cmd-ib-line1' }, h('span', { class: 'strong clamp1' }, c?.name || item.title),
-        item.tone === 'urgent' ? h('span', { class: 'cmd-flag tone-urgent' }, icon('healing', 13), 'Urgent') : null,
+      // One button per row, named by who and what; it covers the row, so anywhere on it opens the item.
+      h('span', { class: 'cmd-ib-line1' }, h('button', { type: 'button', class: 'cmd-ib-open strong clamp1', 'aria-current': sel ? 'true' : null, 'aria-label': c ? `${c.name}: ${item.title}` : item.title, onclick: () => { cursor = item.key; open(item); } }, c?.name || item.title),
+        item.tone === 'urgent' ? pill('Urgent', 'urgent') : null,
         h('span', { class: 'cmd-ib-age' }, age)),
-      h('span', { class: 'cmd-ib-title' }, h('span', { class: `cmd-ib-kind ib-${item.tone}`, title: KIND_LABEL[item.kind] || item.kind }, icon(item.icon || 'inbox', 14)),
+      h('span', { class: 'cmd-ib-title' }, h('span', { class: `cmd-ib-kind ib-${item.tone}`, title: KIND_LABEL[item.kind] || item.kind }, icon(item.icon || 'inbox', 18)),
         h('span', { class: 'clamp1' }, c ? item.title : KIND_LABEL[item.kind] || item.kind)),
       item.preview ? h('span', { class: 'cmd-ib-preview clamp2' }, item.preview) : null));
   }
-  const cssId = key => key.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const rowOf = key => listEl.querySelector(`[data-key="${CSS.escape(key)}"]`);
+  /** Show which row is the one in hand; the keyboard's place moves with it when it was already in the list. */
+  function mark(key) {
+    const inList = listEl.contains(document.activeElement);
+    for (const row of listEl.querySelectorAll('.cmd-ib-row')) {
+      const on = row.dataset.key === key;
+      row.classList.toggle('sel', on);
+      const b = row.querySelector('.cmd-ib-open');
+      if (on) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current');
+      if (on && inList) b.focus({ preventScroll: true });
+    }
+  }
   const fmtWhen = iso => { const { day, clock } = londonNow(new Date(iso)); return day === londonNow().day ? clock : `${fmtDay(day)} ${clock}`; };
 
   function drawList({ fresh = [] } = {}) {
     if (!items.length) {
-      const [title, line] = EMPTY[filter] || ['Nothing here.', 'Items of this kind land here as they arrive.'];
+      const [title, line] = EMPTY[filter] || ['Nothing here', 'Items of this kind land here as they arrive.'];
       fill(listEl, h('li', { class: 'cmd-ib-empty' }, emptyHero({ icon: filter === 'all' ? null : 'task_alt', title, line })));
       if (!opened) drawDetailEmpty();
     } else {
       fill(listEl, items.map(rowEl));
       for (const key of fresh) flash(listEl.querySelector(`[data-key="${CSS.escape(key)}"]`));
     }
-    listEl.setAttribute('aria-activedescendant', cursor ? `ib-${cssId(cursor)}` : '');
     drawBulk();
     drawFilters();
   }
@@ -166,9 +180,15 @@ route('/inbox/:filter?', async (el, params, view) => {
       if (cursor && !items.some(i => i.key === cursor)) cursor = null;
       if (!cursor && items.length && matchMedia('(min-width: 1101px)').matches) cursor = items[0].key;
       drawList({ fresh: first ? [] : items.filter(i => !before.has(i.key)).map(i => i.key) });
+      if (asked) {
+        const one = items.find(i => i.key === asked);
+        if (one) { await open(one); detail.querySelector('.cmd-ib-reply')?.focus(); return; }
+        asked = null;
+        toast('That one is already dealt with.');
+      }
       if (first && cursor && matchMedia('(min-width: 1101px)').matches) open(items.find(i => i.key === cursor), { focus: false });
     } catch (err) {
-      if (view.fresh() && first) fill(listEl, h('li', null, h('p', { class: 'error', role: 'alert' }, err.message), h('button', { type: 'button', class: 'btn small', onclick: () => reload({ first: true }) }, 'Try again')));
+      if (view.fresh() && first) fill(listEl, h('li', null, failed(err, () => reload({ first: true }))));
     }
   }
 
@@ -238,16 +258,15 @@ route('/inbox/:filter?', async (el, params, view) => {
   function drawDetailEmpty() {
     subView(); // stops whatever the last item was doing (a thread's polling)
     layout.classList.remove('has-detail');
-    fill(detail, h('div', { class: 'cmd-ib-none' }, h('span', { class: 'brand-rule', 'aria-hidden': 'true' }),
-      h('p', { class: 'cmd-ib-none-title' }, items.length ? 'Pick something to work on.' : 'Nothing waiting.'),
-      h('p', { class: 'small muted' }, kbd('j'), ' ', kbd('k'), ' to move, ', kbd('↵'), ' to open.')));
+    fill(detail, !items.length ? null : h('div', { class: 'cmd-ib-none' }, emptyHero({ title: 'Pick something to work on',
+      line: isSimple() ? 'It opens here, ready to answer.' : ['Press ', kbd('j'), ' and ', kbd('k'), ' to move, ', kbd('↵'), ' to open.'] })));
   }
 
   function itemBar(item) {
     const c = item.client;
     return h('header', { class: 'cmd-ib-dhead' },
-      h('button', { type: 'button', class: 'ui-icon-btn cmd-ib-back', 'aria-label': 'Back to the list', onclick: () => { opened = null; drawDetailEmpty(); drawList(); listEl.focus(); } }, icon('chevron_left', 20)),
-      h('span', { class: `cmd-ib-dkind ib-${item.tone}` }, icon(item.icon || 'inbox', 16), KIND_LABEL[item.kind] || item.kind),
+      h('button', { type: 'button', class: 'ui-icon-btn cmd-ib-back', 'aria-label': 'Back to the list', onclick: () => { const was = opened; opened = null; drawDetailEmpty(); drawList(); rowOf(was)?.querySelector('.cmd-ib-open').focus(); } }, icon('chevron_left', 20)),
+      h('span', { class: `cmd-ib-dkind ib-${item.tone}` }, icon(item.icon || 'inbox', 22), KIND_LABEL[item.kind] || item.kind),
       h('span', { class: 'grow' }),
       h('span', { class: 'cmd-ib-dacts' },
         c && item.ref?.type !== 'thread' ? link(`/clients/${enc(c.id)}`, { class: 'btn small', title: `Open ${c.name}` }, icon('person', 16), firstName(c.name)) : null,
@@ -261,11 +280,8 @@ route('/inbox/:filter?', async (el, params, view) => {
     if (!item) return;
     opened = item.key;
     cursor = item.key;
-    for (const row of listEl.querySelectorAll('.cmd-ib-row')) {
-      const on = row.dataset.key === item.key;
-      row.classList.toggle('sel', on); row.classList.toggle('open', on); row.setAttribute('aria-selected', String(on));
-    }
-    listEl.setAttribute('aria-activedescendant', `ib-${cssId(item.key)}`);
+    mark(item.key);
+    for (const row of listEl.querySelectorAll('.cmd-ib-row')) row.classList.toggle('open', row.dataset.key === item.key);
     layout.classList.add('has-detail');
     const sub = subView();
     const pane = h('div', { class: 'cmd-ib-dbody' });
@@ -279,7 +295,7 @@ route('/inbox/:filter?', async (el, params, view) => {
       else if (ref.type === 'form') await formView(pane, item, sub);
       else genericView(pane, item);
     } catch (err) {
-      if (sub.fresh()) fill(pane, h('p', { class: 'error', role: 'alert' }, err.message));
+      if (sub.fresh()) fill(pane, failed(err, () => open(item, { focus })));
     }
     if (focus && ref.type !== 'thread') detail.querySelector('.cmd-ib-dbody')?.focus?.();
   }
@@ -288,8 +304,8 @@ route('/inbox/:filter?', async (el, params, view) => {
   function threadPreview(pane, item) {
     const c = item.client;
     fill(pane, h('div', { class: 'cmd-review', tabindex: '-1' },
-      h('div', { class: 'cmd-review-who' }, avatar(c?.initials || c?.name || '?', 44),
-        h('div', null, h('div', { class: 'cmd-review-name' }, c?.name || item.title), h('div', { class: 'small muted' }, `${item.title} · ${fmtRelative(item.at)}`))),
+      h('div', { class: 'cmd-review-who' }, avatar(c?.initials || c?.name || '?', 56),
+        h('div', null, h('div', { class: 'cmd-review-name' }, c?.name || item.title), h('div', { class: 'muted' }, `${item.title}, ${fmtRelative(item.at)}`))),
       item.tone === 'urgent' ? h('div', { class: 'cmd-review-alert' }, icon('healing', 18), h('span', null, h('strong', null, item.title)), h('span', { class: 'small' }, 'Reply before their next session.')) : null,
       h('blockquote', { class: 'cmd-quote' }, item.preview || 'Voice note'),
       h('div', { class: 'row end cmd-review-act' },
@@ -299,6 +315,8 @@ route('/inbox/:filter?', async (el, params, view) => {
 
   /** After a review elsewhere (Mark reviewed): the item has gone from its provider. */
   function reviewed(item, word) {
+    // Sent here to answer this one: back to the page that asked, which no longer needs it.
+    if (asked === item.key) { invalidate(); refreshBadges(); toast(word); history.length > 1 ? history.back() : go('/today'); return; }
     items = items.filter(i => i.key !== item.key);
     if (counts) { counts.all = Math.max(0, counts.all - 1); counts[item.kind] = Math.max(0, (counts[item.kind] || 0) - 1); }
     cursor = items[0]?.key ?? null;
@@ -316,24 +334,26 @@ route('/inbox/:filter?', async (el, params, view) => {
     if (!sub.fresh()) return;
     const k = checkins.find(x => x.id === item.ref.id);
     if (!k) { fill(pane, h('p', { class: 'muted' }, 'This check-in is no longer there.')); return; }
-    const meter = (label, v, max = 5) => h('div', { class: 'cmd-meter' }, h('span', { class: 'small muted' }, label),
+    const meter = (label, v, max = 5) => h('div', { class: 'cmd-meter' }, h('span', { class: 'muted' }, label),
       h('span', { class: 'cmd-meter-dots', role: 'img', 'aria-label': `${label} ${v ?? 'not given'} of ${max}` },
         Array.from({ length: max }, (_, i) => h('span', { class: `cmd-meter-dot${v !== null && i < v ? ' on' : ''}` }))),
-      h('span', { class: 't-num strong' }, v === null || v === undefined ? '–' : `${v}/${max}`));
+      h('span', { class: 'strong' }, v === null || v === undefined ? '–' : `${v} of ${max}`));
     const reply = h('textarea', { class: 'cmd-ib-reply', rows: '3', maxlength: '2000', placeholder: `A line back to ${firstName(item.client?.name)} (optional). They see it with their check-in.`, 'aria-label': 'Reply' });
-    const btn = h('button', { type: 'button', class: 'btn primary' }, icon('task_alt', 18), 'Mark reviewed');
+    const btn = h('button', { type: 'button', class: 'btn primary' }, 'Mark reviewed');
+    // Sending the line and dealing with the check-in are one press.
+    reply.addEventListener('input', () => { btn.textContent = reply.value.trim() ? 'Send and mark reviewed' : 'Mark reviewed'; });
     btn.addEventListener('click', async () => {
       btn.disabled = true;
-      try { await api('POST', `/api/checkins/${enc(k.id)}/review`, { reply: reply.value.trim() }); reviewed(item, 'Check-in reviewed'); } catch (err) { btn.disabled = false; toast(err.message, { error: true }); }
+      try { await api('POST', `/api/checkins/${enc(k.id)}/review`, { reply: reply.value.trim() }); reviewed(item, reply.value.trim() ? `Sent to ${firstName(item.client?.name)}. Check-in dealt with.` : 'Check-in reviewed'); } catch (err) { btn.disabled = false; toast(err.message, { error: true }); }
     });
     fill(pane, h('div', { class: 'cmd-review', tabindex: '-1' },
-      h('div', { class: 'cmd-review-who' }, avatar(item.client?.initials || item.client?.name || '?', 44),
-        h('div', null, h('div', { class: 'cmd-review-name' }, item.client?.name), h('div', { class: 'small muted' }, `Weekly check-in · week of ${fmtDay(k.week)}`))),
+      h('div', { class: 'cmd-review-who' }, avatar(item.client?.initials || item.client?.name || '?', 56),
+        h('div', null, h('div', { class: 'cmd-review-name' }, item.client?.name), h('div', { class: 'muted' }, `Week of ${fmtDay(k.week)}`))),
       k.pain?.length ? h('div', { class: 'cmd-review-alert' }, icon('healing', 18), h('span', null, h('strong', null, 'Pain reported: '), k.pain.join(', ')), h('span', { class: 'small' }, 'Check in before the next session.')) : null,
       h('div', { class: 'cmd-meters' }, meter('Energy', k.energy), meter('Sleep', k.sleep), k.stress !== null ? meter('Stress', k.stress) : null),
       k.note ? h('blockquote', { class: 'cmd-quote' }, k.note) : null,
-      k.win ? h('div', { class: 'cmd-review-line' }, h('span', { class: 'cmd-review-k tone-ok' }, icon('star', 15), 'Win'), h('span', null, k.win)) : null,
-      k.struggle ? h('div', { class: 'cmd-review-line' }, h('span', { class: 'cmd-review-k tone-attention' }, icon('front_hand', 15), 'Struggle'), h('span', null, k.struggle)) : null,
+      k.win ? h('div', { class: 'cmd-review-line' }, h('span', { class: 'cmd-review-k tone-ok' }, 'Win'), h('span', null, k.win)) : null,
+      k.struggle ? h('div', { class: 'cmd-review-line' }, h('span', { class: 'cmd-review-k tone-attention' }, 'Struggle'), h('span', null, k.struggle)) : null,
       h('div', { class: 'cmd-review-act' }, reply, h('div', { class: 'row end' }, link(`/clients/${enc(item.clientId)}/letters`, { class: 'btn text' }, 'Write their letter'), btn))));
   }
 
@@ -343,14 +363,14 @@ route('/inbox/:filter?', async (el, params, view) => {
     if (!sub.fresh()) return;
     const flagged = new Set(r.flagged || []);
     const show = (q, a) => (a === undefined || a === null || a === '' ? '–' : a === true ? 'Yes' : a === false ? 'No' : String(a));
-    const btn = h('button', { type: 'button', class: 'btn primary' }, icon('task_alt', 18), 'Mark reviewed');
+    const btn = h('button', { type: 'button', class: 'btn primary' }, 'Mark reviewed');
     btn.addEventListener('click', async () => {
       btn.disabled = true;
       try { await api('POST', `/api/form-requests/${enc(r.id)}/review`); reviewed(item, 'Form reviewed'); } catch (err) { btn.disabled = false; toast(err.message, { error: true }); }
     });
     fill(pane, h('div', { class: 'cmd-review', tabindex: '-1' },
-      h('div', { class: 'cmd-review-who' }, avatar(r.client?.initials || r.client?.name || '?', 44),
-        h('div', null, h('div', { class: 'cmd-review-name' }, r.name), h('div', { class: 'small muted' }, `${r.client?.name || ''} · answered ${fmtRelative(r.submittedAt)}`))),
+      h('div', { class: 'cmd-review-who' }, avatar(r.client?.initials || r.client?.name || '?', 56),
+        h('div', null, h('div', { class: 'cmd-review-name' }, r.name), h('div', { class: 'muted' }, `${r.client?.name || ''}, answered ${fmtRelative(r.submittedAt)}`))),
       flagged.size ? h('div', { class: 'cmd-review-alert' }, icon('gpp_maybe', 18), h('span', null, h('strong', null, 'Health flag: '), `${flagged.size} “yes” ${flagged.size === 1 ? 'answer' : 'answers'}`), h('span', { class: 'small' }, 'Talk before the next session.')) : null,
       h('dl', { class: 'cmd-answers' }, (r.questions || []).map(q => {
         const a = r.answers?.[q.id];
@@ -373,8 +393,8 @@ route('/inbox/:filter?', async (el, params, view) => {
     // A voice note plays here, with its transcript and analysis (WP6's bubble), so the coach needn't leave the Inbox.
     const player = item.kind === 'voice' && item.clientId ? h('div', { class: 'cmd-ib-voice' }, skeleton('lines', { rows: 2 })) : null;
     fill(pane, h('div', { class: 'cmd-review', tabindex: '-1' },
-      h('div', { class: 'cmd-review-who' }, item.client ? avatar(item.client.initials || item.client.name, 44) : h('span', { class: 'avatar cmd-ib-noav big' }, icon(item.icon || 'inbox', 22)),
-        h('div', null, h('div', { class: 'cmd-review-name' }, item.title), h('div', { class: 'small muted' }, [item.client?.name, KIND_LABEL[item.kind] || item.kind].filter(Boolean).join(' · ')))),
+      h('div', { class: 'cmd-review-who' }, item.client ? avatar(item.client.initials || item.client.name, 56) : h('span', { class: 'avatar cmd-ib-noav big' }, icon(item.icon || 'inbox', 22)),
+        h('div', null, h('div', { class: 'cmd-review-name' }, item.title), h('div', { class: 'muted' }, [item.client?.name, KIND_LABEL[item.kind] || item.kind].filter(Boolean).join(' · ')))),
       player ?? (item.preview ? h('blockquote', { class: 'cmd-quote' }, item.preview) : null),
       h('div', { class: 'row end cmd-review-act' }, actions, item.path ? link(item.path, { class: 'btn primary' }, 'Open', icon('chevron_right', 16)) : null)));
     if (player) {
@@ -399,8 +419,7 @@ route('/inbox/:filter?', async (el, params, view) => {
       if (!items.length) return;
       const next = items[Math.max(0, Math.min(items.length - 1, (i < 0 ? -1 : i) + d))];
       cursor = next.key;
-      for (const row of listEl.querySelectorAll('.cmd-ib-row')) { const on = row.dataset.key === cursor; row.classList.toggle('sel', on); row.setAttribute('aria-selected', String(on)); }
-      listEl.setAttribute('aria-activedescendant', `ib-${cssId(cursor)}`);
+      mark(cursor);
       listEl.querySelector('.cmd-ib-row.sel')?.scrollIntoView({ block: 'nearest' });
       if (matchMedia('(min-width: 1101px)').matches) { clearTimeout(onKey.t); onKey.t = setTimeout(() => open(next, { focus: false }), 220); }
     };

@@ -1,22 +1,99 @@
-/* Business › Plans & prices */
-.pl-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px;margin:14px 0}
-.pl-card{display:flex;flex-direction:column;gap:10px}
-.pl-card>.row.end{margin-top:auto}
-.pl-card.featured{border-color:var(--text-secondary)}
-.pl-badge{font-size:10px;font-weight:650;letter-spacing:.04em;padding:2px 7px;border-radius:99px;background:var(--primary-fill);color:var(--primary-label);white-space:nowrap}
-.pl-price{text-align:right;flex:none}
-.pl-amount{font-size:22px;font-weight:650;font-variant-numeric:tabular-nums}
-.pl-meta{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
-.pl-edit{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:20px;align-items:start}
-.pl-preview{position:sticky;top:0;background:var(--surface);border:1px solid var(--stroke);border-radius:var(--corner);padding:16px;display:flex;flex-direction:column;gap:6px}
-.pl-feats{display:flex;flex-direction:column;gap:10px;margin-top:6px}
-.pl-feat,.pl-box{display:flex;gap:10px;align-items:flex-start}
-.pl-ic{flex:none;width:32px;height:32px;border-radius:9px;background:var(--raised);border:1px solid var(--stroke);display:grid;place-items:center}
-.pl-boxes{display:flex;flex-direction:column;gap:4px}
-.pl-box{padding:8px;border-radius:10px;cursor:pointer;align-items:center}
-.pl-box:hover{background:var(--surface)}
-.pl-check{margin:10px 0;cursor:pointer}
-@media (max-width:820px){.pl-edit{grid-template-columns:1fr}.pl-preview{position:static}}
-/* Client › About (first-run answers) */
+/* Money, Plans & prices: the website's own columns, with what the trainer needs to know in them. */
+.pl-cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:var(--gap)}
+.pl-col{position:relative;display:flex;flex-direction:column;align-items:flex-start;padding:26px var(--pad) var(--pad);background:var(--tile);border-radius:var(--r);min-width:0}
+.pl-col.steel{background:var(--sel);--text:var(--sel-ink);--text-secondary:var(--sel-ink);--text-tertiary:var(--sel-ink)}
+/* Off sale: quieter, but its button is as plain as ever */
+:is(.pl-col,.pl-line).off>:not(.btn){opacity:.75}
+.pl-top{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 12px;width:100%;min-height:34px}
+.pl-top .wt{font-weight:inherit;gap:14px;white-space:normal}
+.pl-top .wt{overflow-wrap:anywhere}
+@container (max-width:250px){.pl-top .wt{font-size:.8em;gap:10px}}
+.pl-tab{position:absolute;top:0;right:var(--pad);border-radius:0 0 3px 3px}
+.pl-badge{font-size:var(--fs-s);font-weight:750;line-height:26px;padding:0 9px;border-radius:2px;background:var(--sel);color:var(--sel-ink);white-space:nowrap}
+.steel .pl-badge{background:var(--sel-ink);color:var(--sel)}
+/* As big as its column has room for: --n is how many characters it has, as wide as they come ("£400") */
+:is(.pl-col,.pl-pack,.pl-preview){container-type:inline-size}
+.pl-big{--n:4.7;--most:clamp(64px,6.6vw,96px);font-size:min(var(--most),calc(100cqw/(var(--n)*.6)));margin:26px 0 12px -.03em;white-space:nowrap}
+.pl-big.n5{--n:5}.pl-big.n6{--n:6.3}.pl-big.n7{--n:7}.pl-big.n8{--n:8}.pl-big.n9{--n:9}
+.pl-per{margin:0;color:var(--text-secondary)}
+.pl-per b{color:var(--text)}
+.pl-say{margin:16px 0 0;font-size:17px;font-weight:600}
+.pl-has{list-style:none;margin:18px 0 22px;padding:0;display:grid;gap:9px}
+.pl-has li{display:flex;gap:10px;align-items:flex-start;line-height:1.35}
+.pl-has li span{min-width:0;overflow-wrap:anywhere}
+.pl-has .icon{flex:none;margin-top:2px;color:var(--text-secondary)}
+.pl-stand{color:var(--text-secondary)}
+.pl-col>.pl-stand{margin:auto 0 18px;font-size:var(--fs-m)}
+.pl-col>.btn{width:100%;min-height:54px}
+.pl-cols:has(>:nth-child(4)){grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}
+.pl-lines{display:grid;gap:var(--gap);margin-top:var(--gap)}
+.pl-lines:first-child{margin-top:0}
+.pl-more{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,1fr);gap:var(--gap);margin-top:var(--gap)}
+.pl-more>:only-child{grid-column:1/-1}
+.pl-line{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1.2fr) minmax(170px,auto) auto;gap:24px;align-items:center;min-height:104px;padding:18px var(--pad);background:var(--tile);border-radius:var(--r)}
+.pl-line-name{display:grid;gap:6px}
+.pl-line-name h2{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;overflow-wrap:anywhere}
+.pl-line-name .wt{font-weight:inherit;gap:14px;white-space:normal}
+.pl-line-price{display:grid;justify-items:end;gap:6px;text-align:right}
+.pl-line-price .num{font-size:44px}
+.pl-once{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 18px;margin:44px 0 16px;padding:0 var(--pad)}
+.pl-packs{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:var(--gap);margin-bottom:var(--gap)}
+.pl-pack{display:flex;flex-direction:column;align-items:flex-start;gap:10px;padding:24px var(--pad) var(--pad);background:var(--tile);border-radius:var(--r)}
+.pl-pack .pl-big{--most:clamp(48px,5vw,68px);margin:0 0 6px -.03em}
+.pl-pack .switch{width:100%;margin-top:auto;padding:10px 0;border-top:1px solid var(--hairline)}
+.pl-reset{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px 20px;margin-top:40px}
+/* Editing one: the form, and what clients will read beside it */
+.pl-edit{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:28px;align-items:start}
+.pl-hint{margin:8px 0;font-size:var(--fs-m)}
+.pl-preview{position:sticky;top:0;display:flex;flex-direction:column;gap:12px;padding:20px 22px 24px;background:var(--surface);border-radius:var(--r)}
+.pl-preview .pl-big{--most:64px;margin:6px 0 0 -.03em}
+.pl-preview .pl-has{margin:6px 0 4px}
+.pl-where{display:flex;gap:10px;margin:0;padding-top:14px;border-top:1px solid var(--hairline);font-size:var(--fs-m);line-height:1.4;color:var(--text-secondary)}
+.pl-where .icon{flex:none;margin-top:1px}
+.pl-side{align-self:stretch}
+/* Each way to pay on a slab of its own */
+.pl-edit .ui-seg{margin-bottom:12px}
+.pl-price{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;align-items:end;padding:14px 18px;margin-bottom:var(--gap);background:var(--surface);border-radius:var(--r)}
+.pl-price-in{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.pl-price .field{margin:0;min-width:0}.pl-price .ui-money{width:100%;max-width:180px}.pl-price .ui-money>.ui-money-sign+input{width:100%;min-width:0}
+.pl-price .pl-hint{grid-column:1/-1;margin:6px 0 0}
+.pl-price-in.once>:last-child{grid-column:1/-1}
+.pl-lasts{display:grid;grid-template-columns:96px minmax(0,180px);gap:8px}
+/* What sits under "1:1 sessions" once it is ticked */
+.pl-sess{padding:2px 18px 18px 58px}
+.pl-sess .field{margin:8px 0 12px}
+.pl-sold{margin-top:26px}
+.pl-sold .switch+.switch{border-top:1px solid var(--hairline)}
+.pl-order{list-style:none;margin:18px 0 0;padding:0;display:grid;gap:var(--gap)}
+.pl-order li{display:flex;align-items:center;gap:var(--gap);min-height:68px;padding:10px 12px 10px 20px;background:var(--surface);border-radius:var(--r)}
+.pl-order .grow{display:grid;gap:2px;min-width:0;overflow-wrap:anywhere}
+.pl-inc{margin:26px 0 8px}
+.pl-boxes{display:grid;background:var(--surface);border-radius:var(--r)}
+.pl-box{display:flex;gap:16px;align-items:center;min-height:64px;margin:0;padding:10px 18px;border-top:1px solid var(--hairline);cursor:pointer;font-weight:450}
+.pl-box:first-child{border-top:0}
+.pl-box:hover{background:var(--control)}
+.pl-box input{flex:none;width:24px;height:24px;min-height:0}
+.pl-box>span{display:grid;gap:2px;font-size:var(--fs-m);line-height:1.35}
+.pl-box .strong{font-size:var(--fs-b)}
+@media (max-width:820px){
+  .pl-cols,.pl-lines,.pl-packs{margin-left:calc(var(--gutter)*-1);margin-right:calc(var(--gutter)*-1)}
+  .pl-col,.pl-line,.pl-pack{border-radius:0}
+  .pl-big{--most:21vw}
+  .pl-line{grid-template-columns:minmax(0,1fr) auto;gap:14px 16px}
+  .pl-line-name,.pl-line>.pl-stand{grid-column:1/-1}
+  .pl-line-price{justify-items:start;text-align:left}
+  .pl-line-price .num{margin-left:-.03em}
+  .pl-line>.btn{align-self:end}
+  .pl-once{margin-left:calc(var(--gutter)*-1);margin-right:calc(var(--gutter)*-1)}
+  .pl-once~.add-row,.pl-more{width:calc(100% + var(--gutter)*2);margin:0 calc(var(--gutter)*-1);border-radius:0}
+  .pl-more{grid-template-columns:minmax(0,1fr);margin-top:var(--gap);width:auto}.pl-more .add-row{border-radius:0}
+  .pl-edit{grid-template-columns:minmax(0,1fr)}.pl-preview{position:static}
+  .pl-sess{padding:2px 16px 18px}
+}
+/* The longest way to pay ("Every 3 months") is read in full: it has the row to itself, with its cross, and the price goes under it */
+@media (max-width:480px){.pl-price-in{grid-template-columns:minmax(0,1fr)}.pl-price{align-items:start}.pl-price>.icon-btn{margin-top:30px}}
+/* Client, About (first-run answers) */
 .cl-about{margin:10px 0 4px}
 .cl-about .chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+/* Narrow columns: the tab would sit on the plan's name, so every column starts lower. */
+@media (min-width:821px) and (max-width:1360px){.pl-tab{right:auto;left:var(--pad)}.pl-col{padding-top:46px}}

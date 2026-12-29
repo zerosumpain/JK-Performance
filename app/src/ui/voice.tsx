@@ -1,26 +1,32 @@
-import { ActivityIndicator, Pressable, Text, View } from 'react-native';
-import Svg, { Path } from 'react-native-svg';
+import { ActivityIndicator, Text, View } from 'react-native';
 import { clock } from '@/lib/format';
 import { toggleVoice, useVoice } from '@/lib/voice';
+import { Clock } from './clock';
+import { Icon, useTone } from './kit';
+import { Press } from './motion';
 import { c, gap, type } from './theme';
 
 /** Play or pause, how far through, and how long. */
-export function VoiceNote({ url, seconds }: { url: string; seconds: number | null }) {
-  const v = useVoice(url), length = v.length || seconds || 0, on = v.playing || v.loading;
+export function VoiceNote({ url, seconds, from = x => x }: { url: string; seconds: number | null; /** Says whose it is, and when. */ from?: (words: string) => string }) {
+  const v = useVoice(url), tone = useTone(), length = v.length || seconds || 0, on = v.playing || v.loading;
+  const disc = tone.steel ? c.onChrome : c.silver, ink = tone.steel ? c.text : c.onChrome, line = tone.steel ? '#8F8F8F' : c.trackStrong;
   return (
     <View style={{ gap: gap.s }}>
-      <Pressable onPress={() => { void toggleVoice(url); }} accessibilityRole="button" accessibilityLabel={`${on ? 'Pause' : 'Play'} voice note, ${clock(length)}`} style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: gap.m, minHeight: 44, minWidth: 210 }, pressed && { opacity: 0.6 }]}>
-        <View style={{ width: 40, height: 40, borderRadius: 20, backgroundColor: c.silver, alignItems: 'center', justifyContent: 'center' }}>
-          {v.loading ? <ActivityIndicator color={c.onChrome} /> : v.playing ? (
-            <View style={{ flexDirection: 'row', gap: 4 }}>{[0, 1].map(i => <View key={i} style={{ width: 4, height: 15, borderRadius: 1.5, backgroundColor: c.onChrome }} />)}</View>
-          ) : <Svg width={16} height={16} viewBox="0 0 16 16" accessible={false}><Path d="M4 2.2v11.6L14 8z" fill={c.onChrome} stroke={c.onChrome} strokeWidth={1.2} strokeLinejoin="round" /></Svg>}
+      <Press onPress={() => { void toggleVoice(url); }} label={`${from(`voice note, ${clock(length)}`)}. ${on ? 'Pause' : 'Play'}`} style={{ flexDirection: 'row', alignItems: 'center', gap: gap.m, minHeight: 48, minWidth: 220 }}>
+        <View style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: disc, alignItems: 'center', justifyContent: 'center' }}>
+          {v.loading ? <ActivityIndicator color={ink} /> : v.playing
+            ? <View style={{ flexDirection: 'row', gap: 5 }}>{[0, 1].map(i => <View key={i} style={{ width: 5, height: 18, borderRadius: 1, backgroundColor: ink }} />)}</View>
+            : <Icon name="play" size={30} color={ink} />}
         </View>
-        <View style={{ flex: 1, height: 3, borderRadius: 2, backgroundColor: c.trackStrong }}>
-          <View style={{ width: `${length ? Math.min(100, (v.at / length) * 100) : 0}%`, height: 3, borderRadius: 2, backgroundColor: c.silver }} />
+        {/* A bar with one plate on it, at how far through it is. */}
+        <View style={{ flex: 1, height: 22, justifyContent: 'center' }}>
+          <View style={{ height: 4, borderRadius: 1, backgroundColor: line }}><View style={{ width: `${length ? Math.min(100, (v.at / length) * 100) : 0}%`, height: 4, borderRadius: 1, backgroundColor: disc, alignItems: 'flex-end', justifyContent: 'center' }}>
+            <View style={{ width: 6, height: 20, borderRadius: 1, backgroundColor: disc }} />
+          </View></View>
         </View>
-        <Text style={[type.small, { fontVariant: ['tabular-nums'] }]}>{clock(v.playing || v.at ? v.at : length)}</Text>
-      </Pressable>
-      {v.error ? <Text style={type.small}>{v.error}</Text> : null}
+        <Clock secs={v.playing || v.at ? v.at : length} color={tone.second} />
+      </Press>
+      {v.error ? <Text style={[type.small, { color: tone.third }]}>{v.error}</Text> : null}
     </View>
   );
 }

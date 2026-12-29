@@ -5,9 +5,10 @@
  * keyboard. Classes start with ui-; styles live in ui.css. Motion is in CSS
  * only, so prefers-reduced-motion turns it off in one place.
  */
-import { eyebrowWord,
-  api, avatar, fill, firstName, fmtDay, fmtTime, h, hashQuery, icon, link, londonParts, onHashQuery, prefs, registered,
-  setHashQuery, toast, todayLondon,
+import {
+  addDays, api, avatar, bareBar, DAYS, DAYS_LONG, eyebrowWord, fault, fill, firstName, fmtDay, fmtTime, h, hashQuery,
+  icon, leaver, link, londonParts, MONTHS_LONG, onHashQuery, parseDay, prefs, registered, setHashQuery, titleEl,
+  toast, todayLondon, watchFields,
 } from './core.js';
 
 const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -47,20 +48,31 @@ export function trapFocus(box) {
   return () => box.removeEventListener('keydown', onKey);
 }
 
-// MARK: - Screen header (2.3): eyebrow, display title with an italic accent word, subtitle, actions
+// MARK: - Screen header: the title in poster lettering, one plain line beside it, actions
 
 /**
- * pageHead({eyebrow, title, accent, sub, actions}): `accent` is the word drawn
- * in italic champagne after the title ("Good morning, *JK*"). At most one
- * primary button among the actions.
+ * pageHead({eyebrow, title, accent, sub, actions}): `accent` is a second part
+ * of the title, `eyebrow` a line above it only when it adds something. At most
+ * one primary button among the actions.
  */
 export function pageHead({ eyebrow = null, title, accent = null, sub = null, actions = [] }) {
   return h('header', { class: 'ui-head' },
     h('div', { class: 'ui-head-text' },
-      eyebrowWord(eyebrow) ? h('div', { class: 'ui-eyebrow' }, eyebrow) : null,
-      h('h1', { class: 'ui-display' }, title, accent ? [' ', h('em', null, accent)] : null),
+      eyebrowWord(eyebrow) ? h('div', { class: 'ui-over' }, eyebrow) : null,
+      titleEl(title, accent),
       sub ? h('p', { class: 'ui-head-sub' }, sub) : null),
     kids(actions).length ? h('div', { class: 'ui-head-actions' }, kids(actions)) : null);
+}
+
+/**
+ * factRow([{label, value, tone, to, onclick, detail}]): a row of small slabs, each a plain fact in big letters.
+ * One with `to` or `onclick` is pressable. Empty entries are skipped.
+ */
+export function factRow(facts, { className = '' } = {}) {
+  return h('div', { class: `facts ${className}` }, facts.filter(Boolean).map(f => {
+    const inner = [h('span', { class: 'fact-k' }, f.label), h('span', { class: `fact-v${f.tone ? ` tone-${f.tone}` : ''}` }, f.value), f.detail ? h('span', { class: 'fact-d' }, f.detail) : null];
+    return f.to ? link(f.to, { class: 'fact' }, inner) : f.onclick ? h('button', { type: 'button', class: 'fact', onclick: f.onclick }, inner) : h('div', { class: 'fact' }, inner);
+  }));
 }
 
 // MARK: - Tiles and the bento grid (2.3)
@@ -169,7 +181,28 @@ export function bento(el, tiles, { editable = false, onLayout = null } = {}) {
     }
     el.replaceChildren(...order);
     el.classList.toggle('ui-bento-edit', editing);
+    settle();
   }
+  // Slabs touch: one with nothing beside it runs on to the edge, so no row ends in a hole.
+  let width = 0;
+  function settle() {
+    for (const t of order) t.style.gridColumn = t.style.gridRow = '';
+    const shown = order.filter(t => !t.hidden);
+    width = el.clientWidth;
+    if (!width) return;
+    const cs = getComputedStyle(el), cols = cs.gridTemplateColumns.split(' ').length;
+    if (cols < 2) return;
+    const gap = parseFloat(cs.columnGap) || 0, box = el.getBoundingClientRect(), one = (width + gap) / cols;
+    const lines = cs.gridTemplateRows.split(' ').reduce((at, r) => [...at, at.at(-1) + parseFloat(r) + gap], [0]);
+    const row = y => lines.reduce((best, v, i) => (Math.abs(v - y) < Math.abs(lines[best] - y) ? i : best), 0);
+    const at = shown.map(t => { const r = t.getBoundingClientRect(); return { t, x: Math.round((r.left - box.left) / one), x2: Math.round((r.right - box.left + gap) / one), y: row(r.top - box.top), y2: row(r.bottom - box.top + gap) }; });
+    for (const a of at) {
+      const alone = !at.some(b => b !== a && b.x >= a.x2 && b.y < a.y2 && b.y2 > a.y);
+      a.t.style.gridColumn = `${a.x + 1} / ${alone ? -1 : a.x2 + 1}`;
+      a.t.style.gridRow = `${a.y + 1} / ${a.y2 + 1}`;
+    }
+  }
+  new ResizeObserver(() => { if (el.clientWidth !== width) settle(); }).observe(el);
   draw();
   return {
     el,
@@ -196,13 +229,16 @@ export function bento(el, tiles, { editable = false, onLayout = null } = {}) {
 
 // MARK: - Skeletons
 
-/** skeleton('lines'|'card'|'table'|'chart', {rows=3}): shimmer placeholders instead of "Loading…". */
+/** skeleton('lines'|'card'|'table'|'people'|'chart', {rows=3}): the shape of what is coming, with one light passing over it. */
 export function skeleton(kind = 'lines', { rows = 3 } = {}) {
   const bar = (w, cls = '') => h('span', { class: `ui-sk ${cls}`, style: { width: w } });
   const widths = ['92%', '76%', '84%', '58%', '70%', '88%'];
   let body;
   if (kind === 'card') body = [bar('40%', 'ui-sk-title'), ...Array.from({ length: rows }, (_, i) => bar(widths[i % widths.length]))];
-  else if (kind === 'table') body = Array.from({ length: rows }, () => h('div', { class: 'ui-sk-row' }, h('span', { class: 'ui-sk ui-sk-dot' }), bar('34%'), bar('22%'), bar('16%')));
+  else if (kind === 'table') body = Array.from({ length: rows }, (_, i) => h('div', { class: 'ui-sk-row' }, h('span', { class: 'ui-sk ui-sk-dot' }), bar(['30%', '24%', '34%', '27%'][i % 4]), bar('14%')));
+  else if (kind === 'people') body = Array.from({ length: rows }, (_, i) => h('div', { class: 'ui-sk-row' }, h('span', { class: 'ui-sk ui-sk-dot' }),
+    h('span', { class: 'ui-sk-lines2' }, bar(['38%', '30%', '44%'][i % 3]), bar(['64%', '72%', '55%'][i % 3])), bar('88px', 'ui-sk-btn')));
+  else if (kind === 'chat') body = Array.from({ length: rows }, (_, i) => bar(['54%', '38%', '46%', '30%'][i % 4], `ui-sk-say${i % 3 === 1 ? ' mine' : ''}`));
   else if (kind === 'chart') body = [h('div', { class: 'ui-sk-chart' }, Array.from({ length: 12 }, (_, i) => h('span', { class: 'ui-sk', style: { height: `${30 + ((i * 37) % 60)}%` } })))];
   else body = Array.from({ length: rows }, (_, i) => bar(widths[i % widths.length]));
   return h('div', { class: `ui-skeleton ui-sk-${kind}`, role: 'status', 'aria-label': 'Loading' }, body);
@@ -215,24 +251,28 @@ const slides = [];
  * slideOver(title, build(body, close), {wide, onClose, deepLink}) → {el, close}.
  * `deepLink` ('client:u_123') is written to the hash query (?panel=…) so a
  * reload reopens it through registerPanel. Esc closes it; focus is trapped
- * and returns to where it came from.
+ * and returns to where it came from. `guard` is for panels people write in:
+ * leaving one (outside, Esc, the X, or a Cancel given `close.leave`) asks
+ * first when a field in it has changed.
  */
-export function slideOver(title, build, { wide = false, onClose = null, deepLink = null, className = '' } = {}) {
+export function slideOver(title, build, { wide = false, onClose = null, deepLink = null, className = '', guard = false } = {}) {
   if (slides.length >= 2) slides[0].close(); // stacks at most two deep: the oldest goes
   const opener = document.activeElement;
   const titleId = nextId('so');
   const body = h('div', { class: 'ui-slide-body' });
   const foot = h('div', { class: 'ui-slide-foot', hidden: true });
   const titleEl = h('h2', { id: titleId, class: 'ui-slide-title' }, title);
-  const panel = h('aside', { class: 'ui-slide' + (wide ? ' wide' : '') + (className ? ` ${className}` : ''), role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId, tabindex: '-1' },
-    h('header', { class: 'ui-slide-head' }, titleEl,
-      h('button', { type: 'button', class: 'ui-icon-btn', 'aria-label': 'Close', onclick: () => close() }, icon('close', 18))),
+  const panel = h('div', { class: 'ui-slide' + (wide ? ' wide' : '') + (className ? ` ${className}` : ''), role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId, tabindex: '-1' },
+    h('div', { class: 'ui-slide-head' }, titleEl,
+      h('button', { type: 'button', class: 'ui-icon-btn', 'aria-label': 'Close', onclick: () => close.leave() }, icon('close', 18))),
     body, foot);
-  const scrim = h('div', { class: 'ui-scrim', onclick: () => close() });
+  const scrim = h('div', { class: 'ui-scrim', onclick: () => close.leave() });
   const host = h('div', { class: 'ui-slide-host' }, scrim, panel);
   let closed = false;
   const untrap = trapFocus(panel);
-  const unlayer = pushLayer(() => close());
+  const unlayer = pushLayer(() => close.leave());
+  const touched = guard ? watchFields(panel) : () => false;
+  close.leave = leaver(() => !closed && touched(), close);
   const entry = { deepLink, host: null, close: () => close() };
   function close(value) {
     if (closed) return;
@@ -317,7 +357,7 @@ export function popover(anchor, build, { className = '', role = 'dialog', label 
     box.remove();
   }
   build(box, close);
-  document.body.append(box);
+  (anchor.closest?.('dialog') ?? document.body).append(box); // a modal sheet covers everything outside it
   place(box, anchor);
   anchor.setAttribute?.('aria-expanded', 'true');
   requestAnimationFrame(() => box.classList.add('in'));
@@ -361,8 +401,8 @@ export function menu(anchor, items, { label = 'Menu' } = {}) {
 // MARK: - Tabs and segmented control
 
 /**
- * tabs([{id, label, badge}], value, onchange, {sync:'tab'}): an underline tab
- * bar with arrow keys. With `sync`, the chosen tab is kept in the hash query
+ * tabs([{id, label, badge}], value, onchange, {sync:'tab'}): a row of plates,
+ * the chosen one steel, with arrow keys. With `sync`, the chosen tab is kept in the hash query
  * under that key, so it survives a reload. Returns the element (.setValue(id)).
  */
 export function tabs(options, value, onchange, { sync = null, label = 'Sections' } = {}) {
@@ -378,6 +418,7 @@ export function tabs(options, value, onchange, { sync = null, label = 'Sections'
     value = id;
     if (sync) setHashQuery({ [sync]: id });
     draw();
+    bar.querySelector('.sel')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     if (focus) bar.querySelector('.sel')?.focus();
     onchange?.(id);
   };
@@ -394,7 +435,24 @@ export function tabs(options, value, onchange, { sync = null, label = 'Sections'
   return bar;
 }
 
-/** segmentedNav(options, value, onchange): a pill segmented control. options: [{id, label}] or [[id, label]]. */
+/**
+ * dayStrip(monday, selected, load, onpick, {min, noun}): seven day plates; the
+ * chosen one is steel. `load` is a Map of day → how much is on it, drawn as
+ * that many small plates (five at most). Days before `min` can't be picked.
+ */
+export function dayStrip(monday, selected, load, onpick, { min = null, noun = 'workout' } = {}) {
+  const today = todayLondon();
+  return h('div', { class: 'day-strip', role: 'group', 'aria-label': 'Day' }, [0, 1, 2, 3, 4, 5, 6].map(i => {
+    const d = addDays(monday, i), date = parseDay(d), n = load?.get(d) ?? 0;
+    return h('button', {
+      type: 'button', class: (d === selected ? 'sel' : '') + (d === today ? ' today' : ''), 'aria-pressed': String(d === selected), disabled: !!min && d < min,
+      'aria-label': `${DAYS_LONG[date.getUTCDay()]} ${date.getUTCDate()} ${MONTHS_LONG[date.getUTCMonth()]}${n ? `, ${n} ${noun}${n === 1 ? '' : 's'}` : ''}`, onclick: () => onpick(d),
+    }, h('span', { class: 'wd' }, DAYS[date.getUTCDay()]), h('span', { class: 'dn' }, String(date.getUTCDate())),
+    h('span', { class: 'mk', 'aria-hidden': 'true' }, Array.from({ length: Math.min(5, n) }, () => h('i'))));
+  }));
+}
+
+/** segmentedNav(options, value, onchange): the lesser choice inside a page, lit from below. options: [{id, label}] or [[id, label]]. */
 export function segmentedNav(options, value, onchange, { label = 'View' } = {}) {
   const opts = options.map(o => (Array.isArray(o) ? { id: o[0], label: o[1] } : o));
   const el = h('div', { class: 'ui-seg', role: 'radiogroup', 'aria-label': label });
@@ -420,32 +478,39 @@ export function segmentedNav(options, value, onchange, { label = 'View' } = {}) 
 
 /**
  * dataTable({columns:[{key, label, align, sort, width, render}], rows, rowKey, onRow, selectable,
- *   bulkActions:[{label, icon, run(rows)}], empty, filter:true, initialSort}) → {el, setRows, selected}.
+ *   bulkActions:[{label, icon, run(rows)}], empty, filter:true, initialSort, groupOf, find}) → {el, setRows, selected}.
+ * A column's `phone` says where it goes when the table becomes two-line rows on a phone: main | sub | end | end2
+ * (columns without one are left out there; a table where none has one scrolls sideways instead).
+ * `groupOf(row)` → {key, title, line, order} puts rows under headings; `find` is the filter's words ("Find a client").
  * `sort` is true (by the key's value) or a function row → comparable. Arrow keys move between rows; Enter opens one.
  */
-export function dataTable({ columns, rows = [], rowKey = r => r.id, onRow = null, selectable = false, bulkActions = [], empty = 'Nothing here yet.', filter = true, initialSort = null, label = 'Table' }) {
+export function dataTable({ columns, rows = [], rowKey = r => r.id, onRow = null, selectable = false, bulkActions = [], empty = 'Nothing here yet', filter = true, initialSort = null, label = 'Table', groupOf = null, find = null }) {
   let data = rows;
   let sort = initialSort ? { ...initialSort } : null; // {key, dir: 1|-1}
   let query = '';
   const chosen = new Set();
-  const search = filter ? h('input', { type: 'search', class: 'ui-table-filter', placeholder: 'Filter', 'aria-label': `Filter ${label.toLowerCase()}`, oninput: e => { query = e.target.value.trim().toLowerCase(); draw(); } }) : null;
+  const search = filter ? h('input', { type: 'search', class: 'ui-table-filter', placeholder: find || 'Filter', 'aria-label': find || `Filter ${label.toLowerCase()}`, oninput: e => { query = e.target.value.trim().toLowerCase(); draw(); } }) : null;
   const head = h('thead');
   const body = h('tbody');
-  const table = h('table', { class: 'ui-table', 'aria-label': label }, head, body);
+  const table = h('table', { class: 'ui-table' + (columns.some(c => c.phone) ? ' ui-table-two' : ''), 'aria-label': label }, head, body);
   const bulkBar = h('div', { class: 'ui-bulk', hidden: true, role: 'toolbar', 'aria-label': 'Bulk actions' });
-  const el = h('div', { class: 'ui-table-wrap' }, search ? h('div', { class: 'ui-table-tools' }, h('span', { class: 'ui-table-search' }, icon('search', 16), search)) : null,
+  const tools = search ? h('div', { class: 'ui-table-tools' }, h('label', { class: 'find ui-table-search' }, icon('search', 22), search)) : null;
+  const el = h('div', { class: 'ui-table-wrap' }, tools,
     h('div', { class: 'ui-table-scroll' }, table), bulkBar);
 
   const valueOf = (row, col) => (typeof col.sort === 'function' ? col.sort(row) : row[col.key]);
-  const text = row => columns.map(c => { const v = row[c.key]; return v === null || v === undefined ? '' : typeof v === 'object' ? '' : String(v); }).join(' ').toLowerCase();
+  // What the search box reads: each cell's own value, or the word it sorts by (a client is an object, but sorts by name).
+  const text = row => columns.map(c => [row[c.key], typeof c.sort === 'function' ? c.sort(row) : ''].filter(v => typeof v === 'string' || typeof v === 'number').join(' ')).join(' ').toLowerCase();
   const shown = () => {
     let out = query ? data.filter(r => text(r).includes(query)) : [...data];
     if (sort) {
       const col = columns.find(c => c.key === sort.key);
       if (col) out.sort((a, b) => { const x = valueOf(a, col), y = valueOf(b, col); return (x === y ? 0 : x === null || x === undefined ? 1 : y === null || y === undefined ? -1 : x < y ? -1 : 1) * sort.dir; });
     }
-    return out;
+    // Array sort is stable, so rows keep their order inside each group.
+    return groupOf ? out.map(r => [groupOf(r)?.order ?? 99, r]).sort((a, b) => a[0] - b[0]).map(x => x[1]) : out;
   };
+  const span = String(columns.length + (selectable ? 1 : 0));
   function drawBulk() {
     bulkBar.hidden = chosen.size === 0;
     if (!chosen.size) return;
@@ -465,24 +530,29 @@ export function dataTable({ columns, rows = [], rowKey = r => r.id, onRow = null
         onchange: e => { for (const r of list) { if (e.target.checked) chosen.add(rowKey(r)); else chosen.delete(rowKey(r)); } draw(); } })) : null,
       columns.map(c => {
         const on = sort?.key === c.key;
-        const th = h('th', { class: `ui-al-${c.align || 'left'}`, style: c.width ? { width: c.width } : null, 'aria-sort': on ? (sort.dir > 0 ? 'ascending' : 'descending') : null });
+        const th = h('th', { class: `ui-al-${c.align || 'left'}${c.only ? ` ${c.only}-col` : ''}`, style: c.width ? { width: c.width } : null, 'aria-sort': on ? (sort.dir > 0 ? 'ascending' : 'descending') : null });
         if (c.sort) th.append(h('button', { type: 'button', class: 'ui-sort' + (on ? ' on' : ''), onclick: () => { sort = { key: c.key, dir: on ? -sort.dir : 1 }; draw(); } },
           c.label, icon(on && sort.dir < 0 ? 'arrow_downward' : 'arrow_upward', 14)));
         else th.append(c.label);
         return th;
       })));
     if (!list.length) {
-      body.replaceChildren(h('tr', null, h('td', { class: 'ui-table-empty', colspan: String(columns.length + (selectable ? 1 : 0)) }, query ? 'Nothing matches that filter.' : empty)));
+      body.replaceChildren(h('tr', null, h('td', { class: 'ui-table-empty', colspan: span },
+        h('div', { class: 'ui-empty small-empty' }, bareBar(), h('p', { class: 'ui-empty-title' }, query ? 'Nothing by that name' : empty), query ? h('p', { class: 'ui-empty-line' }, 'Check the spelling, or clear the box to see everything.') : null))));
     } else {
-      body.replaceChildren(...list.map((r, i) => {
-        const key = rowKey(r);
+      let last = null;
+      body.replaceChildren(...list.flatMap((r, i) => {
+        const key = rowKey(r), group = groupOf?.(r);
+        const heading = group && group.key !== last ? h('tr', { class: 'ui-grp' }, h('td', { colspan: span }, h('h2', null, group.title), group.line ? h('p', null, group.line) : null)) : null;
+        last = group?.key ?? null;
         const tr = h('tr', { class: chosen.has(key) ? 'sel' : '', tabindex: i === 0 ? '0' : '-1', 'data-key': key,
-          onclick: e => { if (onRow && !e.target.closest('input,button,a,select')) onRow(r); } },
-        selectable ? h('td', { class: 'ui-col-check' }, h('input', { type: 'checkbox', 'aria-label': 'Select row', checked: chosen.has(key),
-          onchange: e => { if (e.target.checked) chosen.add(key); else chosen.delete(key); tr.classList.toggle('sel', e.target.checked); drawBulk(); headCheck(); } })) : null,
-        columns.map(c => h('td', { class: `ui-al-${c.align || 'left'}` }, c.render ? c.render(r) : (r[c.key] ?? '—'))));
+          onclick: e => { if (onRow && !e.target.closest('input,button,a,select,label')) onRow(r); } },
+        selectable ? h('td', { class: 'ui-col-check' }, h('label', null, h('input', { type: 'checkbox', 'aria-label': 'Select row', checked: chosen.has(key),
+          onchange: e => { if (e.target.checked) chosen.add(key); else chosen.delete(key); tr.classList.toggle('sel', e.target.checked); drawBulk(); headCheck(); } }))) : null,
+        columns.map(c => h('td', { class: `ui-al-${c.align || 'left'}${c.phone ? ` ph-${c.phone}` : ''}${c.only ? ` ${c.only}-col` : ''}` }, c.render ? c.render(r) : (r[c.key] ?? '–'))));
+        if (selectable) { const who = (tr.querySelector('.ui-name,.bl-client-name') ?? tr.querySelector('.ph-main') ?? tr.children[1])?.textContent.trim(); if (who) tr.querySelector('.ui-col-check input').setAttribute('aria-label', `Select ${who}`); }
         if (onRow) tr.classList.add('ui-clickable');
-        return tr;
+        return heading ? [heading, tr] : [tr];
       }));
     }
     drawBulk();
@@ -491,7 +561,7 @@ export function dataTable({ columns, rows = [], rowKey = r => r.id, onRow = null
   body.addEventListener('keydown', e => {
     const tr = e.target.closest('tr');
     if (!tr || e.target !== tr) return;
-    const rowsEls = [...body.children];
+    const rowsEls = [...body.querySelectorAll('tr:not(.ui-grp)')];
     const i = rowsEls.indexOf(tr);
     const goTo = j => { const n = rowsEls[Math.max(0, Math.min(rowsEls.length - 1, j))]; if (n) { tr.tabIndex = -1; n.tabIndex = 0; n.focus(); } };
     if (e.key === 'ArrowDown' || e.key === 'j') { e.preventDefault(); goTo(i + 1); }
@@ -502,6 +572,8 @@ export function dataTable({ columns, rows = [], rowKey = r => r.id, onRow = null
   draw();
   return {
     el,
+    /** The row the filter sits in, for a page that puts it beside its own tabs. */
+    tools,
     setRows(next) { data = next; for (const k of [...chosen]) if (!data.some(r => rowKey(r) === k)) chosen.delete(k); draw(); },
     selected: () => data.filter(r => chosen.has(rowKey(r))),
     clearSelection() { chosen.clear(); draw(); },
@@ -662,7 +734,7 @@ export function timeline(items, { groupByDay = true } = {}) {
  */
 export function wizard(steps, { onFinish, finishLabel = 'Finish', data = {} } = {}) {
   let at = 0;
-  const rail = h('ol', { class: 'ui-wiz-steps' });
+  const rail = h('ol', { class: 'ui-wiz-steps', tabindex: '0', 'aria-label': 'Steps' });
   const box = h('div', { class: 'ui-wiz-body' });
   const status = h('div', { class: 'ui-wiz-status', role: 'status' });
   const back = h('button', { type: 'button', class: 'btn', onclick: () => { if (at > 0) { at--; draw(); } } }, 'Back');
@@ -670,7 +742,7 @@ export function wizard(steps, { onFinish, finishLabel = 'Finish', data = {} } = 
     if (!isValid()) return;
     if (at < steps.length - 1) { at++; draw(); return; }
     next.disabled = true;
-    try { await onFinish?.(data); } catch (err) { status.replaceChildren(h('p', { class: 'error' }, err.message || String(err))); } finally { next.disabled = !isValid(); }
+    try { await onFinish?.(data); } catch (err) { fault(status, err); } finally { next.disabled = !isValid(); }
   } });
   const isValid = () => { try { return steps[at].valid ? !!steps[at].valid(data) : true; } catch { return false; } };
   const check = () => { next.disabled = !isValid(); };
@@ -683,6 +755,8 @@ export function wizard(steps, { onFinish, finishLabel = 'Finish', data = {} } = 
     box.replaceChildren();
     status.replaceChildren();
     steps[at].render(box, data);
+    // On a phone the steps run off the edge: bring the current one into view.
+    requestAnimationFrame(() => { const li = rail.children[at]; rail.scrollLeft = li.offsetLeft - rail.offsetLeft - (rail.clientWidth - li.offsetWidth) / 2; });
     back.hidden = at === 0;
     next.textContent = at === steps.length - 1 ? finishLabel : 'Next';
     check();
@@ -735,7 +809,7 @@ export function ruleBuilder({ facts = [], value = null, onChange = null, count =
       return h('select', { 'aria-label': 'Value', onchange: e => set(e.target.value === 'true') }, h('option', { value: 'true', selected: rule.value !== false }, 'yes'), h('option', { value: 'false', selected: rule.value === false }, 'no'));
     }
     if (type === 'enum' || type === 'tags') {
-      const opts = type === 'tags' ? tags.map(t => ({ value: t.id, label: t.name })) : (f?.options || []);
+      const opts = type === 'tags' ? tags.map(t => ({ value: t.id, label: t.name })) : (f?.options || []).filter(o => !o.gone || rule.value === o.value || rule.value?.includes?.(o.value)); // a plan deleted since shows only where it was chosen
       if (rule.op === 'in' || rule.op === 'notIn') {
         const cur = new Set(Array.isArray(rule.value) ? rule.value : []);
         return h('div', { class: 'ui-rule-multi', role: 'group', 'aria-label': 'Values' }, opts.map(o => h('label', { class: 'ui-check-chip' + (cur.has(o.value) ? ' on' : '') },
@@ -858,7 +932,7 @@ export function scoreRing(score, { size = 56, label = 'Health', band = null, uni
     svgNode('circle', { class: 'ui-ring-arc', cx: size / 2, cy: size / 2, r, fill: 'none', 'stroke-width': stroke, 'stroke-linecap': 'round',
       'stroke-dasharray': `${(c * (v ?? 0) / 100).toFixed(2)} ${c.toFixed(2)}`, transform: `rotate(-90 ${size / 2} ${size / 2})` }));
   return h('span', { class: `ui-score tone-${tone}`, role: 'img', 'aria-label': `${label}: ${v ?? 'none'}${v === null ? '' : ' of 100'}, ${word}` },
-    h('span', { class: 'ui-score-ring', style: { width: `${size}px`, height: `${size}px` } }, svg, h('span', { class: 'ui-score-n', style: { fontSize: `${Math.round(size * (unit ? 0.27 : 0.32))}px` } }, v === null ? '–' : `${v}${unit}`)),
+    h('span', { class: 'ui-score-ring', style: { width: `${size}px`, height: `${size}px` } }, svg, h('span', { class: 'ui-score-n', style: { fontSize: `${Math.max(13.5, Math.round(size * (unit ? 0.27 : 0.32)))}px` } }, v === null ? '–' : `${v}${unit}`)),
     h('span', { class: 'ui-score-word' }, word));
 }
 
@@ -870,18 +944,8 @@ function svgNode(tag, attrs, ...children) {
   return el;
 }
 
-/** countUp(el, to, {format, dur=600}): animates a number on first paint (instant under reduced motion). */
-export function countUp(el, to, { format = n => Math.round(n).toLocaleString('en-GB'), dur = 600, from = 0 } = {}) {
-  if (reduced() || !Number.isFinite(to)) { el.textContent = format(to); return; }
-  const start = performance.now();
-  const step = now => {
-    const p = Math.min(1, (now - start) / dur);
-    const eased = 1 - (1 - p) ** 3;
-    el.textContent = format(from + (to - from) * eased);
-    if (p < 1) requestAnimationFrame(step);
-  };
-  requestAnimationFrame(step);
-}
+/** countUp(el, to, {format}): writes a number. It used to count up from nought; a figure you read every day should simply be there. */
+export function countUp(el, to, { format = n => Math.round(n).toLocaleString('en-GB') } = {}) { el.textContent = format(to); }
 
 /** moneyInput({value pence, onChange(pence), label}): a £ input that stores integer pence. */
 export function moneyInput({ value = null, onChange = null, label = 'Amount', min = 0 } = {}) {
@@ -900,6 +964,29 @@ export function moneyInput({ value = null, onChange = null, label = 'Amount', mi
   return el;
 }
 
+/**
+ * rowList(values, make, {add, first, max}): rows that can be added, changed, moved up and taken away. `make(value)` returns
+ * {el, read} (value null for a new one); a row whose read() is empty is dropped. Says 'ui-change' when a row comes, goes or moves.
+ */
+export function rowList(values, make, { add, first = add, max }) {
+  const list = h('div', { class: 'ui-rows' }), all = [], word = document.createTextNode(add), box = h('div', null, list);
+  const changed = () => box.dispatchEvent(new CustomEvent('ui-change', { bubbles: true }));
+  const act = (name, label, disabled, run) => h('button', { type: 'button', class: 'icon-btn', 'aria-label': label, disabled, onclick: () => { run(); draw(); changed(); } }, icon(name, 18));
+  const at = i => { const el = all[i]?.el; return el?.matches('input') ? el : el?.querySelector('input:not([type=checkbox]),textarea'); };
+  const more = h('button', { type: 'button', class: 'btn small', onclick: () => { all.push(make(null)); draw(); changed(); at(all.length - 1)?.focus(); } }, icon('add', 18), word);
+  const draw = () => {
+    word.data = all.length ? add : first;
+    fill(list, all.map((r, i) => h('div', { class: 'ui-row-item' }, h('div', { class: 'grow' }, r.el), h('div', { class: 'ui-row-acts' },
+      act('arrow_upward', 'Move up', i === 0, () => { all.splice(i - 1, 0, all.splice(i, 1)[0]); requestAnimationFrame(() => list.children[i - 1]?.querySelector('[aria-label="Move up"]')?.focus()); }),
+      act('close', 'Remove', false, () => { all.splice(i, 1); requestAnimationFrame(() => (at(Math.min(i, all.length - 1)) ?? more).focus()); })))));
+    more.disabled = all.length >= max;
+  };
+  values.forEach(v => all.push(make(v)));
+  draw();
+  box.append(more);
+  return { el: box, read: () => all.map(r => r.read()).filter(Boolean) };
+}
+
 /** dateField({value 'YYYY-MM-DD', onChange, min, max, label}): a native date input (London days). */
 export const dateField = ({ value = '', onChange = null, min = null, max = null, label = 'Date' } = {}) =>
   h('input', { type: 'date', class: 'ui-date', value, min, max, 'aria-label': label, onchange: e => onChange?.(e.target.value) });
@@ -913,17 +1000,20 @@ export function dateRange({ from = '', to = '', onChange = null } = {}) {
   return h('span', { class: 'ui-range' }, a, h('span', { class: 'faint' }, '–'), b);
 }
 
-/** kbd('⌘K') or kbd('g i'): key caps. */
+/** The Command key where there is one, Ctrl everywhere else. */
+export const isMac = /Mac|iP(hone|ad)/.test(navigator.platform || '');
+const KEY_WORD = isMac ? {} : { '⌘': 'Ctrl', '⇧': 'Shift', '⌥': 'Alt', '⌃': 'Ctrl' };
+/** kbd('⌘K') or kbd('g i'): key caps, named as this computer names them. */
 export function kbd(keys) {
   const parts = String(keys).trim().split(/\s+/);
   const caps = k => [...(k.length > 1 && /^[⌘⇧⌥⌃]+./.test(k) ? [...k.match(/^[⌘⇧⌥⌃]+/)[0], k.replace(/^[⌘⇧⌥⌃]+/, '')] : [k])];
-  return h('span', { class: 'ui-kbd-group' }, parts.map((p, i) => [i ? h('span', { class: 'ui-kbd-then' }, 'then') : null, caps(p).map(c => h('kbd', { class: 'ui-kbd' }, c))]));
+  return h('span', { class: 'ui-kbd-group' }, parts.map((p, i) => [i ? h('span', { class: 'ui-kbd-then' }, 'then') : null, caps(p).map(c => h('kbd', { class: 'ui-kbd' }, KEY_WORD[c] ?? c))]));
 }
 
-/** emptyHero({icon, title, line, action:{label, path|onclick}}): a large empty state with the serif title. */
-export function emptyHero({ icon: glyph = null, title, line = null, action = null }) {
+/** emptyHero({icon, title, line, action:{label, path|onclick}}): the bare bar, what this page is for, and the button that fixes it. (`icon` is kept for old callers.) */
+export function emptyHero({ title, line = null, action = null }) {
   return h('div', { class: 'ui-empty' },
-    glyph ? h('span', { class: 'ui-empty-icon' }, icon(glyph, 28)) : h('span', { class: 'brand-rule', 'aria-hidden': 'true' }),
+    bareBar(),
     h('h2', { class: 'ui-empty-title' }, title),
     line ? h('p', { class: 'ui-empty-line' }, line) : null,
     action ? (action.path ? link(action.path, { class: 'btn' }, action.label) : h('button', { type: 'button', class: 'btn', onclick: action.onclick }, action.label)) : null);
@@ -1017,7 +1107,7 @@ export function flash(el) {
 export function clientQuickView(c, body, close) {
   body.append(
     h('div', { class: 'ui-qv-head' }, avatar(c.initials || c.name, 56),
-      h('div', null, h('div', { class: 'ui-qv-name' }, c.name), h('div', { class: 'small muted' }, [c.email, c.plan ? `${c.plan[0].toUpperCase()}${c.plan.slice(1)} plan` : null].filter(Boolean).join(' · ')))),
+      h('div', null, h('div', { class: 'ui-qv-name' }, c.name), h('div', { class: 'small muted' }, [c.email, c.planName ?? null].filter(Boolean).join(' · ')))),
     h('div', { class: 'ui-qv-actions' },
       link(`/clients/${encodeURIComponent(c.id)}`, { class: 'btn primary', onclick: () => close() }, 'Open client'),
       link(`/messages/${encodeURIComponent(c.id)}`, { class: 'btn', onclick: () => close() }, icon('chat_bubble', 16), `Message ${firstName(c.name)}`),

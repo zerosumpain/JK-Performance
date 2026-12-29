@@ -6,7 +6,8 @@ import { dayLong, plain } from '@/lib/format';
 import { useInView } from '@/lib/in-view';
 import { useLoad } from '@/lib/load';
 import { stopVoice } from '@/lib/voice';
-import { Bar, Body, Button, Card, Field, Label, Loaded, Note, Page, Serif, Small, useAction } from '@/ui/kit';
+import { Bone, Button, Field, Head, Loaded, Name, Note, Page, Read, Slab, Strong, Title, useAction } from '@/ui/kit';
+import { Status } from '@/ui/status';
 import { gap } from '@/ui/theme';
 import { VoiceNote } from '@/ui/voice';
 
@@ -14,38 +15,38 @@ type Letter = { id: string; week: string; weekEnd: string; headline?: string | n
 
 export default function LetterScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const letter = useLoad<Letter>(`/api/reports/${encodeURIComponent(id)}`, { keep: true });
+  const letter = useLoad<Letter>(`/api/reports/${encodeURIComponent(id)}`, { keep: true }), l = letter.data;
   useInView(useCallback(() => stopVoice, []));
+  // The first line is the title; what follows it isn't said twice.
+  const title = plain(l?.headline), rest = plain(l?.summary).replace(title, '').trim();
   return (
     <Page>
-      <Bar title="From JK" />
-      <Loaded from={letter}>{l => (
+      <Head back size={36} title={l ? title || 'From JK' : undefined} line={l ? `Week ending ${dayLong(`${l.weekEnd}T12:00:00Z`)}` : null} />
+      <Status updates={false} offline={letter.offline && !!l} />
+      <Loaded from={letter} bones={<Slab style={{ gap: gap.m }}>{(['94%', '88%', '96%', '52%'] as const).map((w, i) => <Bone key={i} w={w} h={18} />)}</Slab>}>{x => (
         <>
-          <Small>{`Week ending ${dayLong(`${l.weekEnd}T12:00:00Z`)}`}</Small>
-          {l.headline && !l.summary?.startsWith(l.headline) ? <Serif heading>{plain(l.headline)}</Serif> : null}
-          {l.mediaUrl && l.mediaKind === 'audio' ? <VoiceNote url={l.mediaUrl} seconds={l.durationSec ?? null} /> : null}
-          {l.summary ? <Serif size={20}>{plain(l.summary)}</Serif> : null}
-          {l.keep ? <View style={{ gap: gap.s }}><Label>Keep doing</Label><Body>{l.keep}</Body></View> : null}
-          {l.adjust ? <View style={{ gap: gap.s }}><Label>Change</Label><Body>{l.adjust}</Body></View> : null}
-          {l.question ? <Question letter={l} onSent={() => { void letter.reload(); }} /> : null}
+          {x.mediaUrl && x.mediaKind === 'audio' ? <Slab><VoiceNote url={x.mediaUrl} seconds={x.durationSec ?? null} /></Slab> : null}
+          {rest ? <Slab><Name style={{ fontSize: 20, lineHeight: 29 }}>{rest}</Name></Slab> : null}
+          {x.keep || x.adjust ? <Slab style={{ gap: gap.xl }}><Part title="Keep doing">{x.keep}</Part><Part title="Change">{x.adjust}</Part></Slab> : null}
+          {x.question ? <Question letter={x} onSent={() => { void letter.reload(); }} /> : null}
         </>
       )}</Loaded>
     </Page>
   );
 }
+const Part = ({ title, children }: { title: string; children?: string | null }) => (children ? <View style={{ gap: gap.xs }}><Title size={24}>{title}</Title><Read>{plain(children)}</Read></View> : null);
 function Question({ letter: l, onSent }: { letter: Letter; onSent: () => void }) {
   const [text, setText] = useState(''), act = useAction();
   return (
-    <Card style={{ gap: gap.m }}>
-      <Label>JK asks</Label>
-      <Serif size={20}>{plain(l.question)}</Serif>
-      {l.answer ? <Body>{`You said: ${l.answer}`}</Body> : (
+    <Slab tone={l.answer ? 'iron' : 'steel'} style={{ gap: gap.m }}>
+      <View><Strong>JK asks</Strong><Title size={28}>{plain(l.question)}</Title></View>
+      {l.answer ? <Read>{`You said: ${plain(l.answer)}`}</Read> : (
         <>
           <Field label="Your answer" value={text} onChangeText={setText} multiline maxLength={2000} />
           {act.error ? <Note icon="offline">{act.error}</Note> : null}
           <Button title="Send" busy={act.busy} disabled={!text.trim()} onPress={async () => { if (await act.run(() => post(`/api/reports/${l.id}/answer`, { answer: text.trim() }))) onSent(); }} />
         </>
       )}
-    </Card>
+    </Slab>
   );
 }

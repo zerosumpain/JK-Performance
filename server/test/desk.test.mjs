@@ -35,6 +35,8 @@ before(async () => {
   const db = openStore(':memory:');
   seedCatalogue(db);
   server = createApp(db, config);
+  // Parsing every module below blocks for longer than the usual five seconds, which would close the kept-open connection.
+  server.keepAliveTimeout = 60_000;
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${server.address().port}`;
   coach = await signIn('desk-coach', 'coach@example.com');
@@ -61,15 +63,15 @@ describe('Coach desk', () => {
     assert.match((await call('GET', '/desk/core.js')).body, /jk\.desk\.token/);
     assert.equal((await call('GET', '/desk/app.css')).status, 200);
     assert.equal((await call('GET', '/desk/nope.js')).status, 404, 'only files in server/desk/');
-    // The self-hosted Newsreader serif, allowed by the CSP; nothing else in fonts/ is served.
+    // The studio's own typeface (one file with the public site, and accents apart), allowed by the CSP; nothing else in fonts/ is served.
     assert.match(csp, /font-src 'self'/);
-    for (const name of ['newsreader-roman.woff2', 'newsreader-italic.woff2']) {
+    for (const name of ['jk-cast.woff2', 'jk-cast-latin.woff2', 'jk-cast-ext.woff2']) {
       const font = await fetch(`${base}/desk/fonts/${name}`);
       assert.equal(font.status, 200, name);
       assert.equal(font.headers.get('content-type'), 'font/woff2');
       assert.equal(Buffer.from(await font.arrayBuffer()).subarray(0, 4).toString('latin1'), 'wOF2');
     }
-    assert.equal((await call('GET', '/desk/fonts/OFL-Newsreader.txt')).status, 404);
+    assert.equal((await call('GET', '/desk/fonts/OFL-MonaSans.txt')).status, 404);
     assert.match((await call('GET', '/desk/app.css')).body, /--accent:#D9D9D9/);
     assert.equal((await call('GET', '/desk/..%2Fapp.mjs')).status, 404);
     const login = await fetch(base + '/login', { redirect: 'manual' });
@@ -168,5 +170,26 @@ describe('Coach desk', () => {
     const b = (await call('POST', '/api/auth/link-code', { token: coach.token })).body.code;
     assert.equal((await call('POST', '/api/auth/link', { body: { code: a } })).status, 401);
     assert.equal((await call('POST', '/api/auth/link', { body: { code: b } })).status, 200);
+  });
+
+  test('a programme goes on as drafts, or published when the coach asks for that', async () => {
+    const program = (await call('POST', '/api/programs', { token: coach.token, body: { name: 'One week', weeks: 1, daysPerWeek: 1, workouts: [{ dayOffset: 0, title: 'A', items: [{ exerciseId: 'ex_deadlift', sets: 3, reps: '5', load: '' }] }] } })).body;
+    const give = body => call('POST', `/api/programs/${program.id}/assign`, { token: coach.token, body: { clientId: client.me.id, ...body } });
+    const seen = async (from, to) => (await call('GET', `/api/workouts?from=${from}&to=${to}`, { token: client.token })).body.workouts.length;
+    assert.ok((await give({ startDate: '2031-01-06' })).status < 300);
+    assert.equal(await seen('2031-01-06', '2031-01-12'), 0, 'drafts are the coach’s alone');
+    assert.ok((await give({ startDate: '2031-06-02', publish: true })).status < 300);
+    assert.ok(await seen('2031-06-02', '2031-06-08') > 0, 'published ones are there straight away');
+  });
+
+  test('pain in a check-in names the item that answers it, and answering clears it', async () => {
+    const sent = await call('POST', '/api/checkins', { token: client.token, body: { energy: 3, sleep: 3, pain: ['Knee'], note: 'Tight knee' } });
+    assert.ok(sent.status < 300, JSON.stringify(sent.body));
+    const pain = async () => (await call('GET', '/api/coach/needs-you', { token: coach.token })).body.items.find(i => i.client.id === client.me.id)?.reasons.find(r => r.kind === 'pain');
+    const id = (await pain()).checkinId;
+    const inbox = (await call('GET', '/api/inbox?filter=all&limit=200', { token: coach.token })).body;
+    assert.ok(inbox.items.some(i => i.key === `flag:checkin:${id}`), 'Today opens this key on the To do list');
+    assert.equal((await call('POST', `/api/checkins/${id}/review`, { token: coach.token, body: { reply: 'Rest it today.' } })).status, 200);
+    assert.equal(await pain(), undefined);
   });
 });
