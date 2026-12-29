@@ -80,6 +80,23 @@ export function primaryCoachId(db, config) {
   return db.prepare("SELECT id FROM users WHERE role='coach' AND is_demo=0 ORDER BY created_at LIMIT 1").get()?.id ?? null;
 }
 
+/**
+ * Who a signed-in person works as. An admin (users.admin, team.mjs) shares the main coach's work: the same clients, prices, money and
+ * messages, so everything they do is the main coach's row (`ctx.user`). Their sign-in, authenticator and phone stay their own (`ctx.self`).
+ */
+export function worksAs(db, config, person) {
+  if (!person || person.role !== 'coach' || !person.admin || person.is_demo) return person;
+  const main = primaryCoachId(db, config);
+  if (!main || main === person.id) return person;
+  return { ...db.prepare('SELECT * FROM users WHERE id=?').get(main), session_kind: person.session_kind };
+}
+
+/** Everyone who hears what the main coach hears on their phone: them and the admins. Anyone else hears only for themselves. */
+export function hearsFor(db, config, userId) {
+  if (primaryCoachId(db, config) !== userId) return [userId];
+  return [userId, ...db.prepare("SELECT id FROM users WHERE role='coach' AND admin=1 AND is_demo=0 AND id<>?").all(userId).map(u => u.id)];
+}
+
 /** Whose public page this server shows: the main coach's; the demo coach's only while there is no real one (a local preview). */
 export const siteCoachId = (db, config) => primaryCoachId(db, config) ?? db.prepare("SELECT id FROM users WHERE role='coach' AND is_demo=1 ORDER BY created_at LIMIT 1").get()?.id ?? null;
 
@@ -95,6 +112,9 @@ export function setUpClient(db, clientId, coachId) {
       .run(newId('m'), clientId, coachId, welcome, nowIso());
   }
 }
+
+/** 1 when this email was added as a full admin (team.mjs), else 0. */
+const asAdmin = (db, email) => (email && db.prepare('SELECT admin FROM coach_emails WHERE email=?').get(email.toLowerCase())?.admin ? 1 : 0);
 
 /** A coach email: COACH_EMAILS, or one the main coach added on the website (coach_emails, team.mjs). */
 export const isCoachEmail = (db, config, email) => !!email && (config.coachEmails.includes(email.toLowerCase())
@@ -118,7 +138,7 @@ export function upsertIdentityUser(db, config, provider, claims, fullName, { cre
   if (existing) {
     if (email && existing.email !== email && provider === 'apple') db.prepare('UPDATE users SET email=? WHERE id=?').run(email, existing.id);
     if (!existing.email && email) db.prepare('UPDATE users SET email=? WHERE id=?').run(email, existing.id);
-    if (existing.role === 'client' && isCoachEmail(db, config, email)) db.prepare("UPDATE users SET role='coach', coach_id=NULL WHERE id=?").run(existing.id);
+    if (existing.role === 'client' && isCoachEmail(db, config, email)) db.prepare("UPDATE users SET role='coach', coach_id=NULL, admin=? WHERE id=?").run(asAdmin(db, email), existing.id);
     return db.prepare('SELECT * FROM users WHERE id=?').get(existing.id);
   }
   const given = typeof fullName?.givenName === 'string' ? fullName.givenName.trim() : '';
@@ -130,8 +150,8 @@ export function upsertIdentityUser(db, config, provider, claims, fullName, { cre
   const id = newId('u');
   const user = tx(db, () => {
     const coachId = role === 'client' ? primaryCoachId(db, config) : null;
-    db.prepare(`INSERT INTO users (id, ${column}, email, name, role, coach_id, created_at) VALUES (?,?,?,?,?,?,?)`)
-      .run(id, claims.sub, email, name, role, coachId, nowIso());
+    db.prepare(`INSERT INTO users (id, ${column}, email, name, role, coach_id, admin, created_at) VALUES (?,?,?,?,?,?,?,?)`)
+      .run(id, claims.sub, email, name, role, coachId, role === 'coach' ? asAdmin(db, email) : 0, nowIso());
     if (role === 'client') {
       setUpClient(db, id, coachId);
       // Lower-case email, used only to match a lead (F6).

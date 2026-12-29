@@ -35,7 +35,7 @@ export default function Day() {
   return (
     <Page refreshing={day.refreshing} onRefresh={() => { void day.refresh(); void needs.refresh(); }}>
       <Head right={<IconButton name="add" label="Book a session" onPress={() => router.push('/book')} />}>
-        <Text accessibilityRole="header" style={[type.name, { fontSize: 20, lineHeight: 26 }]}>{`Hello, ${me?.name || 'coach'}`}</Text>
+        <Text accessibilityRole="header" style={[type.name, { fontSize: 20, lineHeight: 26 }]}>{`Hello, ${me?.personName || me?.name || 'coach'}`}</Text>
         <Body>{dayLong(new Date(now).toISOString())}</Body>
       </Head>
       <Status offline={day.offline && !!day.data} />

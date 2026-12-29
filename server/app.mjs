@@ -13,7 +13,7 @@ import { streamRoutes } from './stream.mjs';
 import { androidRoutes } from './android.mjs';
 import { updateRoutes } from './updates.mjs';
 import { autoflowRoutes } from './autoflows.mjs';
-import { sessionUser } from './auth.mjs';
+import { sessionUser, worksAs } from './auth.mjs';
 import { bookingRoutes } from './bookings.mjs';
 import { coachRoutes } from './coach.mjs';
 import { dailyRoutes } from './daily.mjs';
@@ -92,9 +92,10 @@ export function createApp(db, config) {
       if (found === 'method') return sendJson(res, 405, { error: 'Method not allowed' });
       if (!found) return wantsPage(req, url.pathname) ? sendRaw(res, notFoundPage()) : sendJson(res, 404, { error: 'Not found' });
       const { route, params } = found;
-      const user = sessionUser(db, req, config);
+      // `self` is the person signed in; `user` is whose work it is, which for an admin is the main coach's.
+      const self = sessionUser(db, req, config), user = worksAs(db, config, self);
       if (!route.opts.public && !user) return sendJson(res, 401, { error: 'Sign in again' });
-      const ctx = { db, config, user, params, query: Object.fromEntries(url.searchParams), body: {}, rawBody: null };
+      const ctx = { db, config, user, self, params, query: Object.fromEntries(url.searchParams), body: {}, rawBody: null };
       if (!['GET', 'HEAD', 'DELETE'].includes(req.method)) {
         if (route.opts.rawBody) {
           // A route may narrow its limit from the query and headers (media: 10 MB for voice audio) and refuse before reading.

@@ -286,7 +286,7 @@ function drawSidebar() {
   fill(shell.sideFoot, isSimple() ? navLink(SETTINGS) : null, h('div', { class: 'foot-row' },
     h('button', { class: 'shell-me', type: 'button', 'aria-haspopup': 'menu', 'aria-label': `${me.name || 'Coach'}: theme, shortcuts, sign out`, onclick: e => avatarMenu(e.currentTarget) },
       h('span', { class: 'avatar shell-avatar' }, monogram(20, { label: 'JK' })),
-      h('span', { class: 'shell-me-text' }, h('span', { class: 'strong clamp1' }, me.name || 'Coach'), h('span', { class: 'tiny muted clamp1' }, me.email || 'Coach account'))),
+      h('span', { class: 'shell-me-text' }, h('span', { class: 'strong clamp1' }, me.personName || me.name || 'Coach'), h('span', { class: 'tiny muted clamp1' }, me.email || 'Coach account'))),
     h('button', { class: 'shell-railbtn', type: 'button', 'aria-pressed': 'false', 'aria-label': 'Collapse the sidebar', title: `Collapse the sidebar (${isMac ? '⌘' : 'Ctrl '}\\)`, onclick: toggleRail },
       icon('left_panel_close', 20), icon('left_panel_open', 20))));
   setRail(prefs.peek('desk.shell.rail', false));

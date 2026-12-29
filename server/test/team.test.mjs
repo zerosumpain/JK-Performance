@@ -53,7 +53,7 @@ test('an added email becomes a coach at its first sign-in', async () => {
   assert.equal((await call(jk, 'POST', '/api/coach/team', { email: 'not an email' })).status, 400);
   const added = await call(jk, 'POST', '/api/coach/team', { email: '  Sarah@Example.com ' });
   assert.equal(added.status, 200);
-  assert.deepEqual(added.body, { email: 'sarah@example.com', promoted: false, alreadyCoach: false, onServer: false });
+  assert.deepEqual(added.body, { email: 'sarah@example.com', promoted: false, alreadyCoach: false, admin: false, onServer: false });
 
   let team = (await call(jk, 'GET', '/api/coach/team')).body;
   assert.deepEqual(team.emails.map(e => [e.email, e.source, e.joined]), [['server-coach@example.com', 'server', false], ['sarah@example.com', 'settings', false]]);
@@ -121,13 +121,18 @@ test('handing over moves everything, makes them the main coach, and never moves 
   db.prepare("INSERT INTO push_tokens (token, user_id, env, created_at, updated_at) VALUES ('phone-of-jk','u_jk','production',?,?)").run(nowIso(), nowIso());
   const clients = n("SELECT COUNT(*) n FROM users WHERE coach_id='u_jk'");
   assert.ok(clients > 1);
+  const early = await call(jk, 'POST', `/api/coach/team/${lee}/hand-over`, {});
+  assert.equal(early.status, 409);
+  assert.match(early.body.error, /full admin first/);
+  assert.equal((await call(jk, 'POST', `/api/coach/team/${lee}/admin`, { admin: true })).status, 200);
   assert.equal((await call(jk, 'POST', `/api/coach/team/${lee}/hand-over`, {})).status, 200);
   assert.equal(n('SELECT COUNT(*) n FROM users WHERE coach_id=?', lee), clients);
   assert.equal(n("SELECT COUNT(*) n FROM push_tokens WHERE user_id='u_jk'"), 1);
-  // Each session still opens the account it was made for.
-  assert.equal((await call(jk, 'GET', '/api/me')).body.id, 'u_jk');
+  // The old main coach stays a full admin: the same work, their own sign-in.
+  const old = (await call(jk, 'GET', '/api/me')).body;
+  assert.deepEqual([old.id, old.email, old.personName], [lee, 'jk@example.com', 'Coach JK']);
   assert.equal((await call(token, 'GET', '/api/me')).body.id, lee);
-  assert.equal((await call(jk, 'GET', '/api/coach/team')).status, 403);
+  assert.equal((await call(jk, 'GET', '/api/coach/team')).status, 200);
   assert.equal((await call(token, 'GET', '/api/coach/team')).status, 200);
   // PRIMARY_COACH_EMAIL still names the old one: the handover wins for new sign-ups.
   assert.equal(upsertIdentityUser(db, config, 'google', { sub: 'g-new', email: 'new@example.com' }, {}).coach_id, lee);

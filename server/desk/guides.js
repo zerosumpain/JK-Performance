@@ -282,7 +282,7 @@ async function generalSection(box, view, me) {
   const settingsBox = h('div', { class: 'set-in' });
   box.append(
     h('div', { class: 'slab account-id' }, avatar(me.name || 'Coach', 64, { photo: me.coachSettings?.avatarMediaId ? `/api/media/${encodeURIComponent(me.coachSettings.avatarMediaId)}` : null, coach: true }),
-      h('div', null, h('h2', null, me.name || 'Coach'), h('div', { class: 'muted' }, me.email || 'Coach account'))),
+      h('div', null, h('h2', null, me.personName || me.name || 'Coach'), h('div', { class: 'muted' }, me.email || 'Coach account'))),
     settingsBox);
   await coachSettingsSection(settingsBox, view);
 }

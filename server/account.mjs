@@ -31,13 +31,16 @@ function coachOut(db, client, coach) {
   };
 }
 
-export function meOut(db, user) {
+/** `person` is who signed in, when that isn't `user`: an admin working as the main coach (auth.mjs worksAs). */
+export function meOut(db, user, person = user) {
   const coach = user.coach_id ? db.prepare('SELECT id, name FROM users WHERE id=?').get(user.coach_id) : null;
   const plan = user.role === 'client' ? planOf(db, user) : null;
   // Subscribed through Stripe: renewsOn is the end of the paid period (docs/design/stripe.md).
   const sub = user.role === 'client' ? currentSubscription(db, user.id) : null;
   return {
-    id: user.id, name: user.name, email: user.email, role: user.role, isDemo: !!user.is_demo, createdAt: user.created_at,
+    id: user.id, name: user.name, email: person.email, role: user.role,
+    // A coach's own name: on an admin's phone `name` is the one clients see.
+    ...(user.role === 'coach' ? { personName: person.name } : {}), isDemo: !!user.is_demo, createdAt: user.created_at,
     membership: user.role === 'client'
       ? {
         plan: plan.id, planName: plan.name, since: user.plan_since,
@@ -167,8 +170,8 @@ function linkCode(_req, ctx) {
   const code = [...randomBytes(8)].map(b => CODE_ALPHABET[b % 32]).join('');
   const expiresAt = Date.now() + CODE_MINUTES * 60_000;
   tx(ctx.db, () => {
-    ctx.db.prepare('DELETE FROM link_codes WHERE user_id=? OR expires_at<?').run(ctx.user.id, Date.now());
-    ctx.db.prepare('INSERT INTO link_codes (hash, user_id, expires_at, created_at) VALUES (?,?,?,?)').run(hash(code), ctx.user.id, expiresAt, nowIso());
+    ctx.db.prepare('DELETE FROM link_codes WHERE user_id=? OR expires_at<?').run(ctx.self.id, Date.now());
+    ctx.db.prepare('INSERT INTO link_codes (hash, user_id, expires_at, created_at) VALUES (?,?,?,?)').run(hash(code), ctx.self.id, expiresAt, nowIso());
   });
   return { code: `${code.slice(0, 4)}-${code.slice(4)}`, expiresAt: new Date(expiresAt).toISOString(), url: `${new URL(ctx.config.publicUrl).origin}/desk` };
 }
@@ -190,38 +193,40 @@ function signInLink(_req, ctx) {
 
 /** Browsers signed in to the desk with this account, and a way to end them all. */
 function webSessions(_req, ctx) {
-  const row = ctx.db.prepare("SELECT COUNT(*) n, MAX(created_at) latest FROM sessions WHERE user_id=? AND kind='web' AND expires_at>?").get(ctx.user.id, Date.now());
+  const row = ctx.db.prepare("SELECT COUNT(*) n, MAX(created_at) latest FROM sessions WHERE user_id=? AND kind='web' AND expires_at>?").get(ctx.self.id, Date.now());
   return { count: row.n, latestSignIn: row.latest };
 }
 
 function endWebSessions(_req, ctx) {
-  const ended = ctx.db.prepare("DELETE FROM sessions WHERE user_id=? AND kind='web'").run(ctx.user.id).changes;
+  const ended = ctx.db.prepare("DELETE FROM sessions WHERE user_id=? AND kind='web'").run(ctx.self.id).changes;
   return { count: 0, ended };
 }
 
 function logout(req, ctx) {
   // The phone's push token goes too, so a signed-out phone hears nothing.
-  if (ctx.user && typeof ctx.body.pushToken === 'string') {
-    ctx.db.prepare('DELETE FROM push_tokens WHERE token IN (?,?) AND user_id=?').run(ctx.body.pushToken, ctx.body.pushToken.toLowerCase(), ctx.user.id);
+  if (ctx.self && typeof ctx.body.pushToken === 'string') {
+    ctx.db.prepare('DELETE FROM push_tokens WHERE token IN (?,?) AND user_id=?').run(ctx.body.pushToken, ctx.body.pushToken.toLowerCase(), ctx.self.id);
   }
   endSession(ctx.db, req);
   return { ok: true };
 }
 
-const getMe = (_req, ctx) => meOut(ctx.db, ctx.user);
+const getMe = (_req, ctx) => meOut(ctx.db, ctx.user, ctx.self);
 
 function patchMe(_req, ctx) {
-  if (ctx.body.name !== undefined) ctx.db.prepare('UPDATE users SET name=? WHERE id=?').run(str(ctx.body.name, 'name', { max: 80 }), ctx.user.id);
-  return meOut(ctx.db, ctx.db.prepare('SELECT * FROM users WHERE id=?').get(ctx.user.id));
+  if (ctx.body.name !== undefined) ctx.db.prepare('UPDATE users SET name=? WHERE id=?').run(str(ctx.body.name, 'name', { max: 80 }), ctx.self.id);
+  const now = id => ctx.db.prepare('SELECT * FROM users WHERE id=?').get(id);
+  return meOut(ctx.db, now(ctx.user.id), now(ctx.self.id));
 }
 
 /**
  * Erase the account (App Store 5.1.1(v)). Everything keyed to the person goes
  * by cascade; photo files are removed first. A coach with clients is refused:
- * deleting them would orphan the clients' plans and history.
+ * deleting them would orphan the clients' plans and history. An admin's own
+ * account goes; the work they shared is the main coach's and stays.
  */
 async function deleteMe(_req, ctx) {
-  const u = ctx.user;
+  const u = ctx.self;
   if (u.role === 'coach' && ctx.db.prepare('SELECT 1 FROM users WHERE coach_id=? LIMIT 1').get(u.id)) {
     fail(409, 'A coach with clients cannot delete their account here; contact support');
   }

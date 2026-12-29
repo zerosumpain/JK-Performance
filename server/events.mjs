@@ -145,7 +145,8 @@ export function emitDayStarted(db, now = new Date()) {
   if (londonClock(now) < '05:00') return 0;
   const day = londonDay(now);
   let n = 0;
-  for (const c of db.prepare("SELECT id FROM users WHERE role='coach'").all()) {
+  // Not for an admin, who has no work of their own.
+  for (const c of db.prepare("SELECT id FROM users u WHERE role='coach' AND (admin=0 OR EXISTS (SELECT 1 FROM users c WHERE c.coach_id=u.id))").all()) {
     tx(db, () => {
       const key = `day_started:${c.id}`;
       if (db.prepare('SELECT value FROM meta WHERE key=?').get(key)?.value === day) return;
