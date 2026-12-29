@@ -10,7 +10,7 @@ const known = p => Number.isFinite(p?.pence) && p.pence > 0;
 
 /** {big, per}: the figure, and what stands after it. An amount not typed yet is just "£". */
 export function priceParts(p, freqs) {
-  if (p.every === 'adhoc') return p.show === 'ask' ? { big: 'Ask me', per: '' } : { big: `${p.show === 'from' ? 'From ' : ''}${known(p) ? money(p.pence) : '£'}`, per: p.show === 'session' ? 'a session' : '' };
+  if (p.every === 'adhoc') return p.show === 'ask' ? { big: 'Enquire', per: '' } : { big: `${p.show === 'from' ? 'From ' : ''}${known(p) ? money(p.pence) : '£'}`, per: p.show === 'session' ? 'a session' : '' };
   return { big: known(p) ? money(p.pence) : '£', per: p.every === 'once' ? `for ${plural(p.lasts?.count || 0, p.lasts?.unit ?? 'week')}` : freqs.find(f => f.id === p.every)?.per ?? '' };
 }
 export const priceWords = (p, freqs) => Object.values(priceParts(p, freqs)).filter(Boolean).join(' ');

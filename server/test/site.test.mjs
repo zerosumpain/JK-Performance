@@ -173,11 +173,11 @@ test('site: services are the trainer\'s own list, and a price beside one goes wh
   const massage = types.find(t => t.name === 'Sports massage').id, pack = (await w.ok('GET', '/api/billing/packages', { as: w.coach })).packages.find(p => p.listed).id;
   const { added } = await w.ok('POST', '/api/coach/plans', { as: w.coach, body: { name: 'Race block', prices: [{ every: 'once', pence: 24000, lasts: { count: 12, unit: 'week' } }], features: ['programme'] } });
   const { added: ask } = await w.ok('POST', '/api/coach/plans', { as: w.coach, body: { name: 'Anything else', prices: [{ every: 'adhoc', show: 'ask' }], lines: ['We work it out together'] } });
-  assert.deepEqual((await get()).priceChoices.filter(c => /massage|Race|Anything/.test(c.label)), [{ value: `plan:${added}`, label: 'Race block, £240 for 12 weeks' }, { value: `plan:${ask}`, label: 'Anything else, ask me' }, { value: `type:${massage}`, label: 'Sports massage, £50 a session' }]);
+  assert.deepEqual((await get()).priceChoices.filter(c => /massage|Race|Anything/.test(c.label)), [{ value: `plan:${added}`, label: 'Race block, £240 for 12 weeks' }, { value: `plan:${ask}`, label: 'Anything else, enquire' }, { value: `type:${massage}`, label: 'Sports massage, £50 a session' }]);
   const svc = (title, price) => ({ title, text: 'Words.', price });
   const r = await site('PUT', { services: [svc('Massage', `type:${massage}`), { id: 'app', title: 'Programmes', text: 'Written for you.', price: `plan:${added}` }, svc('Five', `pack:${pack}`), svc('Odd jobs', `plan:${ask}`), svc('Talks', null)] });
   assert.match(r.page.services[0].id, /^sv_/);
-  assert.deepEqual(shown(), [['Massage', '£50 a session'], ['Programmes', '£240 for 12 weeks, with Race block'], ['Five', '£225 for five'], ['Odd jobs', 'Ask me'], ['Talks', null]]);
+  assert.deepEqual(shown(), [['Massage', '£50 a session'], ['Programmes', '£240 for 12 weeks, with Race block'], ['Five', '£225 for five'], ['Odd jobs', 'Enquire'], ['Talks', null]]);
   // Reordered by id, ids kept; hidden, switched off or gone means no price, never an old one.
   const back = await site('PUT', { services: [...r.page.services].reverse() });
   assert.deepEqual(back.page.services.map(s => s.id), r.page.services.map(s => s.id).reverse());

@@ -75,7 +75,7 @@ describe('the one place that knows a price', () => {
     const p = (every, pence, rest) => ({ every, pence, ...rest }), said = x => priceText(x);
     assert.deepEqual([p('week', 1500), p('twoWeeks', 2900), p('fourWeeks', 5550), p('month', 5900), p('quarter', 16500), p('halfYear', 30000), p('year', 60200),
       p('once', 24000, { lasts: { count: 12, unit: 'week' } }), p('once', 9000, { lasts: { count: 1, unit: 'month' } }), p('adhoc', 4000, { show: 'from' }), p('adhoc', 4500, { show: 'session' }), p('adhoc', null, { show: 'ask' })].map(said),
-    ['£15 a week', '£29 every 2 weeks', '£55.50 every 4 weeks', '£59 a month', '£165 every 3 months', '£300 every 6 months', '£602 a year', '£240 for 12 weeks', '£90 for 1 month', 'From £40', '£45 a session', 'Ask me']);
+    ['£15 a week', '£29 every 2 weeks', '£55.50 every 4 weeks', '£59 a month', '£165 every 3 months', '£300 every 6 months', '£602 a year', '£240 for 12 weeks', '£90 for 1 month', 'From £40', '£45 a session', 'Enquire']);
     // What is charged, how often and how to stop, before anyone pays.
     for (const f of FREQUENCIES.filter(x => x.stripe)) assert.match(priceOut({ every: f.id, pence: 1000 }).terms, new RegExp(`^£10 is taken today and then ${f.each}, until you cancel\\. You can cancel at any time`));
     assert.equal(priceOut({ every: 'once', pence: 24000, lasts: { count: 12, unit: 'week' } }).terms, 'One payment of £240. It lasts 12 weeks and then ends by itself. Nothing else is taken.');

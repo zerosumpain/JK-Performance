@@ -6,7 +6,7 @@ import type { Membership, Week } from '../src/lib/types';
 
 const price = (every: string, pence: number | null, label: string, per: string, text: string, more: Partial<Price> = {}): Price => ({ every, pence, label, per, text, terms: `${text}.`, monthlyPence: ['once', 'adhoc'].includes(every) ? 0 : 1, ...more });
 const MONTH = price('month', 9900, 'Monthly', 'a month', '£99 a month'), YEAR = price('year', 101000, 'Yearly', 'a year', '£1,010 a year'), QUARTER = price('quarter', 16500, 'Every 3 months', 'every 3 months', '£165 every 3 months');
-const ONCE = price('once', 24000, 'One payment', 'for 12 weeks', '£240 for 12 weeks'), ASK = price('adhoc', null, 'As you go', '', 'Ask me');
+const ONCE = price('once', 24000, 'One payment', 'for 12 weeks', '£240 for 12 weeks'), ASK = price('adhoc', null, 'As you go', '', 'Enquire');
 const FEATURES = [{ id: 'programme', title: 'Your programme' }, { id: 'messaging', title: 'Message your coach', short: 'Messages' }, { id: 'habits', title: 'Daily habits' }, { id: 'sessions', title: '1:1 sessions' }, { id: 'nutrition', title: 'Nutrition coaching', short: 'Nutrition' }];
 const plan = (p: Partial<Plan>): Plan => readPlans({ plans: [{ id: p.id ?? p.name, name: 'Plan', priceText: p.prices?.[0]?.text, ...p } as Plan] }).plans[0];
 const base = plan({ name: 'Base', prices: [MONTH, YEAR], features: ['programme', 'messaging', 'habits'], lines: ['Kit advice.'] });
@@ -23,7 +23,7 @@ test('a price is what the server says, whatever it is: chosen, the usual one, on
   assert.deepEqual(figure(base, 'year'), { amount: '£1,010', words: 'a year' });
   assert.deepEqual(figure(more, 'year'), { amount: '£165', words: 'every 3 months' }, 'not sold that way: its own');
   assert.deepEqual(figure(plan({ name: 'D', prices: [ONCE] }), null), { amount: '£240', words: 'for 12 weeks' });
-  assert.deepEqual(figure(plan({ name: 'E', prices: [ASK] }), 'month'), { amount: null, words: 'Ask me' });
+  assert.deepEqual(figure(plan({ name: 'E', prices: [ASK] }), 'month'), { amount: null, words: 'Enquire' });
   assert.deepEqual(figure(plan({ name: 'F', pricing: 'perSession', sessionPence: 4500 }), null), { amount: '£45', words: 'a session' });
   assert.equal(priceAt(plan({ name: 'G', prices: [YEAR, MONTH], priceText: '£99 a month' }), null)?.every, 'month');
   assert.equal(offerLine(null), null);

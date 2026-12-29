@@ -109,7 +109,8 @@ prices page each time it opens, so a change needs no app release. Sections below
 
 - `listed` (plans: on by default; packs: off for ones made before this, on in the desk's form for new ones) says whether clients see it.
 - **What phones may sell.** Apple 3.1.3(d) and (e) allow card payment for live one-to-one services and things used outside the app;
-  anything that is only digital needs Apple's in-app purchase. So `soldOnPhones` is true only for plans that include `sessions`, and the
+  anything that is only digital needs Apple's in-app purchase. So `soldOnPhones` is true only for plans that include `sessions` (or, paid
+  for as you go and so never by card, that unlock nothing in the app, like a class), and the
   server refuses the others for `platform` ios and android. The app doesn't mention them: pointing elsewhere breaks 3.1.1.
 - A client with a pack in date is a member while `GATE_SERVICES` is on, even with no plan (`memberBy`), and can book until its sessions run
   out (`packSessions`).
