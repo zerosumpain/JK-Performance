@@ -1,4 +1,5 @@
 import { pushTo } from './apple.mjs';
+import { hearsFor } from './auth.mjs';
 import { fail, oneOf } from './http.mjs';
 import { nowIso } from './store.mjs';
 
@@ -20,7 +21,8 @@ export function notify(db, config, userId, { title, body, kind, id = null, clien
   if (!userId || !pushOn(config)) return;
   const user = db.prepare('SELECT is_demo FROM users WHERE id=?').get(userId);
   if (!user || user.is_demo) return;
-  const devices = db.prepare('SELECT token, env, platform FROM push_tokens WHERE user_id=?').all(userId);
+  // What the main coach hears, the admins hear too.
+  const devices = hearsFor(db, config, userId).flatMap(id => db.prepare('SELECT token, env, platform FROM push_tokens WHERE user_id=?').all(id));
   if (!devices.length) return;
   const payload = {
     aps: { alert: { title, body: clip(body, 180) }, sound: 'default', 'thread-id': kind },
@@ -52,7 +54,7 @@ function putToken(_req, ctx) {
   const now = nowIso();
   ctx.db.prepare(`INSERT INTO push_tokens (token, user_id, env, platform, created_at, updated_at) VALUES (?,?,?,?,?,?)
     ON CONFLICT(token) DO UPDATE SET user_id=excluded.user_id, env=excluded.env, platform=excluded.platform, updated_at=excluded.updated_at`)
-    .run(token, ctx.user.id, env, platform, now, now);
+    .run(token, ctx.self.id, env, platform, now, now);
   const enabled = platform === 'android' ? !!(ctx.config.fcmServiceAccountFile || ctx.config.pushTransport) : !!(ctx.config.apple || ctx.config.pushTransport);
   return { ok: true, enabled };
 }
@@ -60,8 +62,8 @@ function putToken(_req, ctx) {
 /** Turning notifications off on this phone (or signing out of it). */
 function deleteToken(_req, ctx) {
   const raw = String(ctx.query.token ?? '');
-  if (raw) ctx.db.prepare('DELETE FROM push_tokens WHERE token IN (?,?) AND user_id=?').run(raw, raw.toLowerCase(), ctx.user.id);
-  else ctx.db.prepare('DELETE FROM push_tokens WHERE user_id=?').run(ctx.user.id);
+  if (raw) ctx.db.prepare('DELETE FROM push_tokens WHERE token IN (?,?) AND user_id=?').run(raw, raw.toLowerCase(), ctx.self.id);
+  else ctx.db.prepare('DELETE FROM push_tokens WHERE user_id=?').run(ctx.self.id);
   return { ok: true };
 }
 

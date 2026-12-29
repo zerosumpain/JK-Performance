@@ -41,7 +41,7 @@ export default function Settings() {
 
   return (
     <Page news={act.error ?? said}>
-      <Head title="Settings" line={[me?.name, me?.membership?.planName ?? (me?.role === 'coach' ? 'Trainer' : null)].filter(Boolean).join(', ')} back={() => (router.canGoBack() ? router.back() : router.replace(me?.role === 'coach' ? '/day' : '/today'))} />
+      <Head title="Settings" line={[me?.personName ?? me?.name, me?.membership?.planName ?? (me?.role === 'coach' ? 'Trainer' : null)].filter(Boolean).join(', ')} back={() => (router.canGoBack() ? router.back() : router.replace(me?.role === 'coach' ? '/day' : '/today'))} />
       {said ? <Note icon="check">{said}</Note> : null}
       {act.error || health.error ? <Note icon="offline">{act.error ?? health.error!}</Note> : null}
       {me?.role === 'client' ? (
@@ -58,7 +58,7 @@ export default function Settings() {
       {me?.role === 'coach' ? (
         <Section>
           <Row first title="Sign-in" detail="Your code, backup codes and devices" onPress={() => router.push('/security')} />
-          <Row title="Trainers" detail="Add another trainer, or hand over" onPress={() => router.push('/team')} />
+          <Row title="Trainers" detail="Who works here, and what they can see" onPress={() => router.push('/team')} />
           <Row title="Open the website" detail="Everything else you do in the studio" onPress={() => { void Linking.openURL(`${API_URL}/desk`); }} />
           <Row title="See what clients see" detail="Opens Sam, a made-up client" onPress={() => { void act.run(async () => { await visit(await post<SignedIn>('/api/auth/demo-client')); router.replace('/today'); }); }} />
         </Section>

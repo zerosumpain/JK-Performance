@@ -13,6 +13,8 @@ export type Membership = {
 };
 export type Me = {
   id: string; name: string; email: string | null; role: Role; isDemo?: boolean;
+  /** A trainer's own name. `name` is the one clients see, which for a full admin is the main trainer's. */
+  personName?: string;
   membership: Membership | null;
   coach: { id: string; name: string; avatarUrl?: string | null; replyLine?: string } | null;
   features?: Record<string, boolean | number | string>;

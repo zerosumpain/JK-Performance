@@ -7,12 +7,13 @@ import { raw } from './http.mjs';
  * answers text/event-stream and stays open. Events reach it from drainEvents
  * (committed rows only); notifications through afterCommit. The desk reads it
  * with fetch() and a stream reader, since EventSource cannot send the Bearer
- * header. At most 4 streams per coach: a fifth closes the oldest.
+ * header. At most 4 streams per person: a fifth closes their oldest. An admin's
+ * streams are listed under the main coach, whose work they share.
  */
 
-const MAX_PER_COACH = 4;
+const MAX_EACH = 4;
 const PING_MS = 25_000;
-const streams = new Map(); // coachId -> [{ out, opened }]
+const streams = new Map(); // coachId -> [{ out, opened, person }]
 let pinger = null;
 
 function frame(type, data) {
@@ -30,14 +31,14 @@ function remove(coachId, entry) {
 
 function open(req, ctx) {
   requireCoach(ctx);
-  const coachId = ctx.user.id;
+  const coachId = ctx.user.id, person = ctx.self.id;
   const out = new PassThrough();
-  const entry = { out, opened: Date.now() };
+  const entry = { out, opened: Date.now(), person };
   const list = streams.get(coachId) ?? [];
   streams.set(coachId, list);
   list.push(entry);
-  while (list.length > MAX_PER_COACH) {
-    const oldest = list[0];
+  for (let mine; (mine = list.filter(s => s.person === person)).length > MAX_EACH;) {
+    const oldest = mine[0];
     remove(coachId, oldest);
     oldest.out.end();
   }
@@ -74,9 +75,9 @@ export function closeAllStreams() {
   for (const [coachId, list] of [...streams]) for (const s of [...list]) { remove(coachId, s); s.out.end(); }
 }
 
-/** End one coach's streams (signed out elsewhere, or removed). A browser still signed in opens a new one. */
-export function closeStreamsOf(coachId) {
-  for (const s of [...(streams.get(coachId) ?? [])]) { remove(coachId, s); s.out.end(); }
+/** End one person's streams (signed out elsewhere, removed, or no longer an admin). A browser still signed in opens a new one. */
+export function closeStreamsOf(person) {
+  for (const [coachId, list] of [...streams]) for (const s of list.filter(x => x.person === person)) { remove(coachId, s); s.out.end(); }
 }
 
 export function streamRoutes(r) {

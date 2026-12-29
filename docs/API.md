@@ -52,15 +52,20 @@ session. `setup` is null, or the first time `{key, uri, qr: {size, path}}` for a
 SVG path of 1×1 squares). Send the ticket with the 6-digit code, or a backup code, to `/api/auth/second`. Each code works once. The secret is stored
 encrypted with `<DATA_DIR>/secrets/sign-in.key`: back that file up with the database. Lost phone and backup codes: `node server/admin.mjs reset-2fa <email>`.
 
-**Coaches** (Settings › Coaches; only the main coach changes anything): `GET /api/coach/team`, `POST /api/coach/team {email}`,
-`DELETE /api/coach/team/:email` (an invitation), `POST /api/coach/team/:id/hand-over {code}` (that coach gets every client and record and becomes the
-main coach), `POST /api/coach/team/:id/remove {code}` (their clients come to the main coach; their account goes).
+**Coaches** (Settings › Coaches). A coach sees only their own clients. A **full admin** shares the main coach's work: they sign in as themselves, with
+their own authenticator, devices and notifications, and every other request acts as the main coach (`worksAs` in `server/auth.mjs`; `ctx.self` is the
+person, `ctx.user` whose work it is). The main coach is who clients see and new sign-ups go to. The main coach and full admins may use:
+`GET /api/coach/team` (`coaches: [{id, name, email, clients, main, admin, you}]`, `emails: [{email, source, admin, joined}]`),
+`POST /api/coach/team {email, promote?, admin?, code?}` (`code` only with `admin: true`), `DELETE /api/coach/team/:email` (an invitation),
+`POST /api/coach/team/:id/admin {admin, code?}` (on: their clients and work join the main coach's; off: a coach with no clients),
+`POST /api/coach/team/:id/hand-over {code}` (a full admin, yourself included, becomes the main coach and the old one stays an admin; 409 for anyone else),
+`POST /api/coach/team/:id/remove {code}` (their clients come to the main coach; their account goes).
 
 ```jsonc
 // Session
 {"token":"…","me":Me}
 // Me
-{"id":"u_…","name":"Sam Carter","email":"…","role":"client","createdAt":"…",
+{"id":"u_…","name":"Sam Carter","email":"…","role":"client","createdAt":"…",   // a coach also has personName: for a full admin, id and name are the main coach's
  "membership":{"plan":"elite","planName":"Elite","since":"…","renewsOn":"2026-12-01","endsOn":null,"price":Price|null,"creditsLeft":3,"creditsTotal":4,"creditsPer":"month","creditsResetOn":"2026-12-01",
    "paidAhead":null,       // or {"plan","planName","startsOn","endsOn"}: a one-payment plan that starts later
    "subscription":null},  // null for a coach. subscription: see Payments; renewsOn is the Stripe period end while subscribed, else null

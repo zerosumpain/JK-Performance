@@ -9,3 +9,9 @@
 .team-row .strong{font:var(--t-name);letter-spacing:-.02em;word-spacing:.06em}
 .team-row .grow>div{overflow-wrap:anywhere}
 .team-icon{display:grid;place-items:center;width:40px;height:40px;color:var(--text-secondary)}
+.team-kinds{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:4px;margin:0;padding:0 var(--pad) 18px;border:0;min-width:0}
+.team-kinds legend{padding:0 0 10px;color:var(--text-secondary)}
+.team-kind{display:flex;gap:14px;align-items:flex-start;padding:16px;background:var(--tile);border-radius:var(--r);cursor:pointer}
+.team-kind input{flex:none;margin-top:3px}
+.team-kind>span{display:grid;gap:4px}
+.team-kind .muted{font-family:inherit;font-weight:400;font-variation-settings:normal}

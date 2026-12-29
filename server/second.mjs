@@ -1,7 +1,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { requireCoach } from './access.mjs';
 import { meOut } from './account.mjs';
-import { issueSession, needsSecond } from './auth.mjs';
+import { issueSession, needsSecond, worksAs } from './auth.mjs';
 import { fail } from './http.mjs';
 import { qr } from './qr.mjs';
 import { limit } from './ratelimit.mjs';
@@ -17,6 +17,7 @@ import { closeStreamsOf } from './stream.mjs';
  * nothing can be read until the second step passes. sessionUser also refuses a
  * coach's session that never passed it. The first sign-in sets the
  * authenticator up. It can be replaced (with a current code) but not turned off.
+ * It is the person's own (`ctx.self`), whoever's work they share.
  */
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 const TICKET_MINUTES = 15, TICKET_TRIES = 5, STEP_SECONDS = 30;
@@ -64,9 +65,9 @@ function useCode(ctx, factor, given) {
 
 /** For the few things a signed-in coach must prove again. The demo coach has no code to give. */
 export function requireCode(ctx, given) {
-  if (!needsSecond(ctx.config, ctx.user)) return;
-  brake(ctx.user.id);
-  const factor = factorOf(ctx.db, ctx.user.id);
+  if (!needsSecond(ctx.config, ctx.self)) return;
+  brake(ctx.self.id);
+  const factor = factorOf(ctx.db, ctx.self.id);
   if (!factor || !useCode(ctx, factor, given)) fail(400, WRONG);
 }
 
@@ -93,7 +94,7 @@ function newTicket(ctx, user, kind, { setup = false, replacing = false } = {}) {
 
 /** The end of every way in: `{token, me}`, or for a coach `{second: {ticket, setup}}`, traded at POST /api/auth/second. */
 export function finishSignIn(ctx, user, kind = 'app') {
-  if (!needsSecond(ctx.config, user)) return { token: issueSession(ctx.db, user.id, kind), me: meOut(ctx.db, user) };
+  if (!needsSecond(ctx.config, user)) return { token: issueSession(ctx.db, user.id, kind), me: meOut(ctx.db, worksAs(ctx.db, ctx.config, user), user) };
   return { second: newTicket(ctx, user, kind, { setup: !factorOf(ctx.db, user.id) }) };
 }
 
@@ -123,7 +124,7 @@ function second(_req, ctx) {
     db.prepare('DELETE FROM second_tickets WHERE hash=?').run(id);
     // A new authenticator means the old one may be in someone else's hands.
     if (t.replacing) signOutEverywhere(db, user.id);
-    return { token: issueSession(db, user.id, t.kind, { second: true }), me: meOut(db, user), ...(backup ? { backupCodes: backup.codes } : {}) };
+    return { token: issueSession(db, user.id, t.kind, { second: true }), me: meOut(db, worksAs(db, ctx.config, user), user), ...(backup ? { backupCodes: backup.codes } : {}) };
   });
 }
 
@@ -144,10 +145,10 @@ export function resetSecond(db, userId) {
 /** GET /api/auth/security: `{required, since, backupLeft, devices: [{kind, signedInAt, here}]}`. */
 function security(req, ctx) {
   requireCoach(ctx);
-  const f = factorOf(ctx.db, ctx.user.id), here = currentHash(req);
+  const f = factorOf(ctx.db, ctx.self.id), here = currentHash(req);
   return {
-    required: needsSecond(ctx.config, ctx.user), since: f?.created_at ?? null, backupLeft: f ? JSON.parse(f.backup).length : 0,
-    devices: ctx.db.prepare('SELECT hash, kind, created_at FROM sessions WHERE user_id=? AND expires_at>? ORDER BY created_at DESC').all(ctx.user.id, Date.now())
+    required: needsSecond(ctx.config, ctx.self), since: f?.created_at ?? null, backupLeft: f ? JSON.parse(f.backup).length : 0,
+    devices: ctx.db.prepare('SELECT hash, kind, created_at FROM sessions WHERE user_id=? AND expires_at>? ORDER BY created_at DESC').all(ctx.self.id, Date.now())
       .map(s => ({ kind: s.kind, signedInAt: s.created_at, here: s.hash === here })),
   };
 }
@@ -156,25 +157,25 @@ const currentHash = req => hash(String(req.headers.authorization ?? '').replace(
 /** DELETE /api/auth/sessions?push=<this phone's token>: every other browser and phone is signed out, and hears nothing more. */
 function endOthers(req, ctx) {
   requireCoach(ctx);
-  if (ctx.user.is_demo) fail(403, 'The demo account is shared, so it stays signed in');
-  return { ended: tx(ctx.db, () => signOutEverywhere(ctx.db, ctx.user.id, currentHash(req), String(ctx.query.push ?? ''))) };
+  if (ctx.self.is_demo) fail(403, 'The demo account is shared, so it stays signed in');
+  return { ended: tx(ctx.db, () => signOutEverywhere(ctx.db, ctx.self.id, currentHash(req), String(ctx.query.push ?? ''))) };
 }
 
 function backupCodes(_req, ctx) {
   requireCoach(ctx);
-  if (!needsSecond(ctx.config, ctx.user)) fail(409, 'This account signs in without a second step');
+  if (!needsSecond(ctx.config, ctx.self)) fail(409, 'This account signs in without a second step');
   requireCode(ctx, ctx.body.code);
   const b = newBackupCodes();
-  ctx.db.prepare('UPDATE second_factors SET backup=? WHERE user_id=?').run(b.stored, ctx.user.id);
+  ctx.db.prepare('UPDATE second_factors SET backup=? WHERE user_id=?').run(b.stored, ctx.self.id);
   return { backupCodes: b.codes };
 }
 
 /** A new authenticator: prove the old one, then finish at POST /api/auth/second as at sign-in. */
 function replace(_req, ctx) {
   requireCoach(ctx);
-  if (!needsSecond(ctx.config, ctx.user)) fail(409, 'This account signs in without a second step');
+  if (!needsSecond(ctx.config, ctx.self)) fail(409, 'This account signs in without a second step');
   requireCode(ctx, ctx.body.code);
-  return { second: newTicket(ctx, ctx.user, ctx.user.session_kind, { setup: true, replacing: true }) };
+  return { second: newTicket(ctx, ctx.self, ctx.self.session_kind, { setup: true, replacing: true }) };
 }
 
 export function secondRoutes(r) {

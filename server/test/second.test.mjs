@@ -126,6 +126,7 @@ describe('second step', () => {
 
   test('handing over the business needs a code', async () => {
     const to = w.user('Next', 'coach');
+    w.db.prepare('UPDATE users SET admin=1 WHERE id=?').run(to.id);
     assert.equal((await w.call('POST', `/api/coach/team/${to.id}/hand-over`, { token, body: {} })).status, 400);
     assert.equal(w.db.prepare("SELECT 1 FROM meta WHERE key='main_coach'").get(), undefined);
   });

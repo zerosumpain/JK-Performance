@@ -163,6 +163,9 @@ export function openStore(path) {
       kind TEXT NOT NULL, secret TEXT, replacing INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS coach_emails (
       email TEXT PRIMARY KEY, added_by TEXT REFERENCES users(id) ON DELETE SET NULL, added_at TEXT NOT NULL)`);
+  // A full admin shares the main coach's work (auth.mjs worksAs); on an email, what they become when they sign in.
+  addColumn(db, 'users', 'admin', 'INTEGER NOT NULL DEFAULT 0');
+  addColumn(db, 'coach_emails', 'admin', 'INTEGER NOT NULL DEFAULT 0');
   // Sign in with Apple refresh token, kept only so deleting the account can revoke it (Apple requires that).
   addColumn(db, 'users', 'apple_refresh', 'TEXT');
   // Android signs in with Google (or Apple on the web); see auth.mjs.
