@@ -80,7 +80,7 @@ const chooseHref = (s, interest, term) => (s.enquiry ? `/enquire/${s.enquiry.slu
 /** One price: the figure, what it is for, and the plan's other prices in words beside it. */
 function costOf(p, x) {
   const others = p.prices.filter(o => o !== x), or = others.length > 2 ? `and ${word(others.length)} other ways to pay` : others.map(o => `or ${o.text}`).join(' ');
-  const [unit, note] = x.every !== 'adhoc' ? [x.per, x.every === 'once' ? 'paid once, then it ends' : ''] : x.show === 'from' ? ['and up', 'paid as you go'] : x.show === 'session' ? [x.per, 'paid as you go'] : ['', 'Each payment is agreed first'];
+  const [unit, note] = x.every !== 'adhoc' ? [x.per, x.every === 'once' ? 'paid once, then it ends' : ''] : x.show === 'from' ? ['and up', 'paid as you go'] : x.show === 'session' ? [x.per, 'paid as you go'] : ['', 'Ask me for a price'];
   const deal = x.offer ? `<p class="deal">${esc(x.offer.name)}: ${x.every === 'once' ? x.offer.text : `${gbp(x.offer.pence)} for your ${frequency(x.every)?.first ?? 'first payment'}, then ${gbp(x.pence)}`}.${until(x.offer)}</p>` : '';
   return `<div class="t t-${x.every}${x.every === p.lead ? ' lead' : ''}"><p class="cost">${x.pence ? num(x.pence) : `<span class="num says">${esc(x.text)}</span>`}<span>${unit}<small>${[note, or].filter(Boolean).join(', ')}</small></span></p>${deal}</div>`;
 }
@@ -98,7 +98,7 @@ function planColumn(s, p, i, all) {
 ${p.prices.map(x => costOf(p, x)).join('')}
 ${p.pitch ? `<p class="for">${esc(pitchOf(p))}</p>` : ''}
 <ul>${hasOf(p).map((x, k) => `<li${k === 0 && p.on ? ' class="all"' : ''}>${TICK}<span>${esc(x)}</span></li>`).join('')}</ul>
-${button(chooseHref(s, `plan:${p.id}`, p.lead), `Choose ${esc(p.name)}`, p.featured ? 'btn-ink lit' : '', ` data-want="plan:${esc(p.id)}"`)}</div></article>`;
+${button(chooseHref(s, `plan:${p.id}`, p.lead), `${p.prices[0]?.show === 'ask' ? 'Ask about' : 'Choose'} ${esc(p.name)}`, p.featured ? 'btn-ink lit' : '', ` data-want="plan:${esc(p.id)}"`)}</div></article>`;
 }
 
 /** A figure's width in ems of the price lettering: how far each character of it goes (measured from the font). */
@@ -146,7 +146,7 @@ function prices(s) {
   const items = packs.length + 1, pays = f => monthly.some(p => p.prices.some(f)), renews = per.length || pays(x => x.monthlyPence > 0), ends = pays(x => x.every === 'once');
   const byCard = plans.filter(p => p.buyable);
   // True of what is on sale: plans that renew, ones that end by themselves, ones paid for as you go, or a mix.
-  const stop = renews ? `Change or cancel whenever you like.${ends ? ' A plan with one payment ends by itself.' : ''}` : ends ? 'Nothing renews: a plan with one payment ends by itself.' : 'We agree each payment before you make it.';
+  const stop = renews ? `Change or cancel whenever you like.${ends ? ' A plan with one payment ends by itself.' : ''}` : ends ? 'Nothing renews: a plan with one payment ends by itself.' : pays(x => x.show === 'session') ? 'Pay for each session as you go. Nothing renews, so there is nothing to cancel.' : 'We agree each payment before you make it.';
   return `<section class="prices" id="prices"><div class="hd"><h2 class="cast land">Prices.</h2>${termSwitch(terms)}</div>
 ${plans.length ? `<p class="sub">${stacked ? 'Each plan includes the one before it. ' : ''}${stop}</p>` : ''}
 ${monthly.length ? `<div class="load ${monthly.length > 3 ? 'many' : `k${monthly.length}`}${monthly.some(p => p.name.length > 16) ? ' tall' : ''} m${terms.size}">${monthly.map((p, i) => planColumn(s, p, i, monthly)).join('\n')}</div>` : ''}

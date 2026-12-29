@@ -37,7 +37,7 @@ test('three ways of paying that are not a month', async () => {
   const [, , ask] = await only({ name: 'Seasonal', prices: [{ every: 'quarter', pence: 16500 }] }, { name: 'Race block', prices: [{ every: 'once', pence: 24000, lasts: { count: 12, unit: 'week' } }], lines: ['A plan for race day'] },
     { name: 'As you go', prices: [{ every: 'adhoc', show: 'ask' }] }, { name: 'Little and often', prices: [{ every: 'week', pence: 1500 }] });
   const said = await sound();
-  for (const s of ['£165', 'every 3 months', '£240', '12 weeks', 'A plan for race day', '£15', 'a week', 'Ask me']) assert.ok(said.includes(s), s);
+  for (const s of ['£165', 'every 3 months', '£240', '12 weeks', 'A plan for race day', '£15', 'a week', 'Enquire']) assert.ok(said.includes(s), s);
   for (const old of ['Foundation', 'Performance', 'Elite', '£59', '£99', '£149']) assert.ok(!said.includes(old), old);
   const pick = sitePage(w.db, w.config).prices;
   assert.deepEqual(pick.frequencies.map(f => f.id), ['week', 'quarter', 'once'], 'only what is on sale, and not as you go');
@@ -91,4 +91,22 @@ test('the choice of how often: only when it changes something, and each plan sho
   assert.match(await sound(), /Nothing renews: a plan with one payment ends by itself\..*paid once, then it ends/);
   await only({ name: 'Ask', prices: [{ every: 'adhoc', show: 'ask' }] });
   assert.match(await sound(), /We agree each payment before you make it\./);
+});
+
+test('sessions paid for as you go: one price each, nothing about renewing, and the phone app shows them too', async () => {
+  const [talk, train, , app] = await only({ name: '1:1 Coaching', features: ['sessions', 'messaging', 'guides'], lines: ['Life coaching'], prices: [{ every: 'adhoc', show: 'session', pence: 4000 }] },
+    { name: '1:1 Personal Training', features: ['sessions', 'programme', 'messaging', 'guides'], prices: [{ every: 'adhoc', show: 'session', pence: 4000 }] },
+    { name: 'Groups & classes', features: [], lines: ['Bring a friend'], prices: [{ every: 'adhoc', show: 'ask' }] },
+    { name: 'All in the app', features: ['programme'], prices: [{ every: 'adhoc', show: 'ask' }] });
+  await as('PUT', '/api/coach/site', { services: [{ title: '1:1 coaching', text: 'Talk it through.', price: `plan:${talk}` }, { title: 'Training', text: '', price: `plan:${train}` }] });
+  const said = await sound();
+  assert.match(said, /Pay for each session as you go\. Nothing renews, so there is nothing to cancel\./);
+  assert.match(said, /Ask about Groups &amp; classes/);
+  assert.doesNotMatch(said, /Everything in 1:1|until you cancel|Can I change plan|Most popular/);
+  assert.deepEqual(sitePage(w.db, w.config).services.map(s => s.cost.text), ['£40 a session', '£40 a session, with 1:1 Personal Training'], 'a service with the plan\'s own name does not say it twice');
+  const { plans } = await w.ok('GET', '/api/plans?v=2'), sold = plans.filter(p => p.id !== 'none');
+  assert.deepEqual(sold.map(p => [p.soldOnPhones, p.buyable]), [[true, false], [true, false], [true, false], [false, false]], 'live, or nothing to unlock: shown on a phone, never paid for there');
+  assert.equal(sold[0].prices[0].terms, '£40 a session, paid as you go. Nothing renews, and nothing is taken by itself.');
+  assert.ok(app);
+  await as('PUT', '/api/coach/site', { services: null });
 });

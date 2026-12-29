@@ -69,20 +69,21 @@ export const leadPrice = prices => prices.find(p => p.every === 'month') ?? pric
 
 const LASTS = l => plural(l.count, l.unit);
 
-/** "£59 a month", "£165 every 3 months", "£240 for 12 weeks", "From £40", "£45 a session", "Ask me". */
+/** "£59 a month", "£165 every 3 months", "£240 for 12 weeks", "From £40", "£45 a session", "Enquire". */
 export function priceText(p) {
   if (!p) return '';
   if (p.every === 'once') return `${money(p.pence)} for ${LASTS(p.lasts)}`;
-  if (p.every === 'adhoc') return p.show === 'ask' ? 'Ask me' : p.show === 'session' ? `${money(p.pence)} a session` : `From ${money(p.pence)}`;
+  if (p.every === 'adhoc') return p.show === 'ask' ? 'Enquire' : p.show === 'session' ? `${money(p.pence)} a session` : `From ${money(p.pence)}`;
   return `${money(p.pence)} ${frequency(p.every).per}`;
 }
 
-/** What follows the figure when it is drawn on its own: "a month", "for 12 weeks", "a session". Empty for "From £40" and "Ask me". */
+/** What follows the figure when it is drawn on its own: "a month", "for 12 weeks", "a session". Empty for "From £40" and "Enquire". */
 export const perText = p => (p.every === 'once' ? `for ${LASTS(p.lasts)}` : p.every === 'adhoc' ? (p.show === 'session' ? 'a session' : '') : frequency(p.every).per);
 
 /** What is charged, how often and how to stop: read before anyone pays, whatever the frequency. `today` is less than the price while an offer is on. */
 export function termsText(p, today = p.pence) {
   if (p.every === 'once') return `One payment of ${money(today)}. It lasts ${LASTS(p.lasts)} and then ends by itself. Nothing else is taken.`;
+  if (p.every === 'adhoc' && p.show === 'session') return `${priceText(p)}, paid as you go. Nothing renews, and nothing is taken by itself.`;
   if (p.every === 'adhoc') return 'No set charge. Each payment is agreed with you first.';
   return `${money(today)} is taken today${today === p.pence ? ' and then' : `, then ${money(p.pence)}`} ${frequency(p.every).each}, until you cancel. You can cancel at any time in Plans and prices, and you keep the plan for the time you have paid for.`;
 }

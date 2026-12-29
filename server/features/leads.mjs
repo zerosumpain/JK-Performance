@@ -453,7 +453,7 @@ function formFor(db, config, slug) {
   const own = coachId ? formOfCoach(db, coachId) : null;
   return own?.slug === slug ? own : null;
 }
-/** What a plan costs at each frequency, in the words of the page's price list, the price it is known by first. "Ask me" is not a cost. */
+/** What a plan costs at each frequency, in the words of the page's price list, the price it is known by first. "Enquire" is not a cost. */
 function costOf(p) {
   if (isPerSession(p)) return { session: `${money(p.sessionPence)} a session` };
   const lead = leadPrice(p.prices), said = [lead, ...p.prices.filter(x => x !== lead)].filter(x => x?.pence);

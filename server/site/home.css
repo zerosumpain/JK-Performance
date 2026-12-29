@@ -131,7 +131,7 @@ section{position:relative}
 /* Sized by the longest price in the row, so they all stand at one height (landing.mjs sizeOf); a way of paying with longer figures sets them smaller */
 .cost{--W:calc(100cqw - 2*var(--gut));--big:min(168px,calc(var(--W)/(var(--m)*.6)))}
 .cost .num{font-kerning:none;font-size:var(--big);height:calc(var(--big)*.8);letter-spacing:-.058em;margin-left:-.03em;line-height:.8;display:flex;align-items:flex-end}
-/* "Ask me": words where the figure would be */
+/* "Enquire": words where the figure would be */
 .cost .says+span small{margin-left:0}.cost .says{font-size:min(var(--big),calc(var(--W)/4.3))}
 .cost .num sup{align-self:flex-start;top:.02em;line-height:.8}
 .n2{--n:2.6}.n3{--n:3.2}.n4{--n:4.2}.n5{--n:5}.n6{--n:5.7}.n7{--n:6.7}.n8{--n:7.7}.n9{--n:8.7}

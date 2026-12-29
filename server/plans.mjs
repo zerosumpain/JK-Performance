@@ -91,8 +91,10 @@ export const nowPence = pack => Math.min(pack.pricePence, pack.offer?.pricePence
 /**
  * May a phone app sell this plan by card? Apple (3.1.3(d) and (e)) and Google let us only for live 1:1 coaching; a plan that is
  * all in the app (a programme, messaging) would need their own in-app purchase. So those plans are for the web and invoices.
+ * One paid for as you go is never paid by card here, so it shows on phones when it is live coaching, or unlocks nothing in the
+ * app (a class): only its words and "ask JK".
  */
-export const soldOnPhones = plan => buyable(plan) && plan.features.includes('sessions');
+export const soldOnPhones = plan => (buyable(plan) ? plan.features.includes('sessions') : isAdhoc(plan) && (plan.features.includes('sessions') || !plan.features.length));
 /** No set charge: the coach takes payment or invoices as they go. Such a plan has that one price and nothing else. */
 export const isAdhoc = plan => plan?.prices?.[0]?.every === 'adhoc';
 /** Can it be paid for by card here? Not the free one, and not one the coach settles as they go. */

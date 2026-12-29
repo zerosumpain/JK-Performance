@@ -51,7 +51,7 @@ export const QUESTIONS = [
 const LIMITS = { headline: 60, intro: 240, about: 1500, where: 160 };
 export const EMPTY = { headline: '', intro: '', about: '', where: '', portrait: false, qualifications: [], services: null, quotes: [], photos: [], questions: null, instagram: '' };
 
-const same = (a, b) => a.length === b.length && a.every((x, i) => x.q === b[i].q && x.a === b[i].a);
+const sameSet = (a, b) => a.length === b.length && a.every((x, i) => x.q === b[i].q && x.a === b[i].a);
 const saved = (db, coachId) => { const v = coachPref(db, coachId, KEY, null); return { ...EMPTY, ...(v && typeof v === 'object' ? v : {}) }; };
 /** In the trainer's order. A page saved before they could be added holds changes to the first four by id, not a list. */
 const servicesOf = page => (Array.isArray(page.services) ? page.services : SERVICES.map(s => ({ ...s, ...(page.services?.[s.id] ?? {}) })));
@@ -103,15 +103,15 @@ export function pricesFor(db, coachId, visitor = { id: null, role: 'client', coa
 }
 
 /**
- * What stands beside a service: {pence, per, text, onPhones} ("£45", "a session"), pence null when there is only a word ("Ask me"), or null for
+ * What stands beside a service: {pence, per, text, onPhones} ("£45", "a session"), pence null when there is only a word ("Enquire"), or null for
  * nothing. A plan, pack or kind of session that is hidden or gone leaves nothing behind.
  */
 export function serviceCost(service, { plans, packs }, types = []) {
-  const [kind, id] = String(service.price ?? '').split(':');
+  const [kind, id] = String(service.price ?? '').split(':'), same = (a, b) => a.trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
   const said = (pence, per, onPhones = true) => ({ pence, per, text: pence ? `${money(pence)} ${per}` : per, onPhones });
   // A phone app may show the price of live coaching, not of a plan that is all in the app.
   const live = p => p.features.includes('sessions');
-  const ofPlan = p => { const lead = p.prices.find(x => x.every === p.lead); return p.perSession ? said(p.sessionPence, 'a session') : lead.per ? said(lead.pence, `${lead.per}, with ${p.name}`, live(p)) : said(null, lead.text, live(p)); };
+  const ofPlan = p => { const lead = p.prices.find(x => x.every === p.lead); return p.perSession ? said(p.sessionPence, 'a session') : lead.per ? said(lead.pence, same(p.name, service.title) ? lead.per : `${lead.per}, with ${p.name}`, live(p)) : said(null, lead.text, live(p)); };
   const ofPack = p => said(nowPence(p), p.sessions === 1 ? 'a session' : `for ${word(p.sessions)}`);
   if (kind === 'plan') { const p = plans.find(x => x.id === id); return p ? ofPlan(p) : null; }
   if (kind === 'pack') { const p = packs.find(x => x.id === id); return p ? ofPack(p) : null; }
@@ -281,7 +281,7 @@ function put(_req, ctx) {
   if (b.quotes !== undefined) page.quotes = list(b.quotes, 'quotes', 8, (x, n) => ({ text: str(x.text, `${n} text`, { max: 400 }), name: str(x.name, `${n} name`, { max: 60 }) }));
   if (b.questions !== undefined) page.questions = b.questions === null ? null : list(b.questions, 'questions', 12, (x, n) => ({ q: str(x.q, `${n} question`, { max: 120 }), a: str(x.a, `${n} answer`, { max: 700 }) }));
   // Saved as they were given: still the standard set, which keeps the answer about single sessions and any later wording.
-  if (page.questions && same(page.questions, QUESTIONS)) page.questions = null;
+  if (page.questions && sameSet(page.questions, QUESTIONS)) page.questions = null;
   if (b.services !== undefined) {
     // The whole list, in order: one left out is removed, one without an id is new. null puts the first ones back.
     const own = servicesOf(page);

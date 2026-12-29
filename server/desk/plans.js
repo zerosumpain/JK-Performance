@@ -132,7 +132,7 @@ function editPlan(plan, ctx) {
       fill(cost, h('h3', { class: 'pl-inc' }, 'What it costs'), seg,
         how === 'set' ? [set.map(priceRow), next ? button(h('span', { class: 'row gap4' }, icon('add', 18), 'Add another way to pay'), () => { set.push({ every: next, pence: null, ...(next === 'once' ? { lasts: { count: 12, unit: 'week' } } : {}) }); drawCost(); fields.get(set.at(-1))?.focus(); }, { small: true }) : null]
           : how === 'adhoc' ? [h('p', { class: 'pl-hint muted' }, 'You agree each payment with them, then send an invoice or record it here. Nothing is taken by itself.'),
-            h('div', { class: 'grid2' }, choice('What people see', [['ask', '“Ask me”'], ['from', 'A price it starts from'], ['session', 'A price for each session']], own.show, x => { own.show = x; }), own.show === 'ask' ? null : amount(own, 'pence', 'Price'))]
+            h('div', { class: 'grid2' }, choice('What people see', [['ask', '“Enquire”'], ['from', 'A price it starts from'], ['session', 'A price for each session']], own.show, x => { own.show = x; }), own.show === 'ask' ? null : amount(own, 'pence', 'Price'))]
             : [h('p', { class: 'pl-hint muted' }, 'They pick the days they train. On the 1st of each month they pay for the sessions those days give.'),
               h('div', { class: 'grid2' }, amount(v, 'sessionPence', 'Price for one session'), choice('Most days a week', [1, 2, 3, 4, 5].map(n => [String(n), String(n)]), String(v.maxPerWeek), x => { v.maxPerWeek = Number(x); }))],
         plan?.inUse ? h('p', { class: 'pl-hint muted' }, 'People already on it keep the price they joined on. A new price is for whoever joins next.') : null);

@@ -66,7 +66,7 @@ export function savingWords(plans: Plan[], every: string) {
 }
 /** What a plan costs when paid as chosen: that price, or the one it is known by when it isn't sold that way. Null for one with no price list (paid by the session, or not known yet). */
 export const priceAt = (p: Plan, every: string | null): Price | null => p.prices.find(x => x.every === every) ?? p.prices.find(x => x.text === p.priceText) ?? p.prices[0] ?? null;
-/** The big figure and the words beside it. No figure: the words say it all ("Ask me"). */
+/** The big figure and the words beside it. No figure: the words say it all ("Enquire"). */
 export function figure(p: Plan, every: string | null): { amount: string | null; words: string } {
   if (perSession(p)) return { amount: p.sessionPence ? money(p.sessionPence) : null, words: 'a session' };
   const x = priceAt(p, every);

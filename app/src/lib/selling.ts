@@ -35,7 +35,7 @@ export function draftOf(p: CoachPlan | null): PlanDraft {
 export const wholePlan = (d: PlanDraft) => d.prices.length === 1 && d.prices[0].every === 'once';
 const asYouGo = (d: PlanDraft) => d.prices[0]?.every === 'adhoc';
 
-/** What the server is sent. As you go with no amount is "Ask me". */
+/** What the server is sent. As you go with no amount is "Enquire". */
 export function bodyOf(d: PlanDraft, kind: Kind) {
   const words = { name: d.name.trim(), detail: d.detail.trim(), pitch: d.pitch.trim(), features: d.features, lines: linesOf(d.lines) };
   if (kind === 'free') return words;
